@@ -1,4 +1,4 @@
-// Generates supabase/migrations/002_role_permissions.sql from the app's permission MATRIX,
+// Generates supabase/legacy_drafts/002_role_permissions.sql from the app's permission MATRIX,
 // so database RLS and the UI/service layer always share one source of truth.
 // Run: node scripts/gen-permissions-sql.ts
 import { writeFileSync } from 'node:fs';
@@ -21,5 +21,5 @@ delete from public.role_permissions;
 insert into public.role_permissions (role, module, action) values
 ${rows.join(',\n')};
 `;
-writeFileSync(new URL('../supabase/migrations/002_role_permissions.sql', import.meta.url), sql);
+writeFileSync(new URL('../supabase/legacy_drafts/002_role_permissions.sql', import.meta.url), sql);
 console.log(`Wrote ${rows.length} permission rows.`);

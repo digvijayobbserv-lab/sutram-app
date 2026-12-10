@@ -1,13 +1,21 @@
+// Sutram account API (server only). Verifies the caller's Supabase session, checks
+// agency/client membership, then uses the service role for the write. The service-role
+// key never leaves this module; the browser receives only the public URL and anon key.
 type AccountEnv = Record<string, string | undefined>;
 type Fetcher = typeof fetch;
+type SessionUser = { id: string; email: string; token: string };
 
-const employeeRoles = new Set([
+export const employeeRoles = new Set([
   'super_admin', 'account_manager', 'project_manager', 'seo_tl', 'content_tl', 'tech_tl', 'outreach_tl',
   'seo_exec', 'content_exec', 'tech_exec', 'outreach_exec', 'qa_exec', 'finance_exec', 'reddit_exec',
   'scrub_exec', 'people_exec',
 ]);
-const clientRoles = new Set(['client_admin', 'client_viewer']);
+export const clientRoles = new Set(['client_admin', 'client_viewer']);
 const jsonHeaders = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const REGISTRATION_TTL_MS = 48 * 60 * 60 * 1000;
+const INVITATION_TTL_MS = 24 * 60 * 60 * 1000;
 
 function response(status: number, body: unknown): Response {
   return Response.json(body, { status, headers: jsonHeaders });
@@ -38,6 +46,38 @@ function getError(status: number, message: string): Response {
   return response(status, { error: message });
 }
 
+/** PostgREST `in` filter. Values are double-quoted because emails contain reserved characters such as ".". */
+export function inList(values: string[]): string {
+  return `in.(${values.map((value) => encodeURIComponent(`"${value.replace(/["\\]/g, '')}"`)).join(',')})`;
+}
+
+/**
+ * Staging safety gate for outgoing Auth email. SUTRAM_INVITE_ALLOWLIST is a comma-separated
+ * list of exact addresses and/or domains (for example "you@gmail.com, test.example").
+ * "*" allows every address and must only be used after launch approval.
+ */
+export function inviteAllowed(email: string, allowlist: string | undefined): boolean {
+  const entries = (allowlist || '').split(',').map((item) => item.trim().toLowerCase()).filter(Boolean);
+  if (entries.includes('*')) return true;
+  const address = email.toLowerCase();
+  const domain = address.split('@')[1] || '';
+  return entries.some((entry) => entry.includes('@') && !entry.startsWith('@')
+    ? entry === address
+    : entry.replace(/^@/, '') === domain);
+}
+
+class DbError extends Error {
+  status: number;
+  code: string;
+  detail: string;
+  constructor(status: number, code: string, detail: string) {
+    super('Database operation failed.');
+    this.status = status;
+    this.code = code;
+    this.detail = detail;
+  }
+}
+
 export function createAccountHandler(
   env: AccountEnv = process.env,
   requestFetch: Fetcher = fetch,
@@ -52,6 +92,16 @@ export function createAccountHandler(
 
   function configured(): boolean {
     return !!baseUrl && !!anonKey && !!serviceKey;
+  }
+
+  function rateLimited(bucket: string, req: Request, limit: number): boolean {
+    const ip = req.headers.get('x-nf-client-connection-ip') || req.headers.get('x-forwarded-for') || 'local';
+    const key = `${bucket}:${ip}`;
+    const now = Date.now();
+    const attempts = (recent.get(key) || []).filter((time) => now - time < 60_000);
+    attempts.push(now);
+    recent.set(key, attempts);
+    return attempts.length > limit;
   }
 
   async function supabase(path: string, init: RequestInit = {}, token = serviceKey): Promise<Response> {
@@ -70,19 +120,19 @@ export function createAccountHandler(
     try { return await res.json(); } catch { return null; }
   }
 
-  async function currentUser(req: Request): Promise<{ id: string; email: string } | null> {
+  async function currentUser(req: Request): Promise<SessionUser | null> {
     const token = req.headers.get('authorization')?.replace(/^Bearer\s+/i, '');
-    if (!token) return null;
+    if (!token || token === serviceKey || token === anonKey) return null;
     const res = await supabase('/auth/v1/user', { method: 'GET' }, token);
     if (!res.ok) return null;
     const user = await jsonFrom(res);
-    return user?.id && user?.email ? { id: String(user.id), email: String(user.email).toLowerCase() } : null;
+    return user?.id && user?.email ? { id: String(user.id), email: String(user.email).toLowerCase(), token } : null;
   }
 
   async function rows(path: string): Promise<any[]> {
     const res = await supabase(`/rest/v1/${path}`);
     const data = await jsonFrom(res);
-    if (!res.ok || !Array.isArray(data)) throw new Error('Database operation failed.');
+    if (!res.ok || !Array.isArray(data)) throw new DbError(res.status, data?.code || '', data?.message || '');
     return data;
   }
 
@@ -93,20 +143,46 @@ export function createAccountHandler(
       body: JSON.stringify(body),
     });
     const data = await jsonFrom(res);
-    if (!res.ok) {
-      const error = new Error('Database operation failed.') as Error & { status?: number; code?: string };
-      error.status = res.status;
-      error.code = data?.code;
-      throw error;
-    }
+    if (!res.ok) throw new DbError(res.status, data?.code || '', data?.message || '');
     return Array.isArray(data) ? data : data ? [data] : [];
+  }
+
+  /** Calls a Sutram RPC as the signed-in user, so auth.uid() inside the function is the caller. */
+  async function rpcAsUser(user: SessionUser, fn: string, args: Record<string, unknown>): Promise<Response> {
+    const res = await supabase(`/rest/v1/rpc/${fn}`, { method: 'POST', body: JSON.stringify(args) }, user.token);
+    const data = await jsonFrom(res);
+    if (res.ok) return response(200, { result: data });
+    // Messages raised by Sutram's own functions (P0001/P0002/28000) are written for users.
+    if (['P0001', 'P0002', '28000'].includes(data?.code) && typeof data?.message === 'string') {
+      return getError(data.code === 'P0002' ? 404 : data.code === '28000' ? 401 : 409, data.message);
+    }
+    return getError(503, 'The request could not be completed. Try again later.');
+  }
+
+  async function audit(agencyId: string | null, actorId: string | null, action: string, targetType: string, targetId: string, details: Record<string, unknown> = {}) {
+    try {
+      await write('account_audit_events', 'POST', {
+        agency_id: agencyId, actor_user_id: actorId, action, target_type: targetType, target_id: targetId, details,
+      }, 'return=minimal');
+    } catch (error) {
+      console.error('[accounts] audit event was not recorded', action, error instanceof DbError ? error.code : '');
+    }
   }
 
   async function isPlatformOwner(userId: string): Promise<boolean> {
     return (await rows(`platform_owners?user_id=eq.${encodeURIComponent(userId)}&active=eq.true&select=user_id&limit=1`)).length > 0;
   }
 
+  async function profileActive(userId: string): Promise<boolean> {
+    const profile = await rows(`account_profiles?user_id=eq.${encodeURIComponent(userId)}&select=active&limit=1`);
+    return !profile[0] || profile[0].active !== false;
+  }
+
+  /** The caller's active role in an active agency: an agency role, else a client role, else null. */
   async function agencyRole(userId: string, agencyId: string): Promise<string | null> {
+    if (!await profileActive(userId)) return null;
+    const agencies = await rows(`agencies?id=eq.${encodeURIComponent(agencyId)}&status=eq.Active&select=id&limit=1`);
+    if (!agencies.length) return null;
     const memberships = await rows(
       `agency_memberships?user_id=eq.${encodeURIComponent(userId)}&agency_id=eq.${encodeURIComponent(agencyId)}&status=eq.active&select=role&limit=1`,
     );
@@ -117,19 +193,24 @@ export function createAccountHandler(
     return clients[0] ? String(clients[0].role) : null;
   }
 
-  async function requireUser(req: Request): Promise<{ id: string; email: string } | Response> {
+  async function requireUser(req: Request): Promise<SessionUser | Response> {
     const user = await currentUser(req);
     return user || getError(401, 'Sign in with a verified Sutram account.');
   }
 
-  async function requireAgencyAdmin(req: Request, agencyId: string): Promise<{ id: string; email: string } | Response> {
+  async function requirePlatformOwner(req: Request): Promise<SessionUser | Response> {
+    const user = await requireUser(req);
+    if (user instanceof Response) return user;
+    return await isPlatformOwner(user.id) ? user : getError(403, 'Sutram Product Owner access is required.');
+  }
+
+  async function requireAgencyAdmin(req: Request, agencyId: string): Promise<SessionUser | Response> {
     const user = await requireUser(req);
     if (user instanceof Response) return user;
     if (await isPlatformOwner(user.id)) return user;
     const role = await agencyRole(user.id, agencyId);
     if (role !== 'super_admin') return getError(403, 'An active Super Admin membership for this agency is required.');
-    const agencies = await rows(`agencies?id=eq.${encodeURIComponent(agencyId)}&status=eq.Active&select=id&limit=1`);
-    return agencies.length ? user : getError(403, 'This agency is not active.');
+    return user;
   }
 
   async function readBody(req: Request, maxBytes = 20_000): Promise<Record<string, unknown> | Response> {
@@ -162,69 +243,292 @@ export function createAccountHandler(
     try { return objectValue(JSON.parse(raw)); } catch { return getError(400, 'Send a valid JSON object.'); }
   }
 
+  function appRedirect(params: Record<string, string>): string | null {
+    try {
+      const redirect = new URL((env.APP_BASE_URL || '').replace(/\/+$/, ''));
+      if (redirect.protocol !== 'https:' && redirect.hostname !== 'localhost' && redirect.hostname !== '127.0.0.1') return null;
+      const target = new URL('/tool.html', redirect.origin);
+      for (const [key, value] of Object.entries(params)) target.searchParams.set(key, value);
+      return target.toString();
+    } catch { return null; }
+  }
+
+  // ---------------------------------------------------------------- handlers
+
+  async function me(req: Request): Promise<Response> {
+    const user = await requireUser(req);
+    if (user instanceof Response) return user;
+    const id = encodeURIComponent(user.id);
+    const [profiles, owner, agencyRows, clientRows, invitations] = await Promise.all([
+      rows(`account_profiles?user_id=eq.${id}&select=name,phone,active&limit=1`),
+      isPlatformOwner(user.id),
+      rows(`agency_memberships?user_id=eq.${id}&select=agency_id,role,department,status`),
+      rows(`client_memberships?user_id=eq.${id}&select=agency_id,client_id,role,status`),
+      rows(`account_invitations?email=eq.${encodeURIComponent(user.email)}&status=eq.sent&expires_at=gt.${encodeURIComponent(new Date().toISOString())}&select=id,agency_id,client_id,invite_type,role,expires_at`),
+    ]);
+    const agencyIds = [...new Set([...agencyRows, ...clientRows, ...invitations].map((row) => String(row.agency_id)))];
+    const clientIds = [...new Set([...clientRows, ...invitations].map((row) => row.client_id).filter(Boolean).map(String))];
+    const agencies = agencyIds.length ? await rows(`agencies?id=${inList(agencyIds)}&select=id,name,status,logo_url`) : [];
+    const clients = clientIds.length ? await rows(`clients?id=${inList(clientIds)}&select=id,name,status`) : [];
+    const agency = (agencyId: string) => agencies.find((row) => row.id === agencyId);
+    const client = (clientId: string) => clients.find((row) => row.id === clientId);
+    return response(200, {
+      user: { id: user.id, email: user.email },
+      profile: profiles[0] ? { name: profiles[0].name, phone: profiles[0].phone, active: profiles[0].active !== false } : null,
+      platformOwner: owner,
+      agencies: agencyRows.map((row) => ({
+        agencyId: row.agency_id, agencyName: agency(row.agency_id)?.name || '', agencyStatus: agency(row.agency_id)?.status || '',
+        logoUrl: agency(row.agency_id)?.logo_url || '', role: row.role, department: row.department, status: row.status,
+      })),
+      clients: clientRows.map((row) => ({
+        agencyId: row.agency_id, agencyName: agency(row.agency_id)?.name || '', agencyStatus: agency(row.agency_id)?.status || '',
+        clientId: row.client_id, clientName: client(row.client_id)?.name || '', clientStatus: client(row.client_id)?.status || '',
+        role: row.role, status: row.status,
+      })),
+      pendingInvitations: invitations.map((row) => ({
+        id: row.id, agencyId: row.agency_id, agencyName: agency(row.agency_id)?.name || '', inviteType: row.invite_type,
+        clientName: row.client_id ? client(row.client_id)?.name || '' : '', role: row.role, expiresAt: row.expires_at,
+      })),
+    });
+  }
+
+  async function createRegistration(req: Request): Promise<Response> {
+    if (rateLimited('registration', req, 5)) return getError(429, 'Too many registration requests. Wait and try again.');
+    const body = await readBody(req);
+    if (body instanceof Response) return body;
+    const name = text(body.name, 160);
+    const legalName = text(body.legalName, 200);
+    const websiteInput = text(body.website, 500);
+    const website = validWebsite(websiteInput) ? canonicalWebsite(websiteInput) : '';
+    const country = text(body.country, 100);
+    const timeZone = text(body.timeZone, 80);
+    const currency = text(body.currency, 3).toUpperCase();
+    const administratorName = text(body.administratorName, 160);
+    const administratorEmail = text(body.administratorEmail, 254).toLowerCase();
+    const administratorPhone = text(body.administratorPhone, 40);
+    if (!name || !legalName || !validWebsite(website) || !country || !timeZone ||
+        !/^[A-Z]{3}$/.test(currency) || !administratorName || !EMAIL.test(administratorEmail)) {
+      return getError(400, 'Provide a valid agency website, company details, administrator work email, country, time zone and currency.');
+    }
+    const services = Array.isArray(body.services)
+      ? body.services.filter((item): item is string => typeof item === 'string').map((item) => item.trim().slice(0, 100)).filter(Boolean).slice(0, 30)
+      : [];
+    try {
+      // Release unverified requests that have expired, so they no longer reserve a website or email.
+      await write(
+        `agency_registration_requests?status=eq.awaiting_email&expires_at=lt.${encodeURIComponent(new Date().toISOString())}`,
+        'PATCH', { status: 'expired', updated_at: new Date().toISOString() }, 'return=minimal',
+      );
+      const existing = await rows(`agencies?website=eq.${encodeURIComponent(website)}&select=id&limit=1`);
+      if (existing.length) return getError(409, 'An agency or registration already uses these details.');
+      const created = await write('agency_registration_requests', 'POST', {
+        name, legal_name: legalName, website, industry: text(body.industry, 120), services,
+        public_contact: objectValue(body.publicContact), country, time_zone: timeZone, currency,
+        logo_url: text(body.logoUrl, 1000), administrator_name: administratorName,
+        administrator_email: administratorEmail, administrator_phone: administratorPhone,
+        research_evidence: objectValue(body.researchEvidence), status: 'awaiting_email',
+        expires_at: new Date(Date.now() + REGISTRATION_TTL_MS).toISOString(),
+      });
+      if (!created[0]?.id) return getError(503, 'Registration could not be saved.');
+      await audit(null, null, 'registration.requested', 'registration', String(created[0].id), { website });
+      return response(201, { registrationId: created[0].id, email: administratorEmail });
+    } catch (error) {
+      if (error instanceof DbError && error.status === 409) return getError(409, 'An agency or registration already uses these details.');
+      return getError(503, 'Registration could not be saved. Check the Supabase schema setup.');
+    }
+  }
+
+  async function listInvitations(agencyId: string): Promise<Response> {
+    try {
+      const invitations = await rows(`account_invitations?agency_id=eq.${encodeURIComponent(agencyId)}&select=id,agency_id,client_id,employee_id,invite_type,email,name,role,department,status,created_by,sent_at,expires_at,accepted_at,created_at&order=created_at.desc`);
+      return response(200, { invitations });
+    } catch { return getError(503, 'Invitations could not be loaded.'); }
+  }
+
+  async function createInvitations(req: Request, agencyId: string, actor: SessionUser): Promise<Response> {
+    const body = await readBody(req, 60_000);
+    if (body instanceof Response) return body;
+    const inputs = Array.isArray(body.invitations) ? body.invitations : [body];
+    if (!inputs.length || inputs.length > 100) return getError(400, 'Provide between 1 and 100 invitation records.');
+    const invitations: Record<string, unknown>[] = [];
+    const normalizedEmails = new Set<string>();
+    for (const raw of inputs) {
+      const input = objectValue(raw);
+      const inviteType = input.inviteType === 'client' ? 'client' : input.inviteType === 'employee' ? 'employee' : '';
+      const email = text(input.email, 254).toLowerCase();
+      const name = text(input.name, 160);
+      const role = text(input.role, 50);
+      const department = text(input.department, 100);
+      const clientId = inviteType === 'client' ? text(input.clientId, 50) : null;
+      const employeeId = inviteType === 'employee' ? text(input.employeeId, 50) || null : null;
+      if (!inviteType || !name || !EMAIL.test(email) ||
+          (inviteType === 'employee' && !employeeRoles.has(role)) ||
+          (inviteType === 'client' && (!clientRoles.has(role) || !UUID.test(clientId || ''))) ||
+          (employeeId && !UUID.test(employeeId)) ||
+          normalizedEmails.has(email)) {
+        return getError(400, 'Each invitation needs a valid name, unique email and an allowed role.');
+      }
+      normalizedEmails.add(email);
+      invitations.push({
+        agency_id: agencyId, client_id: clientId, employee_id: employeeId, invite_type: inviteType, email, name, role,
+        department, status: 'draft', created_by: actor.id,
+      });
+    }
+    try {
+      // Refuse invitations for people who already hold that access in this agency.
+      const emails = [...normalizedEmails];
+      const profiles = await rows(`account_profiles?email=${inList(emails)}&select=user_id,email`);
+      if (profiles.length) {
+        const userIds = profiles.map((profile) => String(profile.user_id));
+        const staff = await rows(`agency_memberships?agency_id=eq.${encodeURIComponent(agencyId)}&user_id=${inList(userIds)}&select=user_id`);
+        const clientAccess = await rows(`client_memberships?agency_id=eq.${encodeURIComponent(agencyId)}&user_id=${inList(userIds)}&select=user_id,client_id`);
+        const conflict = invitations.find((invite) => {
+          const userId = profiles.find((profile) => String(profile.email).toLowerCase() === invite.email)?.user_id;
+          if (!userId) return false;
+          return invite.invite_type === 'employee'
+            ? staff.some((row) => row.user_id === userId)
+            : clientAccess.some((row) => row.user_id === userId && row.client_id === invite.client_id);
+        });
+        if (conflict) return getError(409, `${conflict.email} already has this access. Change the existing account instead.`);
+      }
+      const created = await write('account_invitations', 'POST', invitations);
+      await audit(agencyId, actor.id, 'invitation.drafted', 'invitation', created.map((row) => row.id).join(','), { count: created.length });
+      return response(201, { invitations: created });
+    } catch (error) {
+      if (error instanceof DbError && error.status === 409) return getError(409, 'A pending invitation already exists for this email.');
+      return getError(400, 'Invitation could not be saved. Confirm that the selected client or employee record belongs to this agency.');
+    }
+  }
+
+  async function sendInvitation(invitation: any, actor: SessionUser): Promise<Response> {
+    if (!['draft', 'send_failed'].includes(invitation.status)) return getError(409, 'Only a draft or failed invitation can be sent.');
+    if (!inviteAllowed(String(invitation.email), env.SUTRAM_INVITE_ALLOWLIST)) {
+      return getError(403, env.SUTRAM_INVITE_ALLOWLIST
+        ? 'This address is outside the staging invitation allowlist (SUTRAM_INVITE_ALLOWLIST). No email was sent.'
+        : 'Invitation email is disabled until SUTRAM_INVITE_ALLOWLIST is configured on the server. No email was sent.');
+    }
+    const redirectTo = appRedirect({ invitation: String(invitation.id) });
+    if (!redirectTo) return getError(503, 'Set APP_BASE_URL to the deployed Sutram application URL before sending invitations.');
+    const expiresAt = new Date(Date.now() + INVITATION_TTL_MS).toISOString();
+    try {
+      const updated = await write(
+        `account_invitations?id=eq.${invitation.id}&status=in.(draft,send_failed)`,
+        'PATCH',
+        { status: 'sent', sent_at: new Date().toISOString(), expires_at: expiresAt },
+      );
+      if (!updated.length) return getError(409, 'Invitation changed before it could be sent.');
+    } catch { return getError(503, 'Invitation could not be prepared for sending.'); }
+    try {
+      const inviteResponse = await supabase(`/auth/v1/invite?redirect_to=${encodeURIComponent(redirectTo)}`, {
+        method: 'POST',
+        body: JSON.stringify({ email: invitation.email, data: { invitation_id: invitation.id } }),
+      });
+      let delivery = 'invite';
+      if (inviteResponse.ok) {
+        const invitedUser = await jsonFrom(inviteResponse);
+        if (invitedUser?.id) {
+          await write(`account_invitations?id=eq.${invitation.id}&status=eq.sent`, 'PATCH', { auth_user_id: invitedUser.id }, 'return=minimal');
+        }
+      } else if (inviteResponse.status === 422) {
+        // The person already has a Sutram login (for example in another agency). Send a
+        // sign-in link instead; they accept the invitation after signing in.
+        const otp = await supabase(`/auth/v1/otp?redirect_to=${encodeURIComponent(redirectTo)}`, {
+          method: 'POST',
+          body: JSON.stringify({ email: invitation.email, create_user: false }),
+        });
+        if (!otp.ok) throw new Error('sign-in link failed');
+        delivery = 'sign_in_link';
+      } else {
+        throw new Error('invite failed');
+      }
+      await audit(String(invitation.agency_id), actor.id, 'invitation.sent', 'invitation', String(invitation.id), { delivery });
+      return response(200, { ok: true, expiresAt, delivery });
+    } catch {
+      try {
+        await write(`account_invitations?id=eq.${invitation.id}&status=eq.sent`, 'PATCH', { status: 'send_failed' }, 'return=minimal');
+      } catch { /* Leave the state visible as sent if the provider state is uncertain. */ }
+      return getError(503, 'Supabase could not send this invitation. Confirm Auth email delivery settings and retry.');
+    }
+  }
+
+  async function updateAcceptedAccount(req: Request, invitation: any, actor: SessionUser): Promise<Response> {
+    if (invitation.status !== 'accepted' || !invitation.auth_user_id) return getError(409, 'Only an accepted invitation can be edited or deactivated.');
+    const body = await readBody(req, 2_000);
+    if (body instanceof Response) return body;
+    const patch: Record<string, string> = {};
+    if (typeof body.active === 'boolean') patch.status = body.active ? 'active' : 'suspended';
+    if (typeof body.role === 'string') {
+      const role = text(body.role, 50);
+      const allowed = invitation.invite_type === 'client' ? clientRoles : employeeRoles;
+      if (!allowed.has(role)) return getError(400, 'The requested role is not allowed for this account.');
+      patch.role = role;
+    }
+    if (!Object.keys(patch).length) return getError(400, 'Provide a valid role or active status change.');
+    const table = invitation.invite_type === 'client' ? 'client_memberships' : 'agency_memberships';
+    const membershipFilter = invitation.invite_type === 'client'
+      ? `agency_id=eq.${invitation.agency_id}&client_id=eq.${invitation.client_id}&user_id=eq.${invitation.auth_user_id}`
+      : `agency_id=eq.${invitation.agency_id}&user_id=eq.${invitation.auth_user_id}`;
+    try {
+      const updated = await write(`${table}?${membershipFilter}`, 'PATCH', patch);
+      if (!updated.length) return getError(404, 'The invitation no longer has an active account membership.');
+      await audit(String(invitation.agency_id), actor.id, 'membership.changed', table, String(invitation.auth_user_id), patch);
+      return response(200, { ok: true });
+    } catch (error) {
+      if (error instanceof DbError && error.code === 'P0001') return getError(409, 'An agency must keep at least one active Super Admin.');
+      return getError(503, 'The account membership could not be updated.');
+    }
+  }
+
   async function handle(req: Request): Promise<Response> {
     const url = new URL(req.url);
     const pathname = url.pathname.replace(/\/+$/, '');
 
     if (pathname === '/api/accounts/config' && req.method === 'GET') {
       if (mode === 'local') return response(200, { mode });
-      if (!baseUrl || !anonKey || !serviceKey) return getError(503, 'Production Supabase account services are not completely configured.');
+      if (!configured()) return getError(503, 'Production Supabase account services are not completely configured.');
       return response(200, { mode, supabaseUrl: baseUrl, anonKey });
     }
     if (!configured()) return getError(503, 'Supabase account services are not configured on this server.');
 
-    if (pathname === '/api/accounts/registrations' && req.method === 'POST') {
-      const ip = req.headers.get('x-nf-client-connection-ip') || req.headers.get('x-forwarded-for') || 'local';
-      const now = Date.now();
-      const attempts = (recent.get(ip) || []).filter((time) => now - time < 60_000);
-      if (attempts.length >= 5) return getError(429, 'Too many registration requests. Wait and try again.');
-      attempts.push(now);
-      recent.set(ip, attempts);
-      const body = await readBody(req);
+    if (pathname === '/api/accounts/me' && req.method === 'GET') {
+      try { return await me(req); } catch { return getError(503, 'Your account could not be loaded.'); }
+    }
+
+    if (pathname === '/api/accounts/registrations' && req.method === 'POST') return createRegistration(req);
+
+    const registrationMatch = pathname.match(/^\/api\/accounts\/registrations\/([0-9a-f-]{36})\/(claim|reject)$/i);
+    if (registrationMatch && req.method === 'POST' && UUID.test(registrationMatch[1])) {
+      const [, registrationId, action] = registrationMatch;
+      if (action === 'claim') {
+        if (rateLimited('claim', req, 10)) return getError(429, 'Too many attempts. Wait and try again.');
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        return rpcAsUser(user, 'claim_agency_registration', { p_registration_id: registrationId });
+      }
+      const owner = await requirePlatformOwner(req);
+      if (owner instanceof Response) return owner;
+      const body = await readBody(req, 2_000);
       if (body instanceof Response) return body;
-      const name = text(body.name, 160);
-      const legalName = text(body.legalName, 200);
-      const websiteInput = text(body.website, 500);
-      const website = validWebsite(websiteInput) ? canonicalWebsite(websiteInput) : '';
-      const country = text(body.country, 100);
-      const timeZone = text(body.timeZone, 80);
-      const currency = text(body.currency, 3).toUpperCase();
-      const administratorName = text(body.administratorName, 160);
-      const administratorEmail = text(body.administratorEmail, 254).toLowerCase();
-      const administratorPhone = text(body.administratorPhone, 40);
-      if (!name || !legalName || !validWebsite(website) || !country || !timeZone ||
-          !/^[A-Z]{3}$/.test(currency) || !administratorName ||
-          !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(administratorEmail)) {
-        return getError(400, 'Provide a valid agency website, company details, administrator work email, country, time zone and currency.');
-      }
-      const services = Array.isArray(body.services)
-        ? body.services.filter((item): item is string => typeof item === 'string').map((item) => item.trim().slice(0, 100)).filter(Boolean).slice(0, 30)
-        : [];
-      const insert = {
-        name, legal_name: legalName, website, industry: text(body.industry, 120), services,
-        public_contact: objectValue(body.publicContact), country, time_zone: timeZone, currency,
-        logo_url: text(body.logoUrl, 1000), administrator_name: administratorName,
-        administrator_email: administratorEmail, administrator_phone: administratorPhone,
-        research_evidence: objectValue(body.researchEvidence), status: 'awaiting_email',
-      };
+      const reason = text(body.reason, 500);
+      if (!reason) return getError(400, 'Give a reason for rejecting this registration.');
       try {
-        const created = await write('agency_registration_requests', 'POST', insert);
-        if (!created[0]?.id) return getError(503, 'Registration could not be saved.');
-        return response(201, { registrationId: created[0].id, email: administratorEmail });
-      } catch (error) {
-        const status = (error as { status?: number }).status;
-        if (status === 409) return getError(409, 'An agency or registration already uses these details.');
-        return getError(503, 'Registration could not be saved. Check the Supabase schema setup.');
-      }
+        const rejected = await write(
+          `agency_registration_requests?id=eq.${registrationId}&status=in.(awaiting_email,email_verified)`,
+          'PATCH',
+          { status: 'rejected', rejection_reason: reason, reviewed_by: owner.id, reviewed_at: new Date().toISOString(), updated_at: new Date().toISOString() },
+        );
+        if (!rejected.length) return getError(409, 'Only a pending registration can be rejected.');
+        await audit(null, owner.id, 'registration.rejected', 'registration', registrationId, { reason });
+        return response(200, { ok: true });
+      } catch { return getError(503, 'The registration could not be rejected.'); }
     }
 
     if (pathname === '/api/accounts/agencies' && req.method === 'GET') {
-      const user = await requireUser(req);
-      if (user instanceof Response) return user;
-      if (!await isPlatformOwner(user.id)) return getError(403, 'Sutram Product Owner access is required.');
+      const owner = await requirePlatformOwner(req);
+      if (owner instanceof Response) return owner;
       try {
         const agencies = await rows('agencies?select=*&order=created_at.desc');
-        const registrations = await rows('agency_registration_requests?select=id,name,website,administrator_name,administrator_email,status,created_at&order=created_at.desc');
+        const registrations = await rows('agency_registration_requests?select=id,name,legal_name,website,industry,country,time_zone,currency,administrator_name,administrator_email,status,rejection_reason,expires_at,created_at&order=created_at.desc');
         const subscriptions = await rows('platform_subscriptions?select=*&order=updated_at.desc');
         return response(200, { agencies, registrations, subscriptions });
       } catch {
@@ -233,19 +537,21 @@ export function createAccountHandler(
     }
 
     if (pathname === '/api/accounts/activate-registration' && req.method === 'POST') {
-      const user = await requireUser(req);
-      if (user instanceof Response) return user;
-      if (!await isPlatformOwner(user.id)) return getError(403, 'Sutram Product Owner access is required.');
+      const owner = await requirePlatformOwner(req);
+      if (owner instanceof Response) return owner;
       const body = await readBody(req, 2_000);
       if (body instanceof Response) return body;
       const registrationId = text(body.registrationId, 50);
-      if (!/^[0-9a-f-]{36}$/i.test(registrationId)) return getError(400, 'A valid registration ID is required.');
+      if (!UUID.test(registrationId)) return getError(400, 'A valid registration ID is required.');
       try {
         const result = await supabase('/rest/v1/rpc/activate_agency_registration', {
           method: 'POST', body: JSON.stringify({ p_registration_id: registrationId }),
         });
         if (!result.ok) return getError(result.status === 400 ? 409 : 503, 'This registration is not verified and ready for activation.');
-        return response(200, { agencyId: await result.json() });
+        const agencyId = await result.json();
+        await write(`agency_registration_requests?id=eq.${registrationId}`, 'PATCH', { reviewed_by: owner.id, reviewed_at: new Date().toISOString() }, 'return=minimal').catch(() => undefined);
+        await audit(typeof agencyId === 'string' ? agencyId : null, owner.id, 'registration.activated', 'registration', registrationId);
+        return response(200, { agencyId });
       } catch {
         return getError(503, 'Agency activation failed. Check the Supabase migration and registration status.');
       }
@@ -253,71 +559,32 @@ export function createAccountHandler(
 
     if (pathname === '/api/accounts/invitations' && (req.method === 'GET' || req.method === 'POST')) {
       const agencyId = text(url.searchParams.get('agencyId'), 50);
-      if (!/^[0-9a-f-]{36}$/i.test(agencyId)) return getError(400, 'A valid agency ID is required.');
+      if (!UUID.test(agencyId)) return getError(400, 'A valid agency ID is required.');
       const actor = await requireAgencyAdmin(req, agencyId);
       if (actor instanceof Response) return actor;
-      if (req.method === 'GET') {
-        try {
-          const invitations = await rows(`account_invitations?agency_id=eq.${encodeURIComponent(agencyId)}&select=id,agency_id,client_id,invite_type,email,name,role,department,status,created_by,sent_at,expires_at,accepted_at,created_at&order=created_at.desc`);
-          return response(200, { invitations });
-        } catch { return getError(503, 'Invitations could not be loaded.'); }
-      }
-      const body = await readBody(req);
-      if (body instanceof Response) return body;
-      const inputs = Array.isArray(body.invitations) ? body.invitations : [body];
-      if (!inputs.length || inputs.length > 100) return getError(400, 'Provide between 1 and 100 invitation records.');
-      const invitations: Record<string, unknown>[] = [];
-      const normalizedEmails = new Set<string>();
-      for (const raw of inputs) {
-        const input = objectValue(raw);
-        const inviteType = input.inviteType === 'client' ? 'client' : input.inviteType === 'employee' ? 'employee' : '';
-        const email = text(input.email, 254).toLowerCase();
-        const name = text(input.name, 160);
-        const role = text(input.role, 50);
-        const department = text(input.department, 100);
-        const clientId = inviteType === 'client' ? text(input.clientId, 50) : null;
-        if (!inviteType || !name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
-            (inviteType === 'employee' && !employeeRoles.has(role)) ||
-            (inviteType === 'client' && (!clientRoles.has(role) || !/^[0-9a-f-]{36}$/i.test(clientId || ''))) ||
-            normalizedEmails.has(email)) {
-          return getError(400, 'Each invitation needs a valid name, unique email and an allowed role.');
-        }
-        normalizedEmails.add(email);
-        invitations.push({
-          agency_id: agencyId, client_id: clientId, invite_type: inviteType, email, name, role,
-          department, status: 'draft', created_by: actor.id,
-        });
-      }
-      try {
-        const created = await write('account_invitations', 'POST', invitations);
-        return response(201, { invitations: created });
-      } catch (error) {
-        if ((error as { status?: number }).status === 409) return getError(409, 'A pending invitation already exists for this email.');
-        return getError(400, 'Invitation could not be saved. Confirm that the selected client belongs to this agency.');
-      }
+      return req.method === 'GET' ? listInvitations(agencyId) : createInvitations(req, agencyId, actor);
     }
 
     if (pathname === '/api/accounts/clients' && (req.method === 'GET' || req.method === 'POST')) {
       const agencyId = text(url.searchParams.get('agencyId'), 50);
-      if (!/^[0-9a-f-]{36}$/i.test(agencyId)) return getError(400, 'A valid agency ID is required.');
+      if (!UUID.test(agencyId)) return getError(400, 'A valid agency ID is required.');
       const user = await requireUser(req);
       if (user instanceof Response) return user;
+      const owner = await isPlatformOwner(user.id);
       const role = await agencyRole(user.id, agencyId);
-      if (role !== 'super_admin' && role !== 'client_admin' && role !== 'client_viewer' && !await isPlatformOwner(user.id)) {
-        return getError(403, 'An active agency or client membership is required.');
-      }
+      if (!role && !owner) return getError(403, 'An active agency or client membership is required.');
       if (req.method === 'GET') {
         try {
-          const scopedClient = role === 'client_admin' || role === 'client_viewer'
-            ? (await rows(`client_memberships?agency_id=eq.${encodeURIComponent(agencyId)}&user_id=eq.${encodeURIComponent(user.id)}&status=eq.active&select=client_id`)).map((item) => item.client_id)
+          const scopedClient = role && clientRoles.has(role)
+            ? (await rows(`client_memberships?agency_id=eq.${encodeURIComponent(agencyId)}&user_id=eq.${encodeURIComponent(user.id)}&status=eq.active&select=client_id`)).map((item) => String(item.client_id))
             : null;
           if (scopedClient && !scopedClient.length) return response(200, { clients: [] });
-          const filter = scopedClient ? `&id=in.(${scopedClient.map(encodeURIComponent).join(',')})` : '';
+          const filter = scopedClient ? `&id=${inList(scopedClient)}` : '';
           const clients = await rows(`clients?agency_id=eq.${encodeURIComponent(agencyId)}${filter}&select=id,agency_id,name,legal_name,website,industry,country,status,created_at&order=name.asc`);
           return response(200, { clients });
         } catch { return getError(503, 'Client records could not be loaded.'); }
       }
-      if (role !== 'super_admin' && !await isPlatformOwner(user.id)) return getError(403, 'Agency Super Admin access is required to create clients.');
+      if (role !== 'super_admin' && !owner) return getError(403, 'Agency Super Admin access is required to create clients.');
       const body = await readBody(req, 5_000);
       if (body instanceof Response) return body;
       const name = text(body.name, 160);
@@ -329,18 +596,30 @@ export function createAccountHandler(
           agency_id: agencyId, name, legal_name: legalName, website,
           industry: text(body.industry, 120), country: text(body.country, 100),
         });
+        await audit(agencyId, user.id, 'client.created', 'client', String(created[0]?.id || ''), { name });
         return response(201, { client: created[0] });
       } catch (error) {
-        if ((error as { status?: number }).status === 409) return getError(409, 'A client with this name already exists in the agency.');
+        if (error instanceof DbError && error.status === 409) return getError(409, 'A client with this name already exists in the agency.');
         return getError(503, 'Client could not be saved.');
       }
+    }
+
+    if (pathname === '/api/accounts/employees' && req.method === 'GET') {
+      const agencyId = text(url.searchParams.get('agencyId'), 50);
+      if (!UUID.test(agencyId)) return getError(400, 'A valid agency ID is required.');
+      const actor = await requireAgencyAdmin(req, agencyId);
+      if (actor instanceof Response) return actor;
+      try {
+        const employees = await rows(`employee_directory?agency_id=eq.${encodeURIComponent(agencyId)}&select=id,name,department,designation,work_email,employee_code,user_id,source_key,updated_at&order=name.asc`);
+        return response(200, { employees });
+      } catch { return getError(503, 'Employee Master could not be loaded.'); }
     }
 
     if (pathname === '/api/accounts/employees/import' && req.method === 'POST') {
       const body = await readBody(req, 600_000);
       if (body instanceof Response) return body;
       const agencyId = text(body.agencyId, 50);
-      if (!/^[0-9a-f-]{36}$/i.test(agencyId)) return getError(400, 'A valid agency ID is required.');
+      if (!UUID.test(agencyId)) return getError(400, 'A valid agency ID is required.');
       const actor = await requireAgencyAdmin(req, agencyId);
       if (actor instanceof Response) return actor;
       if (!Array.isArray(body.employees) || !body.employees.length || body.employees.length > 500) {
@@ -358,12 +637,12 @@ export function createAccountHandler(
         const employeeCode = text(employee.employeeCode, 80);
         const sourceKey = (text(employee.sourceKey, 160) || employeeCode || workEmail).toLowerCase();
         if (!name || !department || !designation || !sourceKey ||
-            (workEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(workEmail)) ||
-            seenKeys.has(sourceKey.toLowerCase()) ||
+            (workEmail && !EMAIL.test(workEmail)) ||
+            seenKeys.has(sourceKey) ||
             (workEmail && seenEmails.has(workEmail))) {
           return getError(400, 'Every employee requires a name, department, designation and stable source key, employee code or work email. Duplicate rows must be resolved first.');
         }
-        seenKeys.add(sourceKey.toLowerCase());
+        seenKeys.add(sourceKey);
         if (workEmail) seenEmails.add(workEmail);
         importRows.push({
           agency_id: agencyId, name, department, designation,
@@ -377,16 +656,23 @@ export function createAccountHandler(
           importRows,
           'resolution=merge-duplicates,return=representation',
         );
+        await audit(agencyId, actor.id, 'employees.imported', 'employee_directory', '', { rows: imported.length });
         return response(200, { imported: imported.length, employees: imported });
       } catch (error) {
-        if ((error as { status?: number }).status === 409) return getError(409, 'Import conflicts with an existing employee email or duplicate record. Resolve the match and retry.');
+        if (error instanceof DbError && error.status === 409) return getError(409, 'Import conflicts with an existing employee email or duplicate record. Resolve the match and retry.');
         return getError(503, 'Employee directory import failed.');
       }
     }
 
-    const inviteMatch = pathname.match(/^\/api\/accounts\/invitations\/([0-9a-f-]{36})(?:\/(send|revoke))?$/i);
-    if (inviteMatch && req.method === 'POST') {
+    const inviteMatch = pathname.match(/^\/api\/accounts\/invitations\/([0-9a-f-]{36})(?:\/(send|revoke|accept))?$/i);
+    if (inviteMatch && req.method === 'POST' && UUID.test(inviteMatch[1])) {
       const [, invitationId, action = 'update'] = inviteMatch;
+      if (action === 'accept') {
+        if (rateLimited('accept', req, 10)) return getError(429, 'Too many attempts. Wait and try again.');
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        return rpcAsUser(user, 'accept_invitation', { p_invitation_id: invitationId });
+      }
       let invitation: any;
       try {
         const found = await rows(`account_invitations?id=eq.${encodeURIComponent(invitationId)}&select=*&limit=1`);
@@ -397,72 +683,16 @@ export function createAccountHandler(
       if (actor instanceof Response) return actor;
 
       if (action === 'revoke') {
-        if (!['draft', 'sent'].includes(invitation.status)) return getError(409, 'Only a pending invitation can be revoked.');
+        if (!['draft', 'sent', 'send_failed'].includes(invitation.status)) return getError(409, 'Only a pending invitation can be revoked.');
         try {
-          const revoked = await write(`account_invitations?id=eq.${invitation.id}&status=in.(draft,sent)`, 'PATCH', { status: 'revoked' });
+          const revoked = await write(`account_invitations?id=eq.${invitation.id}&status=in.(draft,sent,send_failed)`, 'PATCH', { status: 'revoked' });
           if (!revoked.length) return getError(409, 'Invitation changed before it could be revoked.');
+          await audit(String(invitation.agency_id), actor.id, 'invitation.revoked', 'invitation', String(invitation.id));
           return response(200, { ok: true });
         } catch { return getError(503, 'Invitation could not be revoked.'); }
       }
-
-      if (action === 'send') {
-        if (!['draft', 'send_failed'].includes(invitation.status)) return getError(409, 'Only a draft or failed invitation can be sent.');
-        const appBaseUrl = (env.APP_BASE_URL || '').replace(/\/+$/, '');
-        let redirectTo: string;
-        try {
-          const redirect = new URL(appBaseUrl);
-          if (redirect.protocol !== 'https:' && redirect.hostname !== 'localhost' && redirect.hostname !== '127.0.0.1') throw new Error();
-          redirectTo = `${redirect.origin}/#/invite/accept`;
-        } catch { return getError(503, 'Set APP_BASE_URL to the deployed Sutram application URL before sending invitations.'); }
-        const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
-        try {
-          const updated = await write(
-            `account_invitations?id=eq.${invitation.id}&status=in.(draft,send_failed)`,
-            'PATCH',
-            { status: 'sent', sent_at: new Date().toISOString(), expires_at: expiresAt },
-          );
-          if (!updated.length) return getError(409, 'Invitation changed before it could be sent.');
-        } catch { return getError(503, 'Invitation could not be prepared for sending.'); }
-        try {
-          const inviteResponse = await supabase(`/auth/v1/invite?redirect_to=${encodeURIComponent(redirectTo)}`, {
-            method: 'POST',
-            body: JSON.stringify({ email: invitation.email, data: { invitation_id: invitation.id } }),
-          });
-          if (!inviteResponse.ok) throw new Error();
-          const invitedUser = await jsonFrom(inviteResponse);
-          if (invitedUser?.id) {
-            await write(`account_invitations?id=eq.${invitation.id}&status=eq.sent`, 'PATCH', { auth_user_id: invitedUser.id }, 'return=minimal');
-          }
-          return response(200, { ok: true, expiresAt });
-        } catch {
-          try {
-            await write(`account_invitations?id=eq.${invitation.id}&status=eq.sent`, 'PATCH', { status: 'send_failed' }, 'return=minimal');
-          } catch { /* Leave the state visible as sent if the provider state is uncertain. */ }
-          return getError(503, 'Supabase could not send this invitation. Confirm Auth email delivery settings and retry.');
-        }
-      }
-
-      if (invitation.status !== 'accepted') return getError(409, 'Only an accepted invitation can be edited or deactivated.');
-      const body = await readBody(req, 2_000);
-      if (body instanceof Response) return body;
-      const patch: Record<string, string> = {};
-      if (typeof body.active === 'boolean') patch.status = body.active ? 'active' : 'suspended';
-      if (typeof body.role === 'string') {
-        const role = text(body.role, 50);
-        const allowed = invitation.invite_type === 'client' ? clientRoles : employeeRoles;
-        if (!allowed.has(role)) return getError(400, 'The requested role is not allowed for this account.');
-        patch.role = role;
-      }
-      if (!Object.keys(patch).length) return getError(400, 'Provide a valid role or active status change.');
-      const table = invitation.invite_type === 'client' ? 'client_memberships' : 'agency_memberships';
-      const membershipFilter = invitation.invite_type === 'client'
-        ? `agency_id=eq.${invitation.agency_id}&client_id=eq.${invitation.client_id}&user_id=eq.${invitation.auth_user_id}`
-        : `agency_id=eq.${invitation.agency_id}&user_id=eq.${invitation.auth_user_id}`;
-      try {
-        const updated = await write(`${table}?${membershipFilter}`, 'PATCH', patch);
-        if (!updated.length) return getError(404, 'The invitation no longer has an active account membership.');
-        return response(200, { ok: true });
-      } catch { return getError(503, 'The account membership could not be updated.'); }
+      if (action === 'send') return sendInvitation(invitation, actor);
+      return updateAcceptedAccount(req, invitation, actor);
     }
 
     return getError(404, 'Account endpoint not found.');

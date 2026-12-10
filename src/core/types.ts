@@ -1,5 +1,5 @@
 // Sutram domain model.
-// These types mirror the relational schema in supabase/migrations/001_schema.sql.
+// These types mirror the relational schema in supabase/legacy_drafts/001_schema.sql.
 // Every persisted record carries audit columns (Base).
 import type { WebsiteResearch } from './research.ts';
 

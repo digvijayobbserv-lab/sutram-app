@@ -2,7 +2,7 @@
 -- Server-only provisioning uses the Supabase service role after independently
 -- validating the caller. Never expose the service-role key to the browser.
 -- This is a standalone baseline for a fresh Supabase project. Do not apply it
--- after the legacy drafts in supabase/migrations/.
+-- after the legacy drafts in supabase/legacy_drafts/.
 create extension if not exists pgcrypto;
 create schema if not exists app;
 
@@ -96,7 +96,9 @@ create table public.employee_directory (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   unique (agency_id, source_key),
-  unique (agency_id, user_id)
+  unique (agency_id, user_id),
+  -- Required target for the composite tenant foreign key in employee_client_access.
+  unique (agency_id, id)
 );
 create unique index employee_directory_email_uq on public.employee_directory(agency_id, lower(work_email))
   where work_email is not null;
