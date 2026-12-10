@@ -26,10 +26,11 @@ In **SQL Editor → New query**, run each file **in this order**. Paste the whol
 |---|---|---|
 | 1 | `supabase/production_migrations/001_saas_accounts.sql` | Agencies, memberships, clients, Employee Master, invitations, platform subscription tables, row-level security (RLS) |
 | 2 | `supabase/production_migrations/002_phase_a_auth_isolation.sql` | Default-deny privileges, invitation acceptance, registration expiry and verification, last-Super-Admin guard, audit log |
+| 3 | `supabase/production_migrations/003_server_role_grants.sql` | Least-privilege access for the server secret key: only the reads, inserts and column updates the account API uses; no delete or truncate |
 
 Never run anything from `supabase/legacy_drafts/`. Those files aren't tenant-safe.
 
-If either file fails, stop and send me the exact error message. Don't edit the SQL in the dashboard.
+If any file fails, stop and send me the exact error message. Don't edit the SQL in the dashboard.
 
 ## 3. Check the security advisor
 
@@ -54,7 +55,9 @@ The script creates two fictional agencies, three clients and nine fictional user
 - anonymous visitors can't read anything;
 - browser sessions can't change a tenant ID, link a login, grant themselves a membership or activate a registration;
 - invitations are accepted only by the invited, verified email, and expire;
-- the last active Super Admin can't be suspended.
+- the last active Super Admin can't be suspended;
+- the server secret key can do only what the account API needs, and can't delete or truncate anything or read payment records;
+- anonymous visitors still have no table access, and every table keeps row-level security on.
 
 Everything is rolled back, so no test data remains. You can run it as often as you like.
 

@@ -178,6 +178,7 @@ Phase A adds a secure account foundation behind `SUTRAM_AUTH_MODE=production`. *
     - registration expiry (48 hours) and verification;
     - a guard that keeps at least one active Super Admin;
     - an account audit log.
+  - `003_server_role_grants.sql` gives the server secret key only the reads, inserts and column updates the account API performs, with no delete or truncate.
 - **Isolation tests** (`supabase/tests/phase_a_isolation_test.sql`): two agencies, three clients and nine fictional users, run in a transaction that is rolled back. They cover cross-tenant reads and writes, privilege escalation, anonymous access, invitation acceptance and expiry, registration claims and the Super Admin guard.
 - **Account API** (`server/accounts.ts`, served at `/api/accounts/*` locally and on Netlify):
   - verifies the caller's Supabase token on every request, then checks agency or client membership and that the profile is active;

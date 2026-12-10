@@ -447,3 +447,137 @@ test('new-format secret keys are sent only in the apikey header; user tokens sti
   const userCalls = calls.filter((call) => call.url.endsWith('/auth/v1/user') || call.url.includes('/rpc/'));
   assert.ok(userCalls.every((call) => (call.init?.headers as Record<string, string>).Authorization === 'Bearer user-token'));
 });
+
+// ---------------------------------------------------------------------------
+// Cross-agency authorization. The server key bypasses database RLS, so these tests prove
+// the server itself refuses work outside the caller's own agency, before any write.
+// ---------------------------------------------------------------------------
+const AGENCY_A = '123e4567-e89b-12d3-a456-42661417000a';
+const AGENCY_B = '123e4567-e89b-12d3-a456-42661417000b';
+const INVITE_B = 'd8c0f0b2-7b6f-4e51-95bd-8191b2c0397b';
+
+/** Two agencies. `admin-a` is Super Admin of agency A only; `client-a` is a client user of agency A. */
+function twoAgencies(options: { user?: 'admin-a' | 'client-a'; agencyAStatus?: string } = {}) {
+  const user = options.user || 'admin-a';
+  const calls: Call[] = [];
+  const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = decodeURIComponent(String(input));
+    const method = init?.method || 'GET';
+    calls.push({ method, url, init });
+    if (url.endsWith('/auth/v1/user')) return jsonResponse(200, { id: user, email: `${user}@agency.test` });
+    if (url.includes('/platform_owners?')) return jsonResponse(200, []);
+    if (url.includes('/account_profiles?user_id=')) return jsonResponse(200, [{ active: true }]);
+    if (url.includes('/agencies?id=eq.')) {
+      if (url.includes(`id=eq.${AGENCY_A}`)) return jsonResponse(200, (options.agencyAStatus || 'Active') === 'Active' ? [{ id: AGENCY_A }] : []);
+      if (url.includes(`id=eq.${AGENCY_B}`)) return jsonResponse(200, [{ id: AGENCY_B }]);
+    }
+    if (url.includes('/agency_memberships?user_id=')) {
+      return jsonResponse(200, user === 'admin-a' && url.includes(`agency_id=eq.${AGENCY_A}`) ? [{ role: 'super_admin' }] : []);
+    }
+    if (url.includes('/client_memberships?user_id=')) {
+      return jsonResponse(200, user === 'client-a' && url.includes(`agency_id=eq.${AGENCY_A}`) ? [{ role: 'client_admin' }] : []);
+    }
+    if (url.includes(`/account_invitations?id=eq.${INVITE_B}&select=*`)) {
+      return jsonResponse(200, [{
+        id: INVITE_B, agency_id: AGENCY_B, invite_type: 'employee', email: 'b@agency.test', name: 'B',
+        role: 'seo_exec', department: 'SEO', status: 'draft', auth_user_id: 'user-b',
+      }]);
+    }
+    throw new Error(`Unexpected request (possible cross-agency access): ${method} ${url}`);
+  }) as typeof fetch;
+  const writes = () => calls.filter((call) => call.method !== 'GET' || call.url.includes('/auth/v1/invite') || call.url.includes('/auth/v1/otp'));
+  const agencyBData = () => calls.filter((call) => call.url.includes(AGENCY_B) && !call.url.includes('/agencies?id=eq.') && !call.url.includes('_memberships?user_id='));
+  return { fetcher, calls, writes, agencyBData };
+}
+
+test('an agency A Super Admin cannot read agency B invitations, employees or clients', async () => {
+  const fake = twoAgencies();
+  const handler = createAccountHandler(env, fake.fetcher);
+  for (const path of ['invitations', 'employees', 'clients']) {
+    const res = await handler.handle(request(`/api/accounts/${path}?agencyId=${AGENCY_B}`));
+    assert.equal(res.status, 403, path);
+  }
+  assert.deepEqual(fake.agencyBData(), [], 'no agency B record was queried');
+});
+
+test('an agency A Super Admin cannot write into agency B', async () => {
+  const fake = twoAgencies();
+  const handler = createAccountHandler(env, fake.fetcher);
+  const attempts = [
+    request(`/api/accounts/invitations?agencyId=${AGENCY_B}`, 'POST', { inviteType: 'employee', email: 'x@agency.test', name: 'X', role: 'super_admin' }),
+    request(`/api/accounts/clients?agencyId=${AGENCY_B}`, 'POST', { name: 'Injected client' }),
+    request('/api/accounts/employees/import', 'POST', { agencyId: AGENCY_B, employees: [{ name: 'X', department: 'SEO', designation: 'Exec', workEmail: 'x@agency.test' }] }),
+    request(`/api/accounts/invitations/${INVITE_B}/send`, 'POST', {}),
+    request(`/api/accounts/invitations/${INVITE_B}/revoke`, 'POST', {}),
+    request(`/api/accounts/invitations/${INVITE_B}`, 'POST', { active: false }),
+  ];
+  for (const attempt of attempts) {
+    const res = await handler.handle(attempt);
+    assert.equal(res.status, 403, `${attempt.method} ${new URL(attempt.url).pathname}`);
+  }
+  assert.deepEqual(fake.writes().map((call) => `${call.method} ${call.url}`), [], 'no write and no email was attempted');
+});
+
+test('agency admin rights end when the agency is suspended', async () => {
+  const fake = twoAgencies({ agencyAStatus: 'Suspended' });
+  const handler = createAccountHandler(env, fake.fetcher);
+  assert.equal((await handler.handle(request(`/api/accounts/invitations?agencyId=${AGENCY_A}`))).status, 403);
+  assert.equal((await handler.handle(request(`/api/accounts/employees?agencyId=${AGENCY_A}`))).status, 403);
+});
+
+test('a client user cannot use agency administration endpoints', async () => {
+  const fake = twoAgencies({ user: 'client-a' });
+  const handler = createAccountHandler(env, fake.fetcher);
+  assert.equal((await handler.handle(request(`/api/accounts/invitations?agencyId=${AGENCY_A}`))).status, 403);
+  assert.equal((await handler.handle(request(`/api/accounts/employees?agencyId=${AGENCY_A}`))).status, 403);
+  assert.equal((await handler.handle(request(`/api/accounts/clients?agencyId=${AGENCY_A}`, 'POST', { name: 'Client-made' }))).status, 403);
+  assert.equal((await handler.handle(request('/api/accounts/agencies'))).status, 403);
+  assert.deepEqual(fake.writes(), []);
+});
+
+test('the server and public keys are refused as user sessions', async () => {
+  for (const token of [env.SUPABASE_SERVICE_ROLE_KEY, env.SUPABASE_ANON_KEY]) {
+    const { fetcher, calls } = fakeSupabase(() => undefined);
+    const handler = createAccountHandler(env, fetcher);
+    assert.equal((await handler.handle(request('/api/accounts/me', 'GET', undefined, token))).status, 401);
+    assert.equal((await handler.handle(request(`/api/accounts/employees?agencyId=${AGENCY}`, 'GET', undefined, token))).status, 401);
+    assert.equal(calls.length, 0, 'a key used as a session never reaches Supabase');
+  }
+});
+
+test('database permission errors never expose the secret key or database details', async () => {
+  const secret = 'sb_secret_must_never_leak';
+  const { fetcher } = fakeSupabase((url) => {
+    if (url.includes('/employee_directory?')) {
+      return jsonResponse(403, { code: '42501', message: 'permission denied for table employee_directory', hint: `GRANT SELECT ... key ${secret}` });
+    }
+  });
+  const errors: unknown[] = [];
+  const originalError = console.error;
+  console.error = (...args: unknown[]) => { errors.push(args); };
+  try {
+    const handler = createAccountHandler({ ...env, SUPABASE_SERVICE_ROLE_KEY: secret }, fetcher);
+    const res = await handler.handle(request(`/api/accounts/employees?agencyId=${AGENCY}`));
+    assert.equal(res.status, 503);
+    const body = await res.text();
+    assert.doesNotMatch(body, /sb_secret|permission denied|employee_directory|GRANT|42501/);
+    const config = await (await handler.handle(request('/api/accounts/config'))).text();
+    assert.doesNotMatch(config, /sb_secret/);
+  } finally {
+    console.error = originalError;
+  }
+  assert.doesNotMatch(JSON.stringify(errors), /sb_secret/);
+});
+
+test('membership changes are limited to the invitation agency', async () => {
+  const { fetcher, calls } = fakeSupabase((url, _init, method) => {
+    if (url.includes(`/account_invitations?id=eq.${invitationId}&select=*`)) {
+      return jsonResponse(200, [{ ...draftInvitation(), status: 'accepted', auth_user_id: 'member-id' }]);
+    }
+    if (method === 'PATCH' && url.includes('/agency_memberships?')) return jsonResponse(200, [{ id: 'm1' }]);
+  });
+  const handler = createAccountHandler(env, fetcher);
+  assert.equal((await handler.handle(request(`/api/accounts/invitations/${invitationId}`, 'POST', { active: false }))).status, 200);
+  const patch = calls.find((call) => call.method === 'PATCH' && call.url.includes('/agency_memberships?'));
+  assert.ok(patch?.url.includes(`agency_id=eq.${AGENCY}`) && patch.url.includes('user_id=eq.member-id'));
+});

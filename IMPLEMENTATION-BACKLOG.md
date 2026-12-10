@@ -24,6 +24,7 @@ Status: V4 is a local rehearsal only. All phases below are target requirements u
 - [x] Backup copy of the project and a git baseline taken before changes. The legacy unsafe SQL was moved to `supabase/legacy_drafts/` so `db push` cannot apply it.
 - [x] Fixed a blocking defect in `001_saas_accounts.sql`: the tenant FK in `employee_client_access` had no matching unique key.
 - [x] `002_phase_a_auth_isolation.sql`: default-deny column grants, invitation acceptance for new and existing users, registration expiry and claim, last-Super-Admin guard, account audit log.
+- [x] `003_server_role_grants.sql`: newer Supabase projects give the server secret key no table access by default. Grants only the reads, inserts and column updates `server/accounts.ts` performs; no DELETE/TRUNCATE; no access to payments or `employee_client_access`.
 - [x] SQL isolation test suite: two agencies and three clients, run in a rolled-back transaction.
 - [x] Account API: `/me`, registration claim and reject, accept, Employee Master list, staging invite allowlist, sign-in links for existing users, client listing for employees, audit events, support for new-format Supabase keys.
 - [x] Production account screens: Agency and Client sign-in, separate Product Owner route, password reset, agency registration with AI website research, Agency Master review, Employee Master import, invitations, client invitations.

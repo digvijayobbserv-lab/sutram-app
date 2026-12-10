@@ -244,6 +244,90 @@ begin
   end;
 end $$;
 
+-- ---------- Server secret key (service_role), after 003_server_role_grants.sql ----------
+-- The server key bypasses RLS by design; the server checks the caller's agency first.
+-- Here we prove it has exactly the access server/accounts.ts needs, and nothing destructive.
+set local role service_role;
+do $$
+declare n int;
+begin
+  -- Reads used for authorization and account screens.
+  perform 1 from public.platform_owners; perform 1 from public.account_profiles; perform 1 from public.agencies;
+  perform 1 from public.agency_memberships; perform 1 from public.client_memberships; perform 1 from public.clients;
+  perform 1 from public.employee_directory; perform 1 from public.account_invitations;
+  perform 1 from public.agency_registration_requests; perform 1 from public.platform_subscriptions;
+  -- Writes the server makes.
+  insert into public.account_audit_events(agency_id, action) values ('10000000-0000-4000-8000-00000000000a', 'test.server');
+  insert into public.clients(agency_id, name) values ('10000000-0000-4000-8000-00000000000a', 'Server-created');
+  insert into public.employee_directory(agency_id, name, department, designation, source_key)
+    values ('10000000-0000-4000-8000-00000000000a', 'Employee A renamed', 'SEO', 'Executive', 'a-1')
+    on conflict (agency_id, source_key) do update set name = excluded.name, department = excluded.department,
+      designation = excluded.designation, agency_id = excluded.agency_id, source_key = excluded.source_key;
+  update public.account_invitations set status = 'revoked' where id = '40000000-0000-4000-8000-0000000000b1';
+  get diagnostics n = row_count;
+  if n <> 1 then raise exception 'FAIL: server cannot revoke an invitation'; end if;
+  update public.agency_registration_requests set status = 'rejected', rejection_reason = 'test', reviewed_at = now()
+    where id = '50000000-0000-4000-8000-000000000001';
+  update public.agency_memberships set role = 'content_exec' where user_id = '00000000-0000-4000-8000-0000000000a2';
+
+  -- Nothing destructive and nothing outside the server's needs.
+  begin delete from public.account_audit_events; raise exception 'FAIL: server key can delete audit history';
+  exception when insufficient_privilege then null; end;
+  begin delete from public.platform_subscription_payments; raise exception 'FAIL: server key can delete payment records';
+  exception when insufficient_privilege then null; end;
+  begin perform 1 from public.platform_subscription_payments; raise exception 'FAIL: server key can read payment records';
+  exception when insufficient_privilege then null; end;
+  begin delete from public.clients; raise exception 'FAIL: server key can delete clients';
+  exception when insufficient_privilege then null; end;
+  begin delete from public.agency_memberships; raise exception 'FAIL: server key can delete memberships';
+  exception when insufficient_privilege then null; end;
+  begin truncate public.account_invitations; raise exception 'FAIL: server key can truncate a table';
+  exception when insufficient_privilege then null; end;
+  begin update public.agencies set owner_user_id = '00000000-0000-4000-8000-0000000000ee'; raise exception 'FAIL: server key can change an agency owner';
+  exception when insufficient_privilege then null; end;
+  begin update public.account_invitations set role = 'super_admin'; raise exception 'FAIL: server key can rewrite an invitation role';
+  exception when insufficient_privilege then null; end;
+  begin update public.employee_directory set user_id = '00000000-0000-4000-8000-0000000000ee'; raise exception 'FAIL: server key can set an employee login link directly';
+  exception when insufficient_privilege then null; end;
+  begin insert into public.platform_owners(user_id) values ('00000000-0000-4000-8000-0000000000ee'); raise exception 'FAIL: server key can create a Product Owner';
+  exception when insufficient_privilege then null; end;
+end $$;
+reset role;
+
+-- No table may be deleted or truncated by any API key, and browser keys keep only their Phase A grants.
+do $$
+declare bad text;
+begin
+  select string_agg(format('%s:%s:%s', r.rolname, c.relname, p.priv), ', ') into bad
+  from pg_class c join pg_namespace s on s.oid = c.relnamespace
+  cross join (values ('anon'), ('authenticated'), ('service_role')) r(rolname)
+  cross join (values ('DELETE'), ('TRUNCATE')) p(priv)
+  where s.nspname = 'public' and c.relkind = 'r'
+    and c.relname in ('account_audit_events', 'platform_subscription_payments', 'platform_owners', 'agencies')
+    and has_table_privilege(r.rolname, c.oid, p.priv);
+  if bad is not null then raise exception 'FAIL: destructive privilege present: %', bad; end if;
+
+  select string_agg(c.relname, ', ') into bad
+  from pg_class c join pg_namespace s on s.oid = c.relnamespace
+  where s.nspname = 'public' and c.relkind = 'r'
+    and (has_table_privilege('anon', c.oid, 'SELECT') or has_table_privilege('anon', c.oid, 'INSERT')
+      or has_table_privilege('anon', c.oid, 'UPDATE') or has_table_privilege('anon', c.oid, 'DELETE'));
+  if bad is not null then raise exception 'FAIL: anonymous visitors have table access: %', bad; end if;
+
+  if has_table_privilege('authenticated', 'public.agency_memberships', 'INSERT')
+     or has_table_privilege('authenticated', 'public.account_invitations', 'INSERT')
+     or has_table_privilege('authenticated', 'public.platform_owners', 'INSERT')
+     or has_table_privilege('authenticated', 'public.platform_subscriptions', 'UPDATE')
+     or has_table_privilege('authenticated', 'public.account_audit_events', 'INSERT')
+     or has_column_privilege('authenticated', 'public.agencies', 'owner_user_id', 'SELECT') then
+    raise exception 'FAIL: browser sessions gained privileges beyond Phase A';
+  end if;
+  if exists (select 1 from pg_class c join pg_namespace s on s.oid = c.relnamespace
+             where s.nspname = 'public' and c.relkind = 'r' and not c.relrowsecurity) then
+    raise exception 'FAIL: a public table has row level security turned off';
+  end if;
+end $$;
+
 -- Undo every fixture above. Nothing from this script is kept.
 rollback;
 
