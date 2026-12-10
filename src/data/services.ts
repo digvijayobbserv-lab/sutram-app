@@ -159,7 +159,7 @@ export function createUser(actorId: ID, input: UserInput): User {
       department: client ? 'Client' : input.department, teamId: client ? null : input.teamId, managerId: client ? null : input.managerId,
       companyId: client ? input.companyId : null, clientId: client ? input.companyId : null, agencyId: a.agencyId, phone: input.phone || '', active: true,
       employeeId: client ? null : input.employeeId || null,
-      employeeCode: client ? null : (input.employeeCode || nextCode(db, 'emp', 'GRW-', 100)), demoPassword: input.demoPassword || 'demo1234',
+      employeeCode: client ? null : (input.employeeCode || nextCode(db, 'emp', 'EMP-', 100)), demoPassword: input.demoPassword!,
       skills: client ? [] : cleanSkills(input.skills), weeklyCapacityHours: client ? undefined : input.weeklyCapacityHours,
       color: ['#2563EB', '#7C3AED', '#0891B2', '#DB2777', '#EA580C', '#16A34A'][db.users.length % 6],
     }, actorId, 'usr');
@@ -174,6 +174,8 @@ function validateUser(db: DB, input: UserInput, existingId: ID | null, agencyId:
   req(isValidEmail(input.email || ''), 'Enter a valid email address.', 'email');
   req(!db.users.some((u) => u.email.toLowerCase() === input.email.trim().toLowerCase() && u.id !== existingId), 'A user with this email already exists.', 'email');
   req(input.role, 'Role is required.', 'role');
+  // New accounts need their own password; there is no shared default password.
+  if (existingId === null) req(typeof input.demoPassword === 'string' && input.demoPassword.length > 0, 'Set a unique local test password for this account.', 'demoPassword');
   req(input.demoPassword === undefined || input.demoPassword.length >= 8, 'Use a local test password of at least 8 characters.', 'demoPassword');
   const client = input.role === 'client_admin' || input.role === 'client_viewer';
   if (client) req(input.companyId, 'Client users must be linked to a company.', 'companyId');

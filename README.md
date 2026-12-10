@@ -27,7 +27,7 @@ node scripts/build.mjs && node scripts/serve.mjs
 | `npm test` | Runs the unit and integration tests (`node --test`) |
 | `npm run seed:check` | Validates the fictional test fixture; it does not seed the application |
 | `node scripts/check-imports.mjs` | Checks that every named import matches an export (a stand-in for a type checker) |
-| `node scripts/gen-permissions-sql.ts` | Regenerates `supabase/migrations/002_role_permissions.sql` from the permission matrix |
+| `node scripts/gen-permissions-sql.ts` | Regenerates the legacy `supabase/legacy_drafts/002_role_permissions.sql` from the permission matrix |
 
 **Deploying:** `dist/` is a static site. Upload it to any static host (Netlify, Vercel static, S3 + CloudFront, nginx). The app uses hash routing, so no rewrite rules are needed.
 
@@ -100,8 +100,9 @@ src/
   ui/        html.ts (auto-escaping templates) · components.ts · charts.ts (SVG) · icons.ts
   pages/     one module per area (dashboard, projects, onboarding, sow, deployment, tasks, qa, dependencies, backlog,
              closure, reports, finance, admin, clients, clientPortal, hr, login)
-supabase/migrations/   Legacy, unexecuted schema drafts; do not apply
-supabase/production_migrations/   Standalone account-schema baseline; not yet live-verified
+supabase/legacy_drafts/   Legacy, unsafe schema drafts; never apply
+supabase/production_migrations/   Phase A account schema (apply in order to staging)
+supabase/tests/   SQL isolation test suite (rolled back after each run)
 tests/                 calc.test.ts (unit) · workflow.test.ts (integration through the services)
 ```
 
@@ -160,42 +161,52 @@ The local rehearsal is a **zero-dependency TypeScript application**. The Supabas
 | Tenant IDs in local agency/client data models | Added as metadata; not database enforcement |
 | Version 2-to-3 backup-first data migration and fixture cleanup | Implemented; see rollback instructions above |
 | Synthetic operational seed fixture | Isolated under `tests/fixtures`; excluded from the frontend build |
-| Tenant-scoped Supabase account schema and RLS | Baseline drafted; not applied or live-verified |
-| Supabase account lifecycle endpoints | Partial server-only API; no production login or account UI |
+| Tenant-scoped Supabase account schema and RLS (Phase A) | Implemented with an SQL isolation test suite; **awaiting a run on the staging project** |
+| Supabase Auth sign-in, agency registration, Product Owner review, Employee Master, invitations, client login (Phase A) | Implemented in production account mode; awaiting staging verification |
 
-## 6. Production backend phase — not launch-ready
+## 6. Production backend: Phase A (secure accounts), awaiting staging verification
 
-This phase is deliberately separate from local rehearsal and has **not** been completed. Do not deploy the current browser authentication as production and do not claim client-side filters secure tenant data.
+Phase A adds a secure account foundation behind `SUTRAM_AUTH_MODE=production`. **Follow [SUPABASE-STAGING-SETUP.md](./SUPABASE-STAGING-SETUP.md)** to create and connect a staging project. With the default `SUTRAM_AUTH_MODE=local` (or with no account API, as on a static host), the browser rehearsal runs exactly as before and its stored data is not touched.
 
-### Implemented foundation (not a complete SaaS workflow)
+### What Phase A provides
 
-- `supabase/production_migrations/001_saas_accounts.sql` defines agencies, agency/client memberships, a separate employee directory, registration requests, draft invitations, platform subscriptions, and subscription-payment records. Account-facing RLS uses agency/client-scoped policies and composite foreign keys. Employee directory rows remain separate from Auth accounts.
-- `server/accounts.ts` and `netlify/functions/accounts.mts` provide server-only registration-request storage, Product Owner verification/activation, client create/list, employee-directory bulk upsert, invitation drafts/bulk drafts, explicit invitation send, revoke, and accepted-membership role/status changes. The service-role key is used only server-side. Auth mail is sent only through the explicit `POST /api/accounts/invitations/{id}/send` operation.
-- `tests/accounts.test.ts` uses fake Supabase responses; it never sends email or uses real credentials.
-- This API is not yet wired to public registration/login screens, invitation acceptance/password setup screens, or the existing operational modules. Supabase Auth sessions are not yet integrated with the app router. The legacy `supabase/migrations/001_schema.sql` and `002_role_permissions.sql` remain unsafe drafts.
+- **Database** (`supabase/production_migrations/`, applied in order):
+  - `001_saas_accounts.sql` creates agencies, agency and client memberships, the Employee Master (kept separate from logins), registration requests, invitations, and the platform subscription ledger.
+  - `002_phase_a_auth_isolation.sql` adds:
+    - default-deny column grants, so browser sessions can't change tenant keys or login links, and `owner_user_id` isn't readable;
+    - invitation acceptance for new and existing users;
+    - registration expiry (48 hours) and verification;
+    - a guard that keeps at least one active Super Admin;
+    - an account audit log.
+- **Isolation tests** (`supabase/tests/phase_a_isolation_test.sql`): two agencies, three clients and nine fictional users, run in a transaction that is rolled back. They cover cross-tenant reads and writes, privilege escalation, anonymous access, invitation acceptance and expiry, registration claims and the Super Admin guard.
+- **Account API** (`server/accounts.ts`, served at `/api/accounts/*` locally and on Netlify):
+  - verifies the caller's Supabase token on every request, then checks agency or client membership and that the profile is active;
+  - has endpoints for `/me`, registration and claim, Product Owner activation and rejection, Employee Master list and import, invitation draft, send, revoke and accept, role and status changes, and client list and create;
+  - uses the service key only on the server.
+- **Invitation safety:** creating an invitation only saves a draft. Email is sent only on an explicit **Send**, only to addresses in `SUTRAM_INVITE_ALLOWLIST`, and links expire after 24 hours. People who already have a Sutram login receive a sign-in link instead of a new-account invite.
+- **Screens** (`src/pages/account.ts`, `src/data/authClient.ts`):
+  - Agency and Client sign-in, a separate Product Owner sign-in route, and password reset;
+  - agency registration with optional AI website research, email verification and the email-link landing page;
+  - Agency Master review;
+  - for each agency Super Admin: Employee Master import (CSV, XLSX or JSON), invitations, and clients and client invitations.
+- **Not yet in production mode:** projects, tasks, QA, dependencies, closure, reports and billing still use browser storage, so they are not offered in production account mode. They move to tenant-scoped tables in Phase C.
 
-### Configuration and provisioning requirements
+### Configuration and provisioning
 
-1. Create a **new Supabase project** for staging; do not load private records into it.
-2. Do not run `supabase db push` against the legacy `supabase/migrations/` folder. Review `supabase/production_migrations/001_saas_accounts.sql` with the database owner and apply it only to a fresh project after a separate SQL review. It has not been executed against PostgreSQL in this development environment.
-3. Configure server-only `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `APP_BASE_URL`, and `SUTRAM_AUTH_MODE=production`. Never expose the service-role key in the browser or a `NEXT_PUBLIC_*` variable.
-4. Configure Supabase Auth email confirmation, SMTP delivery, allowed redirect URLs, and invitation/password recovery templates. Invitation validity in the database is 24 hours; configure the Auth email-link expiry no longer than that. Verify delivery in staging before enabling administrators to send.
-5. Provision the first Product Owner out-of-band: create and verify the Auth identity in the Supabase dashboard, then insert only that identity's UUID into `public.platform_owners` using a controlled SQL session. There is intentionally no public Product Owner registration route.
-6. Do not invite employees or clients or import the private Opositive roster until authentication screens, invitation acceptance, tenant isolation, operational persistence, backup/restore, and security review are complete.
+All steps are in [SUPABASE-STAGING-SETUP.md](./SUPABASE-STAGING-SETUP.md): creating the project, SQL order, the isolation test, Auth URL, email and password settings, `.env`, creating the Product Owner, and the end-to-end walkthrough. Never run `supabase/legacy_drafts/`. Those files were moved out of `supabase/migrations/` so `supabase db push` can't apply them. Don't import real employee, client or Opositive data until the isolation tests and the two-agency walkthrough have passed on staging.
 
-The local API automatically loads a root `.env` file when supported by the installed Node runtime. `SUTRAM_AUTH_MODE` defaults to local rehearsal outside a Netlify context; Netlify contexts default to production and fail closed if Supabase server configuration is missing.
+The local server loads a root `.env` file. `SUTRAM_AUTH_MODE` defaults to local rehearsal outside a Netlify context. A server in production mode without complete Supabase configuration fails closed and shows sign-in as unavailable, rather than falling back to browser accounts.
 
 ### Rollback
 
-The standalone baseline has **not** been applied in this workspace. To roll back the code-only foundation, restore the changed source/docs files from the prior copy; no application or private data was migrated. If the SQL is later applied in a staging project, take a provider backup first and restore that backup to a separate disposable project for rollback validation. Do not run ad-hoc `DROP TABLE` statements or apply the legacy drafts over it. For a live database, use a reviewed forward migration and the provider's recovery plan rather than deleting tenant records.
+Set `SUTRAM_AUTH_MODE=local` (or remove `.env`) and restart; no data is migrated. Each Phase A change is a separate git commit, and the pre-Phase-A copy is in `..\Sutram_V4_Local_Rehearsal_VSCode_BACKUP_2026-12-10_pre-phase-A`. Staging contains only test data and can be deleted and recreated. For a live database, use a reviewed forward migration and the provider's backup and restore, never ad-hoc `DROP` statements.
 
-1. Independently review and execute the standalone account schema baseline in staging; run migration tests and correct any PostgreSQL/RLS issues before production.
-2. Integrate Supabase Auth sessions with public login, agency registration, email verification, password setup/reset, Product Owner route, and invitation accept/revoke lifecycle.
-3. Connect Agency Master, Employee Master and Client Master to the server API, including row review for CSV/XLSX/JSON imports and explicit bulk-send approval.
-4. Migrate every operational business table and API to tenant-scoped IDs, default-deny RLS, composite foreign keys, storage policies and server authorization; the current local modules are not backed by Supabase.
-5. Add audit, backup/restore, migration validation and two-agency/two-client negative authorization tests before any employee/client import.
-6. Separate platform subscription billing from agency-to-client invoices; add provider/webhook processing only after finance and security review.
-7. Only after independent review, import an agency's data into its selected workspace. Keep the Opositive employee roster and pilot-client fixture separate; import either only after creating and selecting an Opositive agency.
+### Next phases
+
+1. **Phase B:** MFA for privileged roles, an account audit viewer, and login for the AI endpoints.
+2. **Phase C:** move every operational table and API to tenant-scoped IDs, default-deny RLS, composite foreign keys, storage policies and server authorization. Stage migration from the browser with validation and rollback.
+3. Separate platform subscription billing from agency-to-client invoices. Add payment provider and webhook processing only after finance and security review.
+4. Only after independent review, register Opositive through the normal flow and import its data into that agency. Keep the Opositive employee roster and pilot-client files separate.
 
 Environment variables are listed in `.env.example`. **Never** put the Supabase service-role key in frontend code or in any `NEXT_PUBLIC_*` variable.
 
@@ -215,11 +226,11 @@ Monthly deployments now respect frequency: quarterly deliverables are planned in
 
 ## 7. Known limitations
 
-- **Local rehearsal authentication only in the browser app.** Passwords are stored in browser data and can be read or changed by the user. The new server account endpoints are not connected to the app's sign-in or routing and do not provide a production login experience.
+- **Local mode uses browser-only authentication.** In `SUTRAM_AUTH_MODE=local`, passwords are stored in browser data and can be read or changed by the user. Production account mode (Phase A) uses Supabase Auth, but covers only accounts and access: the operational modules are not yet available there.
 - **Browser storage.** All data lives in this browser's `localStorage` (files in IndexedDB). It is not shared between users or devices. Two tabs editing at once can overwrite each other (last write wins).
 - **No email or SMS.** Notifications are in-app only.
 - **Automation runs when the app opens**, not on a server schedule.
-- **SQL is unverified.** The legacy migrations are untested and not tenant-aware. The standalone production baseline is also unexecuted; do not apply either without review.
+- **SQL has not yet run on a live project.** No PostgreSQL was available in the development environment. The Phase A migrations and isolation tests must pass on the staging project (SUPABASE-STAGING-SETUP.md) before any real data is loaded. The legacy drafts in `supabase/legacy_drafts/` must never be applied.
 - **Platform subscriptions/settings.** Agency plan and status are local metadata only; subscription billing and platform settings are not implemented. Platform billing must remain separate from agency-to-client invoices.
 - **No static type check.** TypeScript is stripped, not compiled with `tsc`. `scripts/check-imports.mjs` and the tests cover import and export consistency and the business rules.
 - Report metrics are entered manually and labelled as sample data. There are no live Search Console or analytics integrations.

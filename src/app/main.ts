@@ -1,7 +1,9 @@
 // Application entry: store bootstrapping, routing with permission guards, rendering.
 import { html } from '../ui/html.ts';
 import type { Raw } from '../ui/html.ts';
-import { configureStore, LocalStorageAdapter, subscribe, getDB, activeStorageKey } from '../data/store.ts';
+import { configureStore, LocalStorageAdapter, MemoryAdapter, subscribe, getDB, activeStorageKey } from '../data/store.ts';
+import { detectAccountMode, configureAuth, consumeAuthRedirect } from '../data/authClient.ts';
+import { accountView, setAuthRedirect } from '../pages/account.ts';
 import { createEmptyPlatformDB } from '../data/workspace.ts';
 import { runAutomation } from '../data/services.ts';
 import { ui, actions, loadSession, me, currentRoute, setRenderer, rerender, installDelegation, renderToasts, toast } from './core.ts';
@@ -30,10 +32,20 @@ import { clientOverview, clientDeliverables, clientCompleted, clientDependencies
 import { agencyMasterPage } from '../pages/platform.ts';
 import { hrPage } from '../pages/hr.ts';
 
+// ---------- Account mode ----------
+// SUTRAM_AUTH_MODE=production on the server switches to Supabase accounts. Otherwise (local
+// development or a static host without the account API) the local rehearsal runs unchanged.
+const accountConfig = await detectAccountMode();
+configureAuth(accountConfig);
+const productionAccounts = accountConfig.mode !== 'local';
+if (productionAccounts) setAuthRedirect(consumeAuthRedirect());
+
 // ---------- Store ----------
 let bootstrapError: Error | null = null;
 try {
-  configureStore(new LocalStorageAdapter(activeStorageKey()), createEmptyPlatformDB);
+  // Production account mode never reads or writes the browser rehearsal workspace.
+  if (productionAccounts) configureStore(new MemoryAdapter(), createEmptyPlatformDB);
+  else configureStore(new LocalStorageAdapter(activeStorageKey()), createEmptyPlatformDB);
 } catch (error) {
   bootstrapError = error instanceof Error ? error : new Error('Workspace storage could not be initialized.');
 }
@@ -154,6 +166,19 @@ function restore(f: ReturnType<typeof capture>) {
 
 function render() {
   const focus = capture();
+  if (productionAccounts) {
+    const view = accountView(currentRoute());
+    document.title = `${view.title} · Sutram`;
+    app.innerHTML = view.page.s;
+    modalRoot.innerHTML = ui.modal ? modalHtml() : '';
+    const path = currentRoute().path;
+    if (path !== lastPath) {
+      lastPath = path;
+      window.scrollTo(0, 0);
+    }
+    restore(focus);
+    return;
+  }
   if (bootstrapError) {
     document.title = 'Workspace data needs attention · Sutram';
     app.innerHTML = html`<main class="page"><div class="alert alert-error" role="alert"><strong>Workspace data was not loaded.</strong><p>${bootstrapError.message}</p><p>Your existing browser data was not replaced. Do not initialize a blank workspace over it; recover or export the stored data before continuing.</p></div><a class="btn" href="/">Back to Sutram</a></main>`.s;
@@ -262,7 +287,7 @@ actions({
 loadSession();
 try {
   if (bootstrapError) throw bootstrapError;
-  runAutomation();
+  if (!productionAccounts) runAutomation();
 } catch (e) {
   if (!bootstrapError) console.error('Automation failed', e);
 }

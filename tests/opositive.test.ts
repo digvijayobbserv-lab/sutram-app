@@ -80,6 +80,7 @@ test('finance role cannot view project and task modules; finance search excludes
   const productOwner = initializeLocalPlatformOwner('Local Test', 'test@example.com', 'only-test-password');
   const agency = registerAgency(productOwner.id, agencyInput('LocalTestAgency'));
   const admin = getDB().users.find((user) => user.agencyId === agency.id)!;
+  assert.throws(() => createUser(admin.id, { name: 'No password', email: 'no-pass@example.com', role: 'seo_exec', designation: '', department: 'SEO', teamId: null, managerId: null, companyId: null, phone: '' }), /unique local test password/);
   assert.throws(() => createUser(admin.id, { name: 'Short password', email: 'short-pass@example.com', role: 'seo_exec', designation: '', department: 'SEO', teamId: null, managerId: null, companyId: null, phone: '', demoPassword: '1234567' }), /8 characters/);
   const finance = createUser(admin.id, { name: 'Finance test', email: 'fin@example.com', role: 'finance_exec', department: 'Finance', designation: '', teamId: null, managerId: null, companyId: null, phone: '', demoPassword: 'only-test-password2' });
   assert.equal(can(finance, 'view', 'finance'), true); assert.equal(can(finance, 'view', 'projects'), false); assert.equal(can(finance, 'view', 'tasks'), false);

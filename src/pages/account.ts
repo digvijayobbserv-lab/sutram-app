@@ -1,0 +1,863 @@
+// Production account mode (Supabase Auth + /api/accounts). Active only when the server reports
+// SUTRAM_AUTH_MODE=production. The local rehearsal app is untouched and used otherwise.
+//
+// Scope (Phase A): sign-in, agency registration, Product Owner review, Employee Master,
+// invitations and client access. Operational modules (projects, tasks, finance …) still use
+// browser storage and are deliberately NOT available here until they move to the database.
+import { html, raw, cx } from '../ui/html.ts';
+import type { Raw } from '../ui/html.ts';
+import { icon, logoMark } from '../ui/icons.ts';
+import { actions, viewState, rerender, navigate, toast, openModal, closeModal, modalShell, formValues, confirmDialog, ui } from '../app/core.ts';
+import type { Route } from '../app/core.ts';
+import { AppError } from '../data/store.ts';
+import { ROLE_LABELS } from '../core/permissions.ts';
+import { field, select, formError, alertBox, pageHeader, card, badge, empty, tabs } from '../ui/components.ts';
+import {
+  accountApi, accountConfig, appUrl, currentSession, requestPasswordRecovery, signIn, signOut,
+  signUpForRegistration, updatePassword,
+} from '../data/authClient.ts';
+import type { AuthRedirect } from '../data/authClient.ts';
+import { readRosterFile } from '../data/rosterFile.ts';
+import { researchWebsite } from '../data/websiteResearch.ts';
+import { websiteResearchSummary } from '../ui/research.ts';
+import type { WebsiteResearch } from '../core/research.ts';
+
+// ---------------------------------------------------------------- types
+
+interface AgencyAccess { agencyId: string; agencyName: string; agencyStatus: string; logoUrl: string; role: string; department: string; status: string }
+interface ClientAccess { agencyId: string; agencyName: string; agencyStatus: string; clientId: string; clientName: string; clientStatus: string; role: string; status: string }
+interface PendingInvitation { id: string; agencyId: string; agencyName: string; inviteType: string; clientName: string; role: string; expiresAt: string }
+export interface AccountMe {
+  user: { id: string; email: string };
+  profile: { name: string; phone: string; active: boolean } | null;
+  platformOwner: boolean;
+  agencies: AgencyAccess[];
+  clients: ClientAccess[];
+  pendingInvitations: PendingInvitation[];
+}
+interface Registration { id: string; name: string; legal_name: string; website: string; industry: string; country: string; time_zone: string; currency: string; administrator_name: string; administrator_email: string; status: string; rejection_reason: string; expires_at: string; created_at: string }
+interface AgencyRow { id: string; name: string; legal_name: string; website: string; country: string; currency: string; plan: string; status: string; created_at: string }
+interface EmployeeRow { id: string; name: string; department: string; designation: string; work_email: string | null; employee_code: string | null; user_id: string | null; source_key: string }
+interface InvitationRow { id: string; client_id: string | null; employee_id: string | null; invite_type: string; email: string; name: string; role: string; department: string; status: string; sent_at: string | null; expires_at: string | null; accepted_at: string | null; created_at: string }
+interface ClientRow { id: string; name: string; legal_name: string; website: string; industry: string; country: string; status: string }
+type Portal = 'agency' | 'client' | 'owner';
+
+const EMPLOYEE_ROLES = [
+  'super_admin', 'account_manager', 'project_manager', 'seo_tl', 'content_tl', 'tech_tl', 'outreach_tl',
+  'seo_exec', 'content_exec', 'tech_exec', 'outreach_exec', 'qa_exec', 'finance_exec', 'reddit_exec',
+  'scrub_exec', 'people_exec',
+] as const;
+const CLIENT_ROLES = ['client_admin', 'client_viewer'] as const;
+const PENDING_REGISTRATION_KEY = 'sutram.pending.registration';
+const roleLabel = (role: string) => (ROLE_LABELS as Record<string, string>)[role] || role;
+const roleOptions = (roles: readonly string[]): [string, string][] => roles.map((role) => [role, roleLabel(role)]);
+const dateText = (value: string | null | undefined) => value ? new Date(value).toLocaleString() : '—';
+
+const STATUS_TONES: Record<string, string> = {
+  active: 'green', Active: 'green', accepted: 'green', activated: 'green', email_verified: 'sky',
+  sent: 'sky', draft: 'gray', awaiting_email: 'amber', send_failed: 'red', revoked: 'gray',
+  expired: 'gray', rejected: 'red', suspended: 'red', Suspended: 'red', Inactive: 'gray',
+};
+const STATUS_LABELS: Record<string, string> = {
+  awaiting_email: 'Awaiting email verification', email_verified: 'Verified, awaiting review', send_failed: 'Send failed',
+};
+const statusBadge = (status: string) => badge(STATUS_LABELS[status] || status.charAt(0).toUpperCase() + status.slice(1), STATUS_TONES[status] || 'gray');
+
+// ---------------------------------------------------------------- async resources
+
+type Resource<T> = { status: 'loading' | 'ready' | 'error'; data?: T; error?: string };
+const resources = new Map<string, Resource<unknown>>();
+
+function resource<T>(key: string, load: () => Promise<T>): Resource<T> {
+  let entry = resources.get(key) as Resource<T> | undefined;
+  if (!entry) {
+    entry = { status: 'loading' };
+    resources.set(key, entry);
+    load().then(
+      (data) => { resources.set(key, { status: 'ready', data }); rerender(); },
+      (error) => {
+        resources.set(key, { status: 'error', error: error instanceof Error ? error.message : 'Could not load this information.' });
+        if (error instanceof AppError && error.code === 'auth' && !currentSession()) navigate('#/login');
+        rerender();
+      },
+    );
+  }
+  return entry;
+}
+
+function invalidate(prefix = ''): void {
+  for (const key of [...resources.keys()]) if (key.startsWith(prefix)) resources.delete(key);
+}
+
+/** Clears cached account data (used on sign-out and by tests). */
+export function resetAccountResources(): void {
+  invalidate();
+}
+
+function loading(label = 'Loading…'): Raw {
+  return html`<div class="page"><p class="muted" role="status">${label}</p></div>`;
+}
+
+// ---------------------------------------------------------------- redirect state
+
+let pendingRedirect: AuthRedirect | null = null;
+let redirectHandled = false;
+const continueState = { message: '', error: '' };
+
+export function setAuthRedirect(redirect: AuthRedirect | null): void {
+  pendingRedirect = redirect;
+  redirectHandled = false;
+}
+
+async function processRedirect(): Promise<void> {
+  const redirect = pendingRedirect;
+  if (!redirect) { navigate(currentSession() ? '#/account' : '#/login'); return; }
+  if (redirect.error) { continueState.error = `${redirect.error}. Ask for a new link if this one has expired or was already used.`; rerender(); return; }
+  if (!currentSession()) {
+    if (redirect.registrationId) sessionStorage.setItem(PENDING_REGISTRATION_KEY, redirect.registrationId);
+    continueState.message = 'Sign in to continue.';
+    navigate('#/login');
+    return;
+  }
+  if (redirect.type === 'invite' || redirect.type === 'recovery') { navigate('#/auth/set-password'); return; }
+  try {
+    if (redirect.registrationId) {
+      await accountApi(`/registrations/${redirect.registrationId}/claim`, { method: 'POST', body: {} });
+      sessionStorage.removeItem(PENDING_REGISTRATION_KEY);
+      toast('Email verified. Sutram will review your agency registration and notify you when it is activated.', 'success');
+    }
+    if (redirect.invitationId) {
+      await acceptInvitation(redirect.invitationId);
+    }
+  } catch (error) {
+    toast(error instanceof Error ? error.message : 'The link could not be completed.', 'error');
+  }
+  pendingRedirect = null;
+  invalidate();
+  navigate('#/account');
+}
+
+async function acceptInvitation(invitationId: string): Promise<void> {
+  const result = await accountApi<{ result: string }>(`/invitations/${invitationId}/accept`, { method: 'POST', body: {} });
+  if (result.result === 'expired') throw new AppError('This invitation has expired. Ask your administrator to send a new one.');
+  toast('Invitation accepted. Your access is now active.', 'success');
+}
+
+// ---------------------------------------------------------------- public pages
+
+function brandPanel(title: string, body: string): Raw {
+  return html`<section class="login-brand"><div class="login-brand-inner">
+    <div class="login-logo">${logoMark(44)}<span class="login-logo-name">SUTRAM</span></div>
+    <h1>${title}</h1><p>${body}</p>
+    <ul class="login-points">
+      <li>${icon('check', 16)} Every agency's records are isolated by the database, not the browser</li>
+      <li>${icon('check', 16)} Employees and clients join only by invitation to a verified email</li>
+      <li>${icon('check', 16)} Clients see only their own company's approved information</li>
+    </ul>
+  </div></section>`;
+}
+
+function loginPage(portal: Portal): Raw {
+  const s = viewState('acct-login', { portal: (portal === 'owner' ? 'owner' : 'agency') as Portal, email: '' });
+  if (portal === 'owner') s.portal = 'owner';
+  else if (s.portal === 'owner') s.portal = 'agency';
+  const entries: [Portal, string, string][] = [['agency', 'Agency Login', 'building'], ['client', 'Client Login', 'user']];
+  return html`<div class="login">
+    ${brandPanel(s.portal === 'owner' ? 'Sutram Product Owner' : 'The operating system for SEO & digital growth agencies', 'Secure sign-in for agencies, their employees and their clients.')}
+    <section class="login-panel">
+      <form class="login-card" data-submit="acct.login" novalidate>
+        <a class="link small" href="/">← Back to website</a>
+        <h2>${s.portal === 'owner' ? 'Product Owner sign-in' : 'Sign in to Sutram'}</h2>
+        ${continueState.message ? alertBox('info', continueState.message) : ''}
+        ${s.portal === 'owner' ? '' : html`<div class="login-entry-points" role="group" aria-label="Sign-in type">
+          ${entries.map(([id, label, ic]) => html`<button type="button" class="${cx('login-entry', s.portal === id && 'active')}" aria-pressed="${s.portal === id}" data-act="acct.portal" data-value="${id}">${icon(ic, 16)}<span>${label}</span></button>`)}
+        </div>`}
+        ${field({ label: 'Official work email', name: 'email', type: 'email', value: s.email, required: true, placeholder: 'you@company.com', autofocus: true })}
+        ${field({ label: 'Password', name: 'password', type: 'password', required: true })}
+        <div class="row-between"><label class="check"><input type="checkbox" name="remember"><span>Keep me signed in on this device</span></label><a href="#/login" class="link small" data-act="acct.forgot">Forgot password?</a></div>
+        ${formError()}<button class="btn btn-primary btn-block" type="submit">Sign in</button>
+        ${s.portal === 'agency' ? html`<p class="muted small">New agency? <a class="link" href="#/register">Register your agency</a>. Employees and clients join by invitation from their agency.</p>` : ''}
+        ${s.portal === 'owner' ? html`<p class="muted small"><a class="link" href="#/login">← Agency and client sign-in</a></p>` : ''}
+      </form>
+    </section>
+  </div>`;
+}
+
+interface RegistrationState { step: 'website' | 'details' | 'done'; website: string; research: WebsiteResearch | null; researching: boolean; researchError: string; email: string; existingAccount: boolean }
+const registrationState = () => viewState<RegistrationState>('acct-register', { step: 'website', website: '', research: null, researching: false, researchError: '', email: '', existingAccount: false });
+
+function researchValue(research: WebsiteResearch | null, key: keyof WebsiteResearch): string {
+  const item = research?.[key];
+  return item && typeof item === 'object' && 'value' in item && typeof item.value === 'string' ? item.value : '';
+}
+
+function registerPage(): Raw {
+  const s = registrationState();
+  const header = html`<a class="link small" href="#/login">← Back to sign in</a>`;
+  if (s.step === 'done') {
+    return html`<div class="login">${brandPanel('Register your agency', 'Your agency workspace is created after email verification and Sutram review.')}
+      <section class="login-panel"><div class="login-card">${header}
+        <h2>${s.existingAccount ? 'Sign in to link this registration' : 'Check your email'}</h2>
+        ${s.existingAccount
+          ? html`<p>${s.email} already has a Sutram login. Sign in with it, and this registration is linked and verified automatically.</p><a class="btn btn-primary btn-block" href="#/login">Sign in</a>`
+          : html`<p>We sent a verification link to <strong>${s.email}</strong>. Open it on this device to verify the address. The link expires; unverified registrations are released after 48 hours.</p>`}
+        <p class="muted small">After verification, Sutram reviews the registration and activates your empty agency workspace with you as its Super Admin.</p>
+      </div></section></div>`;
+  }
+  if (s.step === 'website') {
+    return html`<div class="login">${brandPanel('Register your agency', 'Start with your website. Sutram can suggest your agency details for you to review.')}
+      <section class="login-panel"><form class="login-card" data-submit="acct.registerResearch" novalidate>${header}
+        <h2>Register your agency</h2>
+        <p class="muted">Enter your agency website. AI research reads public pages only and suggests details with source quotes; every value stays editable.</p>
+        ${field({ label: 'Agency website', name: 'website', type: 'url', value: s.website, placeholder: 'https://youragency.com', required: true })}
+        ${s.researchError ? alertBox('warning', s.researchError) : ''}
+        ${formError()}
+        <button class="btn btn-primary btn-block" type="submit" ${s.researching ? raw('disabled') : ''}>${icon('sparkles', 15)} ${s.researching ? 'Researching website…' : 'Research my website'}</button>
+        <button class="btn btn-block" type="button" data-act="acct.registerManual">Enter details manually</button>
+      </form></section></div>`;
+  }
+  const r = s.research;
+  const timeZone = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { return ''; } })();
+  return html`<div class="page register-page">
+    ${pageHeader('Register your agency', 'Review the details, then create the administrator login. Nothing is activated until the email is verified and Sutram approves the registration.', html`<a class="btn" href="#/login">Cancel</a>`)}
+    ${r ? card('AI website research — review before submitting', websiteResearchSummary(r, r.logoDataUrl || '')) : ''}
+    <form class="card" data-submit="acct.register" novalidate><div class="card-body">
+      <h2 class="section-title">Agency</h2>
+      <div class="form-grid">
+        ${field({ label: 'Agency name', name: 'name', value: researchValue(r, 'brandName'), required: true })}
+        ${field({ label: 'Legal company name', name: 'legalName', value: researchValue(r, 'legalName'), required: true })}
+        ${field({ label: 'Agency website (HTTPS)', name: 'website', type: 'url', value: s.website || r?.sourceUrl || '', required: true })}
+        ${field({ label: 'Industry', name: 'industry', value: researchValue(r, 'industry') })}
+        ${field({ label: 'Services (comma-separated)', name: 'services', value: (r?.services?.value || []).join(', ') })}
+        ${field({ label: 'Country', name: 'country', value: researchValue(r, 'country'), required: true })}
+        ${field({ label: 'Time zone', name: 'timeZone', value: timeZone, placeholder: 'Asia/Kolkata', required: true })}
+        ${field({ label: 'Currency (ISO code)', name: 'currency', placeholder: 'INR', required: true })}
+      </div>
+      <h2 class="section-title">Agency Super Admin</h2>
+      <div class="form-grid">
+        ${field({ label: 'Administrator name', name: 'administratorName', value: researchValue(r, 'administratorName'), required: true })}
+        ${field({ label: 'Official work email', name: 'administratorEmail', type: 'email', required: true, hint: 'A verification link is sent to this address.' })}
+        ${field({ label: 'Phone', name: 'administratorPhone', type: 'tel', value: researchValue(r, 'phone') })}
+        <div></div>
+        ${field({ label: 'Password (10+ characters)', name: 'password', type: 'password', required: true, minLength: 10 })}
+        ${field({ label: 'Confirm password', name: 'confirmPassword', type: 'password', required: true, minLength: 10 })}
+      </div>
+      <label class="check"><input type="checkbox" name="consent" required><span>I am authorized to register this agency, and I understand the details are reviewed by Sutram before activation.</span></label>
+      ${formError()}
+      <div class="page-actions"><button class="btn" type="button" data-act="acct.registerRestart">Use a different website</button><button class="btn btn-primary" type="submit">Create administrator login</button></div>
+    </div></form>
+  </div>`;
+}
+
+function continuePage(): Raw {
+  if (!redirectHandled) {
+    redirectHandled = true;
+    void processRedirect();
+  }
+  if (continueState.error) {
+    return html`<div class="login">${brandPanel('Sutram', 'Secure account link')}<section class="login-panel"><div class="login-card">
+      <h2>This link could not be used</h2>${alertBox('error', continueState.error)}<a class="btn btn-primary btn-block" href="#/login">Go to sign in</a></div></section></div>`;
+  }
+  return loading('Completing sign-in…');
+}
+
+function setPasswordPage(): Raw {
+  const purpose = pendingRedirect?.type === 'recovery' ? 'Reset your password' : 'Set your password';
+  return html`<div class="login">${brandPanel('Welcome to Sutram', 'Choose a password to finish setting up your account.')}
+    <section class="login-panel"><form class="login-card" data-submit="acct.setPassword" novalidate>
+      <h2>${purpose}</h2>
+      <p class="muted small">Signed in as ${currentSession()?.email || ''}.</p>
+      ${field({ label: 'New password (10+ characters)', name: 'password', type: 'password', required: true, minLength: 10, autofocus: true })}
+      ${field({ label: 'Confirm new password', name: 'confirmPassword', type: 'password', required: true, minLength: 10 })}
+      ${formError()}<button class="btn btn-primary btn-block" type="submit">Save password</button>
+    </form></section></div>`;
+}
+
+function unavailablePage(message: string): Raw {
+  return html`<div class="login">${brandPanel('Sutram', 'Account services')}<section class="login-panel"><div class="login-card">
+    <h2>Sign-in is temporarily unavailable</h2>
+    ${alertBox('error', message || 'Account services are not configured on this server.')}
+    <p class="muted small">This server runs in production account mode but is missing its Supabase configuration, so sign-in is disabled rather than falling back to browser-only accounts.</p>
+  </div></section></div>`;
+}
+
+// ---------------------------------------------------------------- signed-in shell
+
+function accountShell(me: AccountMe, route: Route, content: Raw): Raw {
+  const adminAgencies = me.agencies.filter((a) => a.role === 'super_admin' && a.status === 'active' && a.agencyStatus === 'Active');
+  const link = (label: string, href: string, ic: string, active: boolean) =>
+    html`<a class="${cx('nav-link', active && 'active')}" href="${href}" ${active ? raw('aria-current="page"') : ''}>${icon(ic, 18)}<span class="nav-label">${label}</span></a>`;
+  const path = route.path;
+  return html`<div class="app">
+    <aside class="${cx('sidebar', ui.mobileNav && 'open')}" aria-label="Main navigation">
+      <div class="brand"><a href="#/account" class="brand-link">${logoMark(30)}<span class="brand-text"><span class="brand-name">Sutram</span><span class="brand-tag">Secure accounts</span></span></a></div>
+      <nav class="nav">
+        <div class="nav-section">${link('My access', '#/account', 'user', path === 'account')}</div>
+        ${me.platformOwner ? html`<div class="nav-section"><div class="nav-heading">Platform</div>${link('Agency Master', '#/platform/agencies', 'building', path.startsWith('platform'))}</div>` : ''}
+        ${adminAgencies.map((a) => html`<div class="nav-section"><div class="nav-heading">${a.agencyName}</div>
+          ${link('Employee Master', `#/agency/${a.agencyId}/employees`, 'users', path === `agency/${a.agencyId}/employees`)}
+          ${link('Invitations', `#/agency/${a.agencyId}/invitations`, 'send', path === `agency/${a.agencyId}/invitations`)}
+          ${link('Clients', `#/agency/${a.agencyId}/clients`, 'building', path === `agency/${a.agencyId}/clients`)}</div>`)}
+      </nav>
+    </aside>${ui.mobileNav ? html`<div class="scrim" data-act="shell.mobile"></div>` : ''}
+    <div class="main">
+      <header class="topbar">
+        <button class="icon-btn mobile-only" data-act="shell.mobile" aria-label="Open navigation">${icon('menu', 20)}</button>
+        <div class="topbar-right"><span class="muted small hide-sm">${me.profile?.name || me.user.email}</span>
+          <button class="btn btn-sm" data-act="acct.signout">${icon('logout', 15)} Sign out</button></div>
+      </header>
+      <main class="content" id="content" tabindex="-1">${content}</main>
+    </div>
+  </div>`;
+}
+
+function homePage(me: AccountMe): Raw {
+  const activeAgencies = me.agencies.filter((a) => a.status === 'active');
+  const activeClients = me.clients.filter((c) => c.status === 'active');
+  const nothing = !me.platformOwner && !activeAgencies.length && !activeClients.length && !me.pendingInvitations.length;
+  return html`<div class="page">
+    ${pageHeader(`Welcome${me.profile?.name ? `, ${me.profile.name.split(' ')[0]}` : ''}`, me.user.email)}
+    ${alertBox('info', 'Your sign-in and access are verified by the Sutram database. Projects, tasks, QA and billing move to this secured workspace in the next phase; until then they remain in the separate local rehearsal environment.')}
+    ${me.pendingInvitations.length ? card('Invitations waiting for you', html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Agency</th><th>Access</th><th>Expires</th><th></th></tr></thead><tbody>
+      ${me.pendingInvitations.map((i) => html`<tr><td class="strong">${i.agencyName}</td><td>${roleLabel(i.role)}${i.clientName ? html`<span class="muted small block">${i.clientName}</span>` : ''}</td><td>${dateText(i.expiresAt)}</td>
+        <td><button class="btn btn-primary btn-sm" data-act="acct.accept" data-id="${i.id}">Accept</button></td></tr>`)}
+    </tbody></table></div>`) : ''}
+    ${me.platformOwner ? card('Sutram platform', html`<p>You are a Sutram Product Owner.</p><a class="btn btn-primary" href="#/platform/agencies">Open Agency Master</a>`) : ''}
+    ${activeAgencies.length ? card('Agency access', html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Agency</th><th>Role</th><th>Department</th><th>Status</th><th></th></tr></thead><tbody>
+      ${activeAgencies.map((a) => html`<tr><td class="strong">${a.agencyName}</td><td>${roleLabel(a.role)}</td><td>${a.department || '—'}</td><td>${statusBadge(a.agencyStatus)}</td>
+        <td>${a.role === 'super_admin' && a.agencyStatus === 'Active' ? html`<a class="btn btn-sm" href="#/agency/${a.agencyId}/employees">Manage team</a>` : ''}</td></tr>`)}
+    </tbody></table></div>`) : ''}
+    ${activeClients.length ? card('Client portal access', html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Company</th><th>Agency</th><th>Role</th><th>Status</th></tr></thead><tbody>
+      ${activeClients.map((c) => html`<tr><td class="strong">${c.clientName}</td><td>${c.agencyName}</td><td>${roleLabel(c.role)}</td><td>${statusBadge(c.clientStatus || c.status)}</td></tr>`)}
+    </tbody></table></div>`) : ''}
+    ${nothing ? empty('No workspace access yet', 'If you registered an agency, Sutram activates it after review. Employees and clients receive access when their agency sends an invitation.', '', 'user') : ''}
+  </div>`;
+}
+
+// ---------------------------------------------------------------- Product Owner
+
+function agencyMasterPage(): Raw {
+  const res = resource('owner:agencies', () => accountApi<{ agencies: AgencyRow[]; registrations: Registration[] }>('/agencies'));
+  if (res.status === 'loading') return loading();
+  if (res.status === 'error') return html`<div class="page">${alertBox('error', res.error || '')}</div>`;
+  const { agencies, registrations } = res.data!;
+  const pending = registrations.filter((r) => r.status === 'awaiting_email' || r.status === 'email_verified');
+  const history = registrations.filter((r) => !pending.includes(r));
+  return html`<div class="page">
+    ${pageHeader('Agency Master', `${agencies.length} ${agencies.length === 1 ? 'agency' : 'agencies'} · ${pending.length} pending registration${pending.length === 1 ? '' : 's'}`, html`<button class="btn" data-act="acct.refresh" data-prefix="owner:">${icon('refresh', 15)} Refresh</button>`)}
+    ${card('Registration requests', pending.length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Agency</th><th>Administrator</th><th>Location</th><th>Status</th><th>Actions</th></tr></thead><tbody>
+      ${pending.map((r) => html`<tr><td><span class="strong">${r.name}</span><span class="muted small block">${r.legal_name} · ${r.website}</span></td>
+        <td>${r.administrator_name}<span class="muted small block">${r.administrator_email}</span></td>
+        <td>${r.country}<span class="muted small block">${r.time_zone} · ${r.currency}</span></td>
+        <td>${statusBadge(r.status)}<span class="muted small block">${r.status === 'awaiting_email' ? `Expires ${dateText(r.expires_at)}` : `Requested ${dateText(r.created_at)}`}</span></td>
+        <td><div class="page-actions">${r.status === 'email_verified' ? html`<button class="btn btn-primary btn-sm" data-act="acct.activate" data-id="${r.id}" data-name="${r.name}">Activate</button>` : ''}
+          <button class="btn btn-sm" data-act="acct.reject" data-id="${r.id}" data-name="${r.name}">Reject</button></div></td></tr>`)}
+    </tbody></table></div>` : empty('No pending registrations', 'Agencies register at /tool.html#/register and verify their administrator email.', '', 'building'))}
+    ${card('Agencies', agencies.length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Agency</th><th>Country</th><th>Plan</th><th>Status</th><th>Created</th></tr></thead><tbody>
+      ${agencies.map((a) => html`<tr><td><span class="strong">${a.name}</span><span class="muted small block">${a.legal_name} · ${a.website}</span></td><td>${a.country}</td><td>${a.plan}</td><td>${statusBadge(a.status)}</td><td>${dateText(a.created_at)}</td></tr>`)}
+    </tbody></table></div>` : empty('No agencies yet', 'Activated registrations appear here.', '', 'building'))}
+    ${history.length ? card('Closed registrations', html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Agency</th><th>Administrator</th><th>Status</th><th>Note</th></tr></thead><tbody>
+      ${history.map((r) => html`<tr><td>${r.name}<span class="muted small block">${r.website}</span></td><td>${r.administrator_email}</td><td>${statusBadge(r.status)}</td><td class="muted small">${r.rejection_reason || '—'}</td></tr>`)}
+    </tbody></table></div>`) : ''}
+  </div>`;
+}
+
+// ---------------------------------------------------------------- Agency administration
+
+interface ImportPreview { fileName: string; rows: { name: string; department: string; designation: string; workEmail: string; employeeCode: string; sourceKey: string }[]; problems: string[] }
+
+function agencyAdminPage(me: AccountMe, agency: AgencyAccess, tab: string): Raw {
+  const base = `#/agency/${agency.agencyId}`;
+  const nav = tabs([
+    { id: 'employees', label: 'Employee Master', href: `${base}/employees` },
+    { id: 'invitations', label: 'Invitations', href: `${base}/invitations` },
+    { id: 'clients', label: 'Clients', href: `${base}/clients` },
+  ], tab);
+  const body = tab === 'invitations' ? invitationsTab(agency) : tab === 'clients' ? clientsTab(agency) : employeesTab(agency);
+  return html`<div class="page">
+    ${pageHeader(agency.agencyName, 'Agency Super Admin · team and client access', html`<button class="btn" data-act="acct.refresh" data-prefix="agency:${agency.agencyId}">${icon('refresh', 15)} Refresh</button>`)}
+    ${nav}${body}
+  </div>`;
+}
+
+function employeesTab(agency: AgencyAccess): Raw {
+  const key = `agency:${agency.agencyId}:employees`;
+  const res = resource(key, () => accountApi<{ employees: EmployeeRow[] }>(`/employees?agencyId=${agency.agencyId}`));
+  const preview = viewState<ImportPreview | null>(`acct-import-${agency.agencyId}`, null);
+  const importCard = card('Import Employee Master', html`
+    ${alertBox('warning', 'Staging: import test records only until the isolation tests in SUPABASE-STAGING-SETUP.md have passed on this project. Importing never creates logins; each person gets access only after you send an invitation and they verify their email.')}
+    ${preview ? html`<p><strong>${preview.rows.length}</strong> row(s) ready from ${preview.fileName}.</p>
+      ${preview.problems.length ? alertBox('error', html`${preview.problems.length} row(s) need fixing before import:<ul>${preview.problems.slice(0, 8).map((p) => html`<li>${p}</li>`)}</ul>`) : ''}
+      <div class="table-wrap"><table class="data-table"><thead><tr><th>Name</th><th>Department</th><th>Designation</th><th>Work email</th><th>Employee ID</th></tr></thead><tbody>
+        ${preview.rows.slice(0, 10).map((row) => html`<tr><td>${row.name}</td><td>${row.department}</td><td>${row.designation}</td><td>${row.workEmail || '—'}</td><td>${row.employeeCode || '—'}</td></tr>`)}
+      </tbody></table></div>${preview.rows.length > 10 ? html`<p class="muted small">Showing 10 of ${preview.rows.length}.</p>` : ''}
+      <form data-submit="acct.importEmployees" data-agency="${agency.agencyId}" class="stack"><label class="check"><input type="checkbox" name="confirm" required><span>I have reviewed these rows and they belong to ${agency.agencyName}.</span></label>
+        ${formError()}<div class="page-actions"><button class="btn" type="button" data-act="acct.importCancel" data-agency="${agency.agencyId}">Cancel</button><button class="btn btn-primary" type="submit" ${preview.problems.length ? raw('disabled') : ''}>Import ${preview.rows.length} row(s)</button></div></form>`
+    : html`<form data-submit="acct.previewEmployees" data-agency="${agency.agencyId}" class="stack">
+      <div class="field"><label for="f-employeeFile">CSV, XLSX or JSON file</label><input id="f-employeeFile" name="employeeFile" type="file" accept=".csv,.xlsx,.json,text/csv,application/json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required>
+      <div class="hint">Columns: name, department, designation, work email (needed for an invitation), employee ID. The file is read in this browser; only the mapped columns are sent.</div></div>
+      ${formError()}<div class="page-actions"><button class="btn btn-primary" type="submit">Preview import</button></div></form>`}`);
+  if (res.status === 'loading') return html`${importCard}${loading()}`;
+  if (res.status === 'error') return html`${importCard}${alertBox('error', res.error || '')}`;
+  const employees = res.data!.employees;
+  return html`${importCard}${card(`Employee Master · ${employees.length}`, employees.length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Name</th><th>Department</th><th>Designation</th><th>Work email</th><th>Login</th><th></th></tr></thead><tbody>
+    ${employees.map((e) => html`<tr><td class="strong">${e.name}<span class="muted small block">${e.employee_code || ''}</span></td><td>${e.department}</td><td>${e.designation}</td><td>${e.work_email || html`<span class="muted">Not provided</span>`}</td>
+      <td>${e.user_id ? statusBadge('active') : badge('No login', 'gray')}</td>
+      <td>${!e.user_id && e.work_email ? html`<button class="btn btn-sm" data-act="acct.inviteEmployee" data-agency="${agency.agencyId}" data-id="${e.id}">Invite</button>` : ''}</td></tr>`)}
+  </tbody></table></div>` : empty('No employees yet', 'Import your Employee Master to prepare invitations.', '', 'users'))}`;
+}
+
+function invitationsTab(agency: AgencyAccess): Raw {
+  const res = resource(`agency:${agency.agencyId}:invitations`, () => accountApi<{ invitations: InvitationRow[] }>(`/invitations?agencyId=${agency.agencyId}`));
+  const actionsBar = html`<div class="page-actions"><button class="btn btn-primary" data-act="acct.inviteEmployee" data-agency="${agency.agencyId}">${icon('plus', 15)} Invite employee</button><a class="btn" href="#/agency/${agency.agencyId}/clients">Invite client user</a></div>`;
+  if (res.status === 'loading') return loading();
+  if (res.status === 'error') return alertBox('error', res.error || '');
+  const invitations = res.data!.invitations;
+  return card('Invitations', html`
+    ${alertBox('info', 'Creating an invitation saves a draft. Email is sent only when you choose Send, and only to addresses allowed by the server’s staging allowlist. Links expire after 24 hours.')}
+    ${invitations.length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Person</th><th>Access</th><th>Status</th><th>Sent / expires</th><th>Actions</th></tr></thead><tbody>
+      ${invitations.map((i) => html`<tr><td class="strong">${i.name}<span class="muted small block">${i.email}</span></td>
+        <td>${roleLabel(i.role)}<span class="muted small block">${i.invite_type === 'client' ? 'Client user' : i.department || 'Employee'}</span></td>
+        <td>${statusBadge(i.status)}</td><td class="small">${dateText(i.sent_at)}<span class="muted block">${i.status === 'sent' ? `Expires ${dateText(i.expires_at)}` : ''}</span></td>
+        <td><div class="page-actions">
+          ${['draft', 'send_failed'].includes(i.status) ? html`<button class="btn btn-primary btn-sm" data-act="acct.send" data-agency="${agency.agencyId}" data-id="${i.id}" data-email="${i.email}">Send</button>` : ''}
+          ${['draft', 'sent', 'send_failed'].includes(i.status) ? html`<button class="btn btn-sm" data-act="acct.revoke" data-agency="${agency.agencyId}" data-id="${i.id}" data-email="${i.email}">Revoke</button>` : ''}
+          ${i.status === 'accepted' ? html`<button class="btn btn-sm" data-act="acct.changeAccess" data-agency="${agency.agencyId}" data-id="${i.id}" data-type="${i.invite_type}" data-role="${i.role}" data-name="${i.name}">Change access</button>` : ''}
+        </div></td></tr>`)}
+    </tbody></table></div>` : empty('No invitations yet', 'Invite employees from Employee Master, or client users from Clients.', '', 'send')}`, { actions: actionsBar });
+}
+
+function clientsTab(agency: AgencyAccess): Raw {
+  const res = resource(`agency:${agency.agencyId}:clients`, () => accountApi<{ clients: ClientRow[] }>(`/clients?agencyId=${agency.agencyId}`));
+  const addForm = card('Add client company', html`<form data-submit="acct.addClient" data-agency="${agency.agencyId}" novalidate><div class="form-grid">
+      ${field({ label: 'Client name', name: 'name', required: true })}
+      ${field({ label: 'Legal company name', name: 'legalName' })}
+      ${field({ label: 'Website (HTTPS)', name: 'website', type: 'url', placeholder: 'https://client.com' })}
+      ${field({ label: 'Industry', name: 'industry' })}
+    </div>${formError()}<div class="page-actions"><button class="btn btn-primary" type="submit">Add client</button></div></form>`);
+  if (res.status === 'loading') return html`${addForm}${loading()}`;
+  if (res.status === 'error') return html`${addForm}${alertBox('error', res.error || '')}`;
+  const clients = res.data!.clients;
+  return html`${card(`Clients · ${clients.length}`, clients.length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Client</th><th>Website</th><th>Status</th><th></th></tr></thead><tbody>
+    ${clients.map((c) => html`<tr><td class="strong">${c.name}<span class="muted small block">${c.legal_name || ''}</span></td><td>${c.website || '—'}</td><td>${statusBadge(c.status)}</td>
+      <td><button class="btn btn-sm" data-act="acct.inviteClient" data-agency="${agency.agencyId}" data-id="${c.id}" data-name="${c.name}">Invite client user</button></td></tr>`)}
+  </tbody></table></div>` : empty('No clients yet', 'Add a client company, then invite its users to the client portal.', '', 'building'))}${addForm}`;
+}
+
+// ---------------------------------------------------------------- view entry point
+
+export function accountView(route: Route): { page: Raw; title: string } {
+  const cfg = accountConfig();
+  if (cfg.mode === 'unavailable') return { page: unavailablePage(cfg.error || ''), title: 'Sign-in unavailable' };
+  const path = route.path;
+  if (path === 'auth/continue') return { page: continuePage(), title: 'Signing in' };
+  if (!currentSession()) {
+    if (path === 'register') return { page: registerPage(), title: 'Register your agency' };
+    if (path === 'product-owner/login') return { page: loginPage('owner'), title: 'Product Owner sign-in' };
+    if (path !== 'login') history.replaceState(null, '', '#/login');
+    return { page: loginPage('agency'), title: 'Sign in' };
+  }
+  if (path === 'auth/set-password') return { page: setPasswordPage(), title: 'Set password' };
+  const meRes = resource('me', () => accountApi<AccountMe>('/me'));
+  if (meRes.status === 'loading') return { page: loading('Loading your access…'), title: 'Loading' };
+  if (meRes.status === 'error') {
+    return { page: html`<div class="page">${alertBox('error', meRes.error || 'Your account could not be loaded.')}<div class="page-actions"><button class="btn" data-act="acct.refresh" data-prefix="me">Try again</button><button class="btn" data-act="acct.signout">Sign out</button></div></div>`, title: 'Account' };
+  }
+  const me = meRes.data!;
+  if (me.profile && !me.profile.active) {
+    return { page: html`<div class="page">${alertBox('error', 'This account has been deactivated. Contact your agency administrator.')}<button class="btn" data-act="acct.signout">Sign out</button></div>`, title: 'Account deactivated' };
+  }
+  if (['', 'login', 'register', 'product-owner/login'].includes(path)) {
+    history.replaceState(null, '', me.platformOwner ? '#/platform/agencies' : '#/account');
+    return accountView({ ...route, path: me.platformOwner ? 'platform/agencies' : 'account', parts: me.platformOwner ? ['platform', 'agencies'] : ['account'] });
+  }
+  const [section, id, tab] = route.parts;
+  let page: Raw;
+  let title = 'My access';
+  if (section === 'platform' && me.platformOwner) {
+    page = agencyMasterPage();
+    title = 'Agency Master';
+  } else if (section === 'agency' && id) {
+    const agency = me.agencies.find((a) => a.agencyId === id && a.role === 'super_admin' && a.status === 'active' && a.agencyStatus === 'Active');
+    if (agency) {
+      page = agencyAdminPage(me, agency, ['employees', 'invitations', 'clients'].includes(tab) ? tab : 'employees');
+      title = agency.agencyName;
+    } else {
+      page = html`<div class="page">${alertBox('error', 'You do not have Super Admin access to this agency.')}</div>`;
+    }
+  } else {
+    page = homePage(me);
+  }
+  return { page: accountShell(me, route, page), title };
+}
+
+// ---------------------------------------------------------------- actions
+
+function requireText(value: string | undefined, message: string, fieldName?: string): string {
+  const text = (value || '').trim();
+  if (!text) throw new AppError(message, 'validation', fieldName);
+  return text;
+}
+
+function checkPasswords(password: string, confirm: string): void {
+  if (password.length < 10) throw new AppError('Use a password of at least 10 characters.', 'validation', 'password');
+  if (!/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) throw new AppError('Use letters and at least one number in the password.', 'validation', 'password');
+  if (password !== confirm) throw new AppError('The passwords do not match.', 'validation', 'confirmPassword');
+}
+
+function busy(form: HTMLElement, on: boolean): void {
+  form.querySelectorAll('button[type=submit]').forEach((b) => { (b as HTMLButtonElement).disabled = on; });
+}
+
+async function submitting(form: HTMLElement, work: () => Promise<void>): Promise<void> {
+  busy(form, true);
+  try { await work(); } finally { busy(form, false); }
+}
+
+function employeeInviteModal(agencyId: string, employee: EmployeeRow | null): void {
+  openModal(() => modalShell(employee ? `Invite ${employee.name}` : 'Invite employee', html`<form id="acct-invite-form" data-submit="acct.createEmployeeInvite" data-agency="${agencyId}" data-employee="${employee?.id || ''}" novalidate>
+      ${employee ? html`<p class="muted small">${employee.designation} · ${employee.department} · ${employee.work_email}</p><input type="hidden" name="name" value="${employee.name}"><input type="hidden" name="email" value="${employee.work_email || ''}">`
+        : html`${field({ label: 'Full name', name: 'name', required: true })}${field({ label: 'Official work email', name: 'email', type: 'email', required: true })}`}
+      ${select({ label: 'Sutram role', name: 'role', options: roleOptions(EMPLOYEE_ROLES), value: 'seo_exec', required: true })}
+      ${field({ label: 'Department', name: 'department', value: employee?.department || '' })}
+      <p class="muted small">This saves a draft. Nothing is emailed until you choose Send on the Invitations tab.</p>${formError()}</form>`,
+    html`<button class="btn" data-act="modal.close">Cancel</button><button class="btn btn-primary" type="submit" form="acct-invite-form">Save draft invitation</button>`), 'md');
+}
+
+actions({
+  'acct.portal': (el) => {
+    const s = viewState('acct-login', { portal: 'agency' as Portal, email: '' });
+    s.portal = el.dataset.value as Portal;
+    continueState.message = '';
+    rerender();
+  },
+  'acct.login': async (el) => {
+    const form = el as HTMLFormElement;
+    const v = formValues(form);
+    const s = viewState('acct-login', { portal: 'agency' as Portal, email: '' });
+    s.email = v.email || '';
+    const email = requireText(v.email, 'Enter your work email.', 'email');
+    const password = requireText(v.password, 'Enter your password.', 'password');
+    await submitting(form, async () => {
+      await signIn(email, password, !!v.remember);
+      invalidate();
+      const me = await accountApi<AccountMe>('/me');
+      const hasAgency = me.agencies.some((a) => a.status === 'active' && a.agencyStatus === 'Active');
+      const hasClient = me.clients.some((c) => c.status === 'active' && c.agencyStatus === 'Active');
+      const pendingAgency = me.pendingInvitations.some((i) => i.inviteType === 'employee');
+      const pendingClient = me.pendingInvitations.some((i) => i.inviteType === 'client');
+      const pendingRegistration = sessionStorage.getItem(PENDING_REGISTRATION_KEY);
+      let refusal = '';
+      if (s.portal === 'owner' && !me.platformOwner) refusal = 'This is not a Sutram Product Owner account.';
+      if (s.portal === 'agency' && !hasAgency && !pendingAgency && !pendingRegistration) {
+        refusal = me.platformOwner ? 'Use the Sutram Product Owner sign-in.' : hasClient ? 'This is a client account. Use Client Login.' : 'This account has no active agency access yet.';
+      }
+      if (s.portal === 'client' && !hasClient && !pendingClient) refusal = hasAgency ? 'This is an agency account. Use Agency Login.' : 'This account has no active client access yet.';
+      if (refusal) {
+        await signOut();
+        invalidate();
+        throw new AppError(refusal, 'validation', 'email');
+      }
+      if (pendingRegistration) {
+        try {
+          await accountApi(`/registrations/${pendingRegistration}/claim`, { method: 'POST', body: {} });
+          toast('Your agency registration is verified and waiting for Sutram review.', 'success');
+        } catch (error) {
+          toast(error instanceof Error ? error.message : 'The registration could not be linked.', 'warning');
+        }
+        sessionStorage.removeItem(PENDING_REGISTRATION_KEY);
+      }
+      resources.set('me', { status: 'ready', data: me });
+      continueState.message = '';
+      navigate(me.platformOwner && s.portal === 'owner' ? '#/platform/agencies' : '#/account');
+    });
+  },
+  'acct.forgot': () => {
+    openModal(() => modalShell('Reset your password', html`<form id="acct-forgot" data-submit="acct.recover"><p class="muted">If an account exists for this email, Sutram sends a link to choose a new password.</p>
+      ${field({ label: 'Official work email', name: 'email', type: 'email', required: true })}${formError()}</form>`,
+      html`<button class="btn" data-act="modal.close">Cancel</button><button class="btn btn-primary" type="submit" form="acct-forgot">Send reset link</button>`), 'sm');
+  },
+  'acct.recover': async (el) => {
+    const email = requireText(formValues(el as HTMLFormElement).email, 'Enter your work email.', 'email');
+    await submitting(el, async () => {
+      await requestPasswordRecovery(email, appUrl());
+      closeModal();
+      toast('If an account exists for that email, a reset link is on its way.', 'info');
+    });
+  },
+  'acct.signout': async () => {
+    await signOut();
+    invalidate();
+    ui.view = {};
+    navigate('#/login');
+  },
+  'acct.refresh': (el) => {
+    invalidate(el.dataset.prefix || '');
+    rerender();
+  },
+  'acct.setPassword': async (el) => {
+    const v = formValues(el as HTMLFormElement);
+    checkPasswords(v.password || '', v.confirmPassword || '');
+    await submitting(el, async () => {
+      await updatePassword(v.password || '');
+      const invitationId = pendingRedirect?.invitationId;
+      pendingRedirect = null;
+      if (invitationId) {
+        try { await acceptInvitation(invitationId); } catch (error) { toast(error instanceof Error ? error.message : 'Invitation could not be accepted.', 'warning'); }
+      } else {
+        toast('Password saved.', 'success');
+      }
+      invalidate();
+      navigate('#/account');
+    });
+  },
+  'acct.accept': async (el) => {
+    await acceptInvitation(el.dataset.id || '');
+    invalidate();
+    rerender();
+  },
+  'acct.registerResearch': async (el) => {
+    const s = registrationState();
+    s.website = requireText(formValues(el as HTMLFormElement).website, 'Enter your agency website.', 'website');
+    s.researching = true;
+    s.researchError = '';
+    rerender();
+    try {
+      const result = await researchWebsite(s.website);
+      s.research = { ...result.research, logoDataUrl: result.logoDataUrl };
+      s.step = 'details';
+    } catch (error) {
+      s.researchError = `${error instanceof Error ? error.message : 'Website research failed.'} You can enter the details manually.`;
+    } finally {
+      s.researching = false;
+      rerender();
+    }
+  },
+  'acct.registerManual': () => {
+    const s = registrationState();
+    s.step = 'details';
+    s.research = null;
+    rerender();
+  },
+  'acct.registerRestart': () => {
+    ui.view['acct-register'] = undefined;
+    delete ui.view['acct-register'];
+    rerender();
+  },
+  'acct.register': async (el) => {
+    const form = el as HTMLFormElement;
+    const v = formValues(form);
+    const s = registrationState();
+    const administratorEmail = requireText(v.administratorEmail, 'Enter the administrator work email.', 'administratorEmail').toLowerCase();
+    if (!/^https:\/\//i.test(v.website || '')) throw new AppError('Enter the agency website with https://', 'validation', 'website');
+    if (!/^[A-Za-z]{3}$/.test((v.currency || '').trim())) throw new AppError('Enter a three-letter currency code, such as INR.', 'validation', 'currency');
+    try { new Intl.DateTimeFormat('en', { timeZone: (v.timeZone || '').trim() }); } catch { throw new AppError('Enter a valid time zone, such as Asia/Kolkata.', 'validation', 'timeZone'); }
+    checkPasswords(v.password || '', v.confirmPassword || '');
+    if (!v.consent) throw new AppError('Confirm that you are authorized to register this agency.', 'validation', 'consent');
+    await submitting(form, async () => {
+      const research = s.research;
+      const created = await accountApi<{ registrationId: string }>('/registrations', {
+        method: 'POST',
+        body: {
+          name: v.name, legalName: v.legalName, website: v.website, industry: v.industry,
+          services: (v.services || '').split(',').map((item) => item.trim()).filter(Boolean),
+          country: v.country, timeZone: v.timeZone, currency: v.currency,
+          administratorName: v.administratorName, administratorEmail, administratorPhone: v.administratorPhone,
+          logoUrl: research ? researchValue(research, 'logoUrl') : '',
+          researchEvidence: research ? { sourceUrl: research.sourceUrl, fetchedAt: research.fetchedAt, reviewedByApplicant: true } : {},
+        },
+      });
+      const outcome = await signUpForRegistration(administratorEmail, v.password || '', created.registrationId, appUrl({ registration: created.registrationId }));
+      if (outcome.existingAccount) sessionStorage.setItem(PENDING_REGISTRATION_KEY, created.registrationId);
+      s.step = 'done';
+      s.email = administratorEmail;
+      s.existingAccount = outcome.existingAccount;
+      rerender();
+    });
+  },
+  'acct.activate': (el) => {
+    confirmDialog({
+      title: `Activate ${el.dataset.name}?`,
+      body: 'This creates the agency, its trial subscription record and the administrator’s Super Admin membership. The workspace starts empty.',
+      confirmLabel: 'Activate agency',
+      onConfirm: () => {
+        accountApi('/activate-registration', { method: 'POST', body: { registrationId: el.dataset.id } })
+          .then(() => { toast('Agency activated.', 'success'); invalidate('owner:'); rerender(); })
+          .catch((error) => toast(error instanceof Error ? error.message : 'Activation failed.', 'error'));
+      },
+    });
+  },
+  'acct.reject': (el) => {
+    confirmDialog({
+      title: `Reject ${el.dataset.name}?`,
+      body: 'The registration is closed and the website can be registered again later.',
+      confirmLabel: 'Reject registration',
+      tone: 'danger',
+      reason: 'Reason (kept in the audit record)',
+      onConfirm: (reason) => {
+        accountApi(`/registrations/${el.dataset.id}/reject`, { method: 'POST', body: { reason } })
+          .then(() => { toast('Registration rejected.', 'info'); invalidate('owner:'); rerender(); })
+          .catch((error) => toast(error instanceof Error ? error.message : 'The registration could not be rejected.', 'error'));
+      },
+    });
+  },
+  'acct.previewEmployees': async (el) => {
+    const form = el as HTMLFormElement;
+    const agencyId = form.dataset.agency || '';
+    const file = (form.elements.namedItem('employeeFile') as HTMLInputElement | null)?.files?.[0];
+    if (!file) throw new AppError('Choose an employee file to preview.', 'validation', 'employeeFile');
+    const table = await readRosterFile(file);
+    const at = (row: string[], key: keyof typeof table.mapping) => {
+      const index = table.mapping[key];
+      return index === undefined ? '' : String(row[index] ?? '').trim();
+    };
+    const problems: string[] = [];
+    const seen = new Set<string>();
+    const rows = table.rows.map((row, index) => {
+      const item = {
+        name: at(row, 'name'), department: at(row, 'team'), designation: at(row, 'jobTitle'),
+        workEmail: at(row, 'officialEmail').toLowerCase(), employeeCode: at(row, 'employeeCode'), sourceKey: '',
+      };
+      item.sourceKey = (item.employeeCode || item.workEmail || `${item.name}|${item.department}|${item.designation}`).toLowerCase();
+      const line = `Row ${index + table.headerRow + 2}`;
+      if (!item.name || !item.department || !item.designation) problems.push(`${line}: name, department and designation are required.`);
+      if (item.workEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(item.workEmail)) problems.push(`${line}: work email is not valid.`);
+      if (seen.has(item.sourceKey)) problems.push(`${line}: duplicate of an earlier row.`);
+      seen.add(item.sourceKey);
+      return item;
+    });
+    if (!rows.length) throw new AppError('The file has no employee rows.');
+    if (rows.length > 2000) throw new AppError('Import at most 2,000 employees at a time.');
+    ui.view[`acct-import-${agencyId}`] = { fileName: file.name, rows, problems } satisfies ImportPreview;
+    rerender();
+  },
+  'acct.importCancel': (el) => {
+    ui.view[`acct-import-${el.dataset.agency}`] = null;
+    rerender();
+  },
+  'acct.importEmployees': async (el) => {
+    const form = el as HTMLFormElement;
+    const agencyId = form.dataset.agency || '';
+    const preview = ui.view[`acct-import-${agencyId}`] as ImportPreview | null;
+    if (!preview || preview.problems.length) throw new AppError('Fix the listed rows before importing.');
+    if (!formValues(form).confirm) throw new AppError('Confirm that you reviewed the rows.', 'validation', 'confirm');
+    await submitting(form, async () => {
+      let imported = 0;
+      for (let start = 0; start < preview.rows.length; start += 500) {
+        const result = await accountApi<{ imported: number }>('/employees/import', {
+          method: 'POST', body: { agencyId, employees: preview.rows.slice(start, start + 500) },
+        });
+        imported += result.imported;
+      }
+      ui.view[`acct-import-${agencyId}`] = null;
+      invalidate(`agency:${agencyId}:employees`);
+      toast(`${imported} employee record(s) saved. No logins were created.`, 'success');
+      rerender();
+    });
+  },
+  'acct.inviteEmployee': (el) => {
+    const agencyId = el.dataset.agency || '';
+    const employees = (resources.get(`agency:${agencyId}:employees`)?.data as { employees: EmployeeRow[] } | undefined)?.employees || [];
+    employeeInviteModal(agencyId, employees.find((e) => e.id === el.dataset.id) || null);
+  },
+  'acct.createEmployeeInvite': async (el) => {
+    const form = el as HTMLFormElement;
+    const v = formValues(form);
+    const agencyId = form.dataset.agency || '';
+    await submitting(form, async () => {
+      await accountApi(`/invitations?agencyId=${agencyId}`, {
+        method: 'POST',
+        body: {
+          inviteType: 'employee', name: requireText(v.name, 'Enter a name.', 'name'), email: requireText(v.email, 'Enter a work email.', 'email'),
+          role: v.role, department: v.department || '', employeeId: form.dataset.employee || undefined,
+        },
+      });
+      closeModal();
+      invalidate(`agency:${agencyId}:invitations`);
+      toast('Draft invitation saved. Send it from the Invitations tab.', 'success');
+    });
+  },
+  'acct.inviteClient': (el) => {
+    const agencyId = el.dataset.agency || '';
+    openModal(() => modalShell(`Invite a user for ${el.dataset.name}`, html`<form id="acct-client-invite" data-submit="acct.createClientInvite" data-agency="${agencyId}" data-client="${el.dataset.id}" novalidate>
+        ${field({ label: 'Full name', name: 'name', required: true })}${field({ label: 'Work email', name: 'email', type: 'email', required: true })}
+        ${select({ label: 'Client role', name: 'role', options: roleOptions(CLIENT_ROLES), value: 'client_viewer', hint: 'Client Admin can see invoices and respond to approvals; Client Viewer is read-only.' })}
+        <p class="muted small">This saves a draft. Nothing is emailed until you choose Send.</p>${formError()}</form>`,
+      html`<button class="btn" data-act="modal.close">Cancel</button><button class="btn btn-primary" type="submit" form="acct-client-invite">Save draft invitation</button>`), 'md');
+  },
+  'acct.createClientInvite': async (el) => {
+    const form = el as HTMLFormElement;
+    const v = formValues(form);
+    const agencyId = form.dataset.agency || '';
+    await submitting(form, async () => {
+      await accountApi(`/invitations?agencyId=${agencyId}`, {
+        method: 'POST',
+        body: { inviteType: 'client', clientId: form.dataset.client, name: requireText(v.name, 'Enter a name.', 'name'), email: requireText(v.email, 'Enter a work email.', 'email'), role: v.role },
+      });
+      closeModal();
+      invalidate(`agency:${agencyId}:invitations`);
+      toast('Draft client invitation saved. Send it from the Invitations tab.', 'success');
+    });
+  },
+  'acct.send': (el) => {
+    const agencyId = el.dataset.agency || '';
+    confirmDialog({
+      title: 'Send invitation email?',
+      body: `Sutram will email a one-time sign-up link to ${el.dataset.email}. In staging, send only to test addresses you control.`,
+      confirmLabel: 'Send invitation',
+      onConfirm: () => {
+        accountApi<{ delivery: string }>(`/invitations/${el.dataset.id}/send`, { method: 'POST', body: {} })
+          .then((result) => { toast(result.delivery === 'sign_in_link' ? 'This person already has a Sutram login; a sign-in link was sent.' : 'Invitation sent.', 'success'); invalidate(`agency:${agencyId}:invitations`); rerender(); })
+          .catch((error) => { toast(error instanceof Error ? error.message : 'The invitation was not sent.', 'error'); invalidate(`agency:${agencyId}:invitations`); rerender(); });
+      },
+    });
+  },
+  'acct.revoke': (el) => {
+    const agencyId = el.dataset.agency || '';
+    confirmDialog({
+      title: 'Revoke invitation?',
+      body: `The link sent to ${el.dataset.email} stops working. You can create a new invitation later.`,
+      confirmLabel: 'Revoke',
+      tone: 'danger',
+      onConfirm: () => {
+        accountApi(`/invitations/${el.dataset.id}/revoke`, { method: 'POST', body: {} })
+          .then(() => { toast('Invitation revoked.', 'info'); invalidate(`agency:${agencyId}:invitations`); rerender(); })
+          .catch((error) => toast(error instanceof Error ? error.message : 'The invitation could not be revoked.', 'error'));
+      },
+    });
+  },
+  'acct.changeAccess': (el) => {
+    const roles = el.dataset.type === 'client' ? CLIENT_ROLES : EMPLOYEE_ROLES;
+    openModal(() => modalShell(`Change access for ${el.dataset.name}`, html`<form id="acct-access" data-submit="acct.saveAccess" data-agency="${el.dataset.agency}" data-id="${el.dataset.id}">
+        ${select({ label: 'Role', name: 'role', options: roleOptions(roles), value: el.dataset.role || '' })}
+        ${select({ label: 'Access', name: 'active', options: [['true', 'Active'], ['false', 'Suspended']], value: 'true', hint: 'Suspending removes access immediately. An agency always keeps at least one active Super Admin.' })}
+        ${formError()}</form>`,
+      html`<button class="btn" data-act="modal.close">Cancel</button><button class="btn btn-primary" type="submit" form="acct-access">Save</button>`), 'sm');
+  },
+  'acct.saveAccess': async (el) => {
+    const form = el as HTMLFormElement;
+    const v = formValues(form);
+    await submitting(form, async () => {
+      await accountApi(`/invitations/${form.dataset.id}`, { method: 'POST', body: { role: v.role, active: v.active === 'true' } });
+      closeModal();
+      invalidate(`agency:${form.dataset.agency}`);
+      invalidate('me');
+      toast('Access updated.', 'success');
+    });
+  },
+  'acct.addClient': async (el) => {
+    const form = el as HTMLFormElement;
+    const v = formValues(form);
+    const agencyId = form.dataset.agency || '';
+    await submitting(form, async () => {
+      await accountApi(`/clients?agencyId=${agencyId}`, {
+        method: 'POST',
+        body: { name: requireText(v.name, 'Enter the client name.', 'name'), legalName: v.legalName, website: v.website, industry: v.industry },
+      });
+      form.reset();
+      invalidate(`agency:${agencyId}:clients`);
+      toast('Client added.', 'success');
+      rerender();
+    });
+  },
+});

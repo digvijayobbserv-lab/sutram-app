@@ -272,7 +272,7 @@ function seedInto(realNow: Date) {
     for (const [id, name, industry, city, state] of COMPANIES) db.companies.push({ id, name, industry, city, state, country: 'India', gstin: `27AAB${id.toUpperCase().slice(2, 6).padEnd(4, 'X')}1234Z5`, status: 'Active', agencyId: 'agency_fixture', createdAt: ts, updatedAt: ts, createdBy: 'u_admin', updatedBy: 'u_admin' });
     S.log(db, 'u_admin', 'Seeded demonstration data', 'system', null, null, 'Fictional sample agency');
   });
-  S.createUser('u_admin', { name: 'Zoya Qureshi', email: 'zoya.seo@sutram.demo', role: 'seo_exec', designation: 'SEO Trainee', department: 'SEO', teamId: 't_seo', managerId: 'u_seotl', companyId: null, phone: '' });
+  S.createUser('u_admin', { name: 'Zoya Qureshi', email: 'zoya.seo@sutram.demo', role: 'seo_exec', designation: 'SEO Trainee', department: 'SEO', teamId: 't_seo', managerId: 'u_seotl', companyId: null, phone: '', demoPassword: DEMO_PASSWORD });
 
   // ---- Projects through the onboarding workflow ----
   const pid: Record<string, ID> = {};

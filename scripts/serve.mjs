@@ -10,6 +10,13 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..', 'dist');
 const envFile = join(root, '..', '.env');
 if (typeof process.loadEnvFile === 'function' && existsSync(envFile)) process.loadEnvFile(envFile);
 const port = Number(process.env.PORT || process.argv[2] || 5173);
+// Production account mode calls Supabase Auth from the browser; allow exactly that origin.
+const supabaseOrigin = (() => {
+  try { return new URL(process.env.SUPABASE_URL || '').origin; } catch { return ''; }
+})();
+const connectSrc = process.env.SUTRAM_AUTH_MODE === 'production' && supabaseOrigin.startsWith('https://')
+  ? `'self' ${supabaseOrigin}`
+  : "'self'";
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json', '.ico': 'image/x-icon', '.png': 'image/png' };
 
 const securityHeaders = {
@@ -136,7 +143,7 @@ createServer(async (req, res) => {
       'Cache-Control': 'no-cache',
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'same-origin',
-      'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'",
+      'Content-Security-Policy': `default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src ${connectSrc}; frame-ancestors 'none'`,
     });
     res.end(body);
   } catch (e) {

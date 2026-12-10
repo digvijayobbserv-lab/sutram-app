@@ -20,6 +20,19 @@ Status: V4 is a local rehearsal only. All phases below are target requirements u
 - [ ] Product Owner agency plan/status management is local metadata only; production subscription billing and platform settings are not implemented.
 - [ ] HR is a local fictional preview only; production HR, integrations, and some agency modules remain roadmap items. Do not represent them as operationally complete until implemented and tested.
 
+## Phase A: secure Supabase accounts (implemented 2026-12-10; staging verification pending)
+- [x] Backup copy of the project and a git baseline taken before changes. The legacy unsafe SQL was moved to `supabase/legacy_drafts/` so `db push` cannot apply it.
+- [x] Fixed a blocking defect in `001_saas_accounts.sql`: the tenant FK in `employee_client_access` had no matching unique key.
+- [x] `002_phase_a_auth_isolation.sql`: default-deny column grants, invitation acceptance for new and existing users, registration expiry and claim, last-Super-Admin guard, account audit log.
+- [x] SQL isolation test suite: two agencies and three clients, run in a rolled-back transaction.
+- [x] Account API: `/me`, registration claim and reject, accept, Employee Master list, staging invite allowlist, sign-in links for existing users, client listing for employees, audit events, support for new-format Supabase keys.
+- [x] Production account screens: Agency and Client sign-in, separate Product Owner route, password reset, agency registration with AI website research, Agency Master review, Employee Master import, invitations, client invitations.
+- [x] Removed obsolete fictional defaults: no shared `demo1234` password for new local accounts; new local employee codes use `EMP-`. Existing stored records and the Opositive presentation store are unchanged.
+- [x] Tests: account API, auth client and account screen render tests added; full suite passes.
+- [ ] **Run `supabase/tests/phase_a_isolation_test.sql` on the staging project.** Record date and project ref here.
+- [ ] **Complete the two-agency walkthrough** in SUPABASE-STAGING-SETUP.md step 9 with test inboxes only.
+- [ ] Phase B: MFA for privileged roles, an audit viewer, login for the AI endpoints. Phase C: move operational modules to tenant-scoped tables.
+
 ## Phase 1 — Core Architecture and Data Cleanup
 - [x] Public sign-in is limited to Agency Login and Client Login. Agency Super Admin is agency-scoped; the Product Owner route is separate and not linked from public login.
 - [x] Fresh regular workspace stays empty; local first-time setup creates only a Product Owner. The optional Opositive presentation store remains separate.

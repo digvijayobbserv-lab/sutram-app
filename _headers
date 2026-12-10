@@ -1,7 +1,9 @@
 # Netlify response headers (copied into dist/ by scripts/build.mjs).
 # Same protections as scripts/serve.mjs, plus noindex because this is a demo build.
+# connect-src allows Supabase Auth (production account mode). Narrow it to your project URL
+# (https://<project-ref>.supabase.co) once the staging/production project is fixed.
 /*
-  Content-Security-Policy: default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'
+  Content-Security-Policy: default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' https://*.supabase.co; frame-ancestors 'none'
   X-Content-Type-Options: nosniff
   Referrer-Policy: same-origin
   X-Frame-Options: DENY

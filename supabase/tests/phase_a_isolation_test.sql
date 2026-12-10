@@ -4,8 +4,8 @@
 --
 -- Everything runs in one transaction that ends in ROLLBACK: the fictional test
 -- users, agencies and clients below are never kept. Any violated rule stops the
--- script with an error that starts with "FAIL:". The last result shows
--- "Sutram Phase A isolation tests: all checks passed" only if every check passed.
+-- script with an error that starts with "FAIL:" (or a PostgreSQL error). The result
+-- "Sutram Phase A isolation tests: all checks passed" appears only if every check passed.
 -- All emails use the reserved .test domain; no email is sent.
 
 begin;
@@ -244,5 +244,8 @@ begin
   end;
 end $$;
 
-select 'Sutram Phase A isolation tests: all checks passed (transaction will be rolled back)' as result;
+-- Undo every fixture above. Nothing from this script is kept.
 rollback;
+
+-- Reached only if no check failed (any failure stops the script before this line).
+select 'Sutram Phase A isolation tests: all checks passed; test data rolled back' as result;

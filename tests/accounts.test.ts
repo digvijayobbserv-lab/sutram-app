@@ -433,3 +433,17 @@ test('PostgREST in-filters quote values that contain reserved characters', () =>
   assert.equal(inList(['a.b@c.com']), 'in.(%22a.b%40c.com%22)');
   assert.equal(inList(['x"y']), 'in.(%22xy%22)');
 });
+
+test('new-format secret keys are sent only in the apikey header; user tokens still use Authorization', async () => {
+  const { fetcher, calls } = fakeSupabase((url) => {
+    if (url.endsWith('/rpc/accept_invitation')) return jsonResponse(200, 'accepted');
+  });
+  const handler = createAccountHandler({ ...env, SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_testvalue', SUPABASE_ANON_KEY: 'sb_publishable_test' }, fetcher);
+  await handler.handle(request('/api/accounts/invitations/c8c0f0b2-7b6f-4e51-95bd-8191b2c0397a/accept', 'POST', {}));
+  await handler.handle(request(`/api/accounts/invitations?agencyId=${AGENCY}`));
+  const serviceCalls = calls.filter((call) => (call.init?.headers as Record<string, string>).apikey === 'sb_secret_testvalue');
+  assert.ok(serviceCalls.length > 0);
+  assert.ok(serviceCalls.every((call) => !('Authorization' in (call.init?.headers as Record<string, string>))));
+  const userCalls = calls.filter((call) => call.url.endsWith('/auth/v1/user') || call.url.includes('/rpc/'));
+  assert.ok(userCalls.every((call) => (call.init?.headers as Record<string, string>).Authorization === 'Bearer user-token'));
+});

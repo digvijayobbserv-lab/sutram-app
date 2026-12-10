@@ -104,12 +104,17 @@ export function createAccountHandler(
     return attempts.length > limit;
   }
 
+  // Legacy service_role keys are JWTs and go in both headers. New-format secret keys
+  // (sb_secret_…) are not JWTs: Supabase accepts them only in the apikey header.
+  const serviceKeyIsJwt = serviceKey.split('.').length === 3;
+
   async function supabase(path: string, init: RequestInit = {}, token = serviceKey): Promise<Response> {
+    const asService = token === serviceKey;
     return requestFetch(`${baseUrl}${path}`, {
       ...init,
       headers: {
-        apikey: token === serviceKey ? serviceKey : anonKey,
-        Authorization: `Bearer ${token}`,
+        apikey: asService ? serviceKey : anonKey,
+        ...(asService && !serviceKeyIsJwt ? {} : { Authorization: `Bearer ${token}` }),
         ...(init.body ? { 'Content-Type': 'application/json' } : {}),
         ...init.headers,
       },

@@ -68,7 +68,7 @@ test('fixture credentials remain test-only and portal entry points stay distinct
 });
 
 test('admin creates a user; non-admins cannot; emails are unique', () => {
-  const input: S.UserInput = { name: 'Test Executive (Demo)', email: 'test.exec@sutram.demo', role: 'seo_exec', designation: 'SEO Executive', department: 'SEO', teamId: 't_seo', managerId: 'u_seotl', companyId: null, phone: '' };
+  const input: S.UserInput = { name: 'Test Executive (Demo)', email: 'test.exec@sutram.demo', role: 'seo_exec', designation: 'SEO Executive', department: 'SEO', teamId: 't_seo', managerId: 'u_seotl', companyId: null, phone: '', demoPassword: 'demo1234' };
   rejects(() => S.createUser('u_am1', input), /permission/, 'forbidden');
   newExecId = S.createUser('u_admin', input).id;
   assert.equal(user(newExecId).active, true);
@@ -196,7 +196,7 @@ test('QA self-approval is blocked unless the documented exception is enabled and
 
 test('client isolation: a client sees only its own active projects and shared items', () => {
   const p = db().projects.find((x) => x.id === pid)!;
-  clientId = S.createUser('u_admin', { name: 'Orchard Client (Demo)', email: 'client@orchard.demo', role: 'client_admin', designation: 'CMO', department: 'Client', teamId: null, managerId: null, companyId: p.companyId, phone: '' }).id;
+  clientId = S.createUser('u_admin', { name: 'Orchard Client (Demo)', email: 'client@orchard.demo', role: 'client_admin', designation: 'CMO', department: 'Client', teamId: null, managerId: null, companyId: p.companyId, phone: '', demoPassword: 'demo1234' }).id;
   const mine = projectsFor(db(), user(clientId));
   assert.deepEqual(mine.map((x) => x.id), [pid]);
   assert.ok(!projectsFor(db(), user('u_cl_auto')).some((x) => x.id === pid), 'other clients cannot see it');
