@@ -1,0 +1,13 @@
+# Used when Netlify builds from a Git repository. For drag-and-drop deploys,
+# upload the dist/ folder instead (it already contains the _headers file).
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "24"
+
+# AI SOW extraction and the AI QA Gate run as Netlify Functions (netlify/functions/).
+# Needs ANTHROPIC_API_KEY set in the site's environment variables.
+[functions]
+  node_bundler = "esbuild"

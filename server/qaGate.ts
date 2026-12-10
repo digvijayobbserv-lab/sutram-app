@@ -1,0 +1,63 @@
+// Server side of the AI QA Gate. Runs in Node (scripts/serve.mjs) or as a Netlify Function.
+// The Anthropic API key stays on the server: set ANTHROPIC_API_KEY (or run `ant auth login`).
+import type Anthropic from '@anthropic-ai/sdk';
+let SDK: typeof Anthropic | undefined;
+async function getSDK() {
+  return SDK ||= (await import('@anthropic-ai/sdk')).default;
+}
+import { AI_QA_MODEL, AI_QA_SCHEMA, AI_QA_SYSTEM, buildUserPrompt, normaliseAiResult, validateAiRequest } from '../src/core/aiQaGate.ts';
+import type { AiQaResult } from '../src/core/aiQaGate.ts';
+
+export interface GateResponse {
+  status: number;
+  body: { ok: true; result: AiQaResult } | { ok: false; error: string };
+}
+
+let client: Anthropic | null = null;
+/** Tests inject a fake client here. */
+export function setClientForTests(c: unknown): void {
+  client = c as Anthropic;
+}
+
+const fail = (status: number, error: string): GateResponse => ({ status, body: { ok: false, error } });
+
+export async function handleQaGate(body: unknown): Promise<GateResponse> {
+  let input;
+  try {
+    input = validateAiRequest(body);
+  } catch (e) {
+    return fail(400, (e as Error).message);
+  }
+  try {
+    client ||= new (await getSDK())();
+    const response = await client.beta.messages.create({
+      model: AI_QA_MODEL,
+      max_tokens: 16000,
+      // Re-run on Anthropic's recommended model if a safety classifier declines.
+      betas: ['server-side-fallback-2026-07-01'],
+      fallbacks: 'default',
+      output_config: { effort: 'medium', format: { type: 'json_schema', schema: AI_QA_SCHEMA as unknown as Record<string, unknown> } },
+      system: AI_QA_SYSTEM,
+      messages: [{ role: 'user', content: buildUserPrompt(input) }],
+    });
+    if (response.stop_reason === 'refusal') return fail(422, 'The AI declined to review this text. Review it manually.');
+    if (response.stop_reason === 'max_tokens') return fail(502, 'The AI review was cut off. Try a shorter post.');
+    const text = response.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return fail(502, 'The AI returned an unreadable result. Try again.');
+    }
+    return { status: 200, body: { ok: true, result: normaliseAiResult(parsed, response.model) } };
+  } catch (e) {
+    if ((SDK?.CredentialsError && e instanceof SDK.CredentialsError) || (SDK?.AuthenticationError && e instanceof SDK.AuthenticationError))
+      return fail(503, 'The AI QA Gate is not configured on this server. Set ANTHROPIC_API_KEY and restart.');
+    if ((SDK?.RateLimitError && e instanceof SDK.RateLimitError)) return fail(429, 'The AI service is busy. Wait a minute and try again.');
+    if ((SDK?.APIConnectionError && e instanceof SDK.APIConnectionError)) return fail(502, 'Could not reach the AI service. Check the server\'s internet connection.');
+    if ((SDK?.APIError && e instanceof SDK.APIError)) return fail(502, `The AI service returned an error (${e.status ?? 'unknown'}).`);
+    if (e instanceof Error && /Cannot find package|api key|apiKey|credentials/i.test(e.message)) return fail(503, 'Install the AI SDK and configure the server API key.');
+    console.error('[qa-gate]', e);
+    return fail(500, 'Unexpected error while running the AI QA Gate.');
+  }
+}

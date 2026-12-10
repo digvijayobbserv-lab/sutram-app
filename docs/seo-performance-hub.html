@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Search Performance Hub – Feature Brief</title>
+<style>
+  @page { size: A4; margin: 0; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  :root {
+    --ink: #14181f; --muted: #5b6472; --line: #e3e6eb; --soft: #f5f6f8;
+    --red: #e0262b; --red-soft: #fdecec; --green: #1a7f4b; --amber: #b26a00; --blue: #1f5fbf;
+  }
+  html, body { width: 210mm; height: 297mm; }
+  body {
+    font-family: "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+    color: var(--ink); font-size: 8.6pt; line-height: 1.38;
+    -webkit-print-color-adjust: exact; print-color-adjust: exact;
+    overflow: hidden;
+  }
+  .page { padding: 10mm 12mm 7mm; height: 297mm; display: flex; flex-direction: column; gap: 3.3mm; }
+
+  /* Header */
+  header { display: flex; justify-content: space-between; align-items: flex-start; gap: 8mm; }
+  .brand { display: flex; align-items: center; gap: 2.5mm; font-weight: 700; font-size: 9pt; color: var(--muted); }
+  .logo { width: 6mm; height: 6mm; border-radius: 1.4mm; background: var(--red); color: #fff; display: grid; place-items: center; font-size: 8pt; font-weight: 800; }
+  .tag { flex: none; white-space: nowrap; font-size: 7.4pt; color: var(--muted); text-align: right; line-height: 1.5; }
+  .tag b { color: var(--ink); }
+  .pill { display: inline-block; padding: .4mm 2mm; border-radius: 10mm; background: var(--red-soft); color: var(--red); font-weight: 700; font-size: 7.4pt; }
+
+  h1 { font-size: 18pt; line-height: 1.08; letter-spacing: -.01em; margin-top: 1mm; }
+  h1 span { color: var(--red); }
+  .lede { font-size: 9.4pt; color: #2b313b; max-width: 168mm; margin-top: 1.6mm; }
+
+  h2 { font-size: 9.6pt; margin-bottom: 1.6mm; display: flex; align-items: center; gap: 2mm; }
+  h2::before { content: ""; width: 1.2mm; height: 3.6mm; background: var(--red); border-radius: .6mm; }
+
+  /* Before / after */
+  .compare { display: grid; grid-template-columns: 1fr 1fr; gap: 4mm; }
+  .box { border: 1px solid var(--line); border-radius: 2.2mm; padding: 2.4mm 3.2mm; }
+  .box.today { background: var(--soft); }
+  .box.after { border-color: #bfe3cf; background: #f1faf5; }
+  .box h3 { font-size: 8.6pt; text-transform: none; margin-bottom: 1.4mm; }
+  .box.today h3 { color: var(--muted); }
+  .box.after h3 { color: var(--green); }
+  ul { padding-left: 4mm; }
+  li { margin: .2mm 0; }
+
+  /* Steps */
+  .steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3mm; }
+  .step { border: 1px solid var(--line); border-radius: 2.2mm; padding: 2.4mm 2.6mm; position: relative; }
+  .num { width: 4.8mm; height: 4.8mm; border-radius: 50%; background: var(--ink); color: #fff; display: grid; place-items: center; font-size: 7.8pt; font-weight: 700; margin-bottom: 1.2mm; }
+  .step h3 { font-size: 8.8pt; margin-bottom: 1mm; }
+  .step p { font-size: 7.7pt; color: #303742; }
+
+  /* Diagram */
+  .flow { display: grid; grid-template-columns: 1fr 7mm 1fr 7mm 1fr 7mm 1.25fr; align-items: stretch; }
+  .node { border: 1.4px solid var(--ink); border-radius: 2.2mm; padding: 2mm 2.4mm; background: #fff; }
+  .node.google { border-color: var(--blue); }
+  .node.app { border-color: var(--red); background: var(--red-soft); }
+  .node .k { font-size: 7pt; font-weight: 700; color: var(--muted); letter-spacing: .02em; }
+  .node .t { font-weight: 700; font-size: 8.5pt; margin: .4mm 0 .6mm; }
+  .node .d { font-size: 7.4pt; color: #3a414c; line-height: 1.35; }
+  .arrow { display: grid; place-items: center; color: var(--muted); font-size: 13pt; font-weight: 700; }
+  .secure { margin-top: 1.6mm; font-size: 7.4pt; color: var(--muted); display: flex; gap: 4mm; white-space: nowrap; }
+  .secure b { color: var(--ink); }
+
+  /* Bottom grid */
+  .grid3 { display: grid; grid-template-columns: 1.05fr 1fr 1fr; gap: 4mm; }
+  table { width: 100%; border-collapse: collapse; font-size: 7.6pt; }
+  th, td { text-align: left; padding: .8mm 1.2mm; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 7.4pt; color: var(--muted); font-weight: 700; }
+  .s { display: inline-block; width: 2.2mm; height: 2.2mm; border-radius: 50%; margin-right: 1.2mm; vertical-align: .1mm; }
+  .ok { background: var(--green); } .warn { background: var(--amber); } .off { background: #9aa3af; } .bad { background: var(--red); }
+  .alerts li { font-size: 7.8pt; }
+  td:first-child { white-space: nowrap; }
+  .metrics { font-size: 7.8pt; }
+  .metrics p { margin-bottom: 1mm; }
+  .metrics b { display: block; font-size: 7.6pt; color: var(--muted); }
+
+  /* Roadmap */
+  .road { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3mm; }
+  .phase { border-top: 1.4mm solid var(--line); padding-top: 2mm; }
+  .phase.now { border-top-color: var(--red); }
+  .phase .k { font-size: 7.4pt; font-weight: 700; color: var(--muted); }
+  .phase h3 { font-size: 8.8pt; margin: .4mm 0 .8mm; }
+  .phase p { font-size: 7.7pt; color: #303742; }
+
+  .scale { display: flex; gap: 4mm; align-items: stretch; }
+  .figure { flex: 0 0 44mm; background: var(--ink); color: #fff; border-radius: 2.2mm; padding: 2.6mm 3mm; }
+  .figure .big { font-size: 17pt; font-weight: 800; line-height: 1; }
+  .figure .small { font-size: 7.3pt; opacity: .85; margin-top: 1mm; }
+
+  footer { margin-top: auto; padding-top: 2.4mm; border-top: 1px solid var(--line); font-size: 7.3pt; color: var(--muted); display: flex; justify-content: space-between; gap: 6mm; }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <header>
+    <div>
+      <div class="brand"><div class="logo">G</div>Sutram</div>
+      <h1>Search Performance Hub: <span>GSC + GA4</span> for every client project</h1>
+      <p class="lede">Each project shows its Google Search Console and Google Analytics 4 results inside the tool. Properties are connected once, data syncs every night, and the team only looks at the projects that need attention.</p>
+    </div>
+    <div class="tag"><span class="pill">Feature proposal</span><br>Status: <b>not built yet</b><br>4 Dec 2026</div>
+  </header>
+
+  <section class="compare">
+    <div class="box today">
+      <h3>Today</h3>
+      <ul>
+        <li>Account managers open GSC and GA4 separately for every client.</li>
+        <li>Monthly report numbers are copied by hand.</li>
+        <li>Traffic drops are noticed late, often by the client.</li>
+        <li>Delivered work and its results live in different places.</li>
+      </ul>
+    </div>
+    <div class="box after">
+      <h3>With this feature</h3>
+      <ul>
+        <li>Delivery and search results sit side by side on each project.</li>
+        <li>Monthly reports fill in their own GSC and GA4 figures.</li>
+        <li>Alerts flag drops and lost access the next morning.</li>
+        <li>Clients see their own website's data in the client portal.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section>
+    <h2>How it works</h2>
+    <div class="steps">
+      <div class="step"><div class="num">1</div><h3>Connect once</h3><p>One Google service account for all clients. Each client adds its email to their GSC and GA4 properties; the tool finds them and matches each to a project by domain.</p></div>
+      <div class="step"><div class="num">2</div><h3>Sync every night</h3><p>A scheduled job works through projects in batches and saves daily totals plus top queries and pages. The first sync loads up to 16 months of GSC history.</p></div>
+      <div class="step"><div class="num">3</div><h3>Manage by exception</h3><p>A portfolio table ranks every project by change. Alerts go to the right person, so nobody has to open hundreds of dashboards.</p></div>
+      <div class="step"><div class="num">4</div><h3>Right people, right data</h3><p>Existing roles apply: management sees all, account managers and team leaders see their own projects, clients see only their website.</p></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Architecture</h2>
+    <div class="flow">
+      <div class="node google"><div class="k">GOOGLE</div><div class="t">Search Console API</div><div class="d">Clicks, impressions, CTR, position, queries, pages</div></div>
+      <div class="arrow">→</div>
+      <div class="node google"><div class="k">GOOGLE</div><div class="t">GA4 Data API</div><div class="d">Organic sessions, engagement, conversions, landing pages</div></div>
+      <div class="arrow">→</div>
+      <div class="node"><div class="k">SERVER</div><div class="t">Nightly sync + database</div><div class="d">Scheduled job; tables for GSC daily and GA4 daily data per project</div></div>
+      <div class="arrow">→</div>
+      <div class="node app"><div class="k">THE TOOL</div><div class="t">What people see</div><div class="d">Project "Search performance" tab · Portfolio view · Integrations page · Monthly reports · Client portal</div></div>
+    </div>
+    <div class="secure">
+      <span><b>Credentials stay on the server</b>, never in the browser.</span>
+      <span><b>Pages read the database</b>, not Google, so they stay fast at any scale.</span>
+      <span><b>GSC data lags</b> 2–3 days.</span>
+    </div>
+  </section>
+
+  <section class="grid3">
+    <div>
+      <h2>Integrations page</h2>
+      <table>
+        <tr><th>Status</th><th>What it means</th></tr>
+        <tr><td><span class="s ok"></span>Connected</td><td>Data syncing normally</td></tr>
+        <tr><td><span class="s warn"></span>Access missing</td><td>Shows the email the client must add</td></tr>
+        <tr><td><span class="s off"></span>Not set up</td><td>No GSC or GA4 property linked</td></tr>
+        <tr><td><span class="s bad"></span>Sync failed</td><td>Access removed or repeated errors</td></tr>
+      </table>
+    </div>
+    <div>
+      <h2>Alert examples</h2>
+      <ul class="alerts">
+        <li>Clicks dropped 25% week on week</li>
+        <li>Average position fell below 10</li>
+        <li>GSC or GA4 access removed</li>
+        <li>No new data for 5 days</li>
+      </ul>
+      <p style="font-size:7.6pt;color:var(--muted);margin-top:1.4mm">Thresholds are examples and can be set in Admin.</p>
+    </div>
+    <div class="metrics">
+      <h2>Metrics shown</h2>
+      <p><b>SEARCH CONSOLE</b>Clicks, impressions, CTR, average position, top queries, top pages</p>
+      <p><b>GOOGLE ANALYTICS 4</b>Organic sessions, engaged sessions, conversions, landing pages</p>
+      <p><b>COMPARISONS</b>Week on week, month on month, against the same month last year</p>
+    </div>
+  </section>
+
+  <section>
+    <h2>Scale and rollout</h2>
+    <div class="scale">
+      <div class="figure"><div class="big">≈ 800</div><div class="small">API calls a night for 200 projects (about 4 each). Estimate, well within Google's free usage limits.</div></div>
+      <div class="road" style="flex:1">
+        <div class="phase now"><div class="k">PHASE 1 · HACKATHON</div><h3>Demo with sample data</h3><p>All screens built with clearly labelled demo data. Real connectors written but off until credentials are added.</p></div>
+        <div class="phase"><div class="k">PHASE 2 · GO LIVE</div><h3>Real Google data</h3><p>Move storage to Supabase, add the two daily tables, the nightly job and the service account.</p></div>
+        <div class="phase"><div class="k">PHASE 3 · AI</div><h3>"Ask about this project"</h3><p>An AI assistant answers questions like "Why did clicks drop?" using GSC data and project data through MCP servers.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <span>Proposal only: this feature is not built yet. Call volumes are estimates.</span>
+    <span>No real client data is used in the demo.</span>
+  </footer>
+
+</div>
+</body>
+</html>

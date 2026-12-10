@@ -1,0 +1,145 @@
+// Minimal static file server for dist/ (no dependencies). Usage: node scripts/serve.mjs [port]
+import { createServer } from 'node:http';
+import { readFile, stat } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { join, extname, normalize, dirname } from 'node:path';
+import { Readable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..', 'dist');
+const envFile = join(root, '..', '.env');
+if (typeof process.loadEnvFile === 'function' && existsSync(envFile)) process.loadEnvFile(envFile);
+const port = Number(process.env.PORT || process.argv[2] || 5173);
+const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json', '.ico': 'image/x-icon', '.png': 'image/png' };
+
+const securityHeaders = {
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'same-origin',
+};
+
+// POST /api/ai/sow-extract — AI SOW extraction (server/sowExtract.ts). Loaded lazily so the
+// static app still runs when the Anthropic SDK is not installed or no API key is set.
+async function handleApi(req, res, url) {
+  const send = (status, body) => {
+    res.writeHead(status, { ...securityHeaders, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(body));
+  };
+  const isSow = url.pathname === '/api/ai/sow-extract';
+  const isResearch = url.pathname === '/api/ai/website-research';
+  if (url.pathname.startsWith('/api/accounts/')) {
+    let mod;
+    try { mod = await import('../server/accounts.ts'); }
+    catch (e) {
+      console.error('[accounts] could not load', e.message);
+      return send(503, { error: 'Supabase account services could not be loaded.' });
+    }
+    const headers = new Headers();
+    for (const [key, value] of Object.entries(req.headers)) {
+      if (Array.isArray(value)) headers.set(key, value.join(', '));
+      else if (value) headers.set(key, value);
+    }
+    if (req.socket.remoteAddress) headers.set('x-forwarded-for', req.socket.remoteAddress);
+    let request;
+    try {
+      request = new Request(`http://localhost${url.pathname}${url.search}`, {
+        method: req.method,
+        headers,
+        ...(req.method === 'GET' || req.method === 'HEAD' ? {} : { body: Readable.toWeb(req), duplex: 'half' }),
+      });
+    } catch { return send(400, { error: 'Could not read the account request.' }); }
+    const accountResponse = await mod.handleAccounts(request);
+    res.writeHead(accountResponse.status, Object.fromEntries(accountResponse.headers.entries()));
+    res.end(Buffer.from(await accountResponse.arrayBuffer()));
+    return;
+  }
+  if (!isSow && !isResearch) return send(404, { error: 'Not found' });
+  if (req.method !== 'POST') return send(405, { error: 'Use POST' });
+  if (!String(req.headers['content-type'] || '').startsWith('application/json')) return send(415, { error: 'Send JSON' });
+  if (isResearch && rateLimited(req.socket.remoteAddress || '')) return send(429, { error: 'Too many website research requests in a minute. Wait and try again.' });
+  const chunks = [];
+  let size = 0;
+  for await (const c of req) {
+    size += c.length;
+    if (size > (isSow ? 15 * 1024 * 1024 : 5_000)) return send(413, { error: isSow ? 'The file is larger than 10 MB.' : 'The website research request is too large.' });
+    chunks.push(c);
+  }
+  let body;
+  try {
+    body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    return send(400, { error: 'Invalid JSON' });
+  }
+  if (isResearch) {
+    let mod;
+    try { mod = await import('../server/websiteResearch.ts'); }
+    catch (e) {
+      console.error('[website-research] could not load', e.message);
+      return send(503, { error: 'Website research is not installed on this server. Run npm install, then restart.' });
+    }
+    const [status, out] = await mod.handleWebsiteResearch(body);
+    return send(status, out);
+  }
+  let mod;
+  try { mod = await import('../server/sowExtract.ts'); }
+  catch (e) {
+    console.error('[sow-extract] could not load', e.message);
+    return send(503, { error: 'AI extraction is not installed on this server. Run npm install, then restart.' });
+  }
+  const [status, out] = await mod.handleExtract(body);
+  send(status, out);
+}
+
+// AI QA Gate endpoint (server/qaGate.ts). Loaded lazily so the static app still runs without the SDK installed.
+const API_HEADERS = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
+const hits = new Map(); // ip -> timestamps, simple in-memory rate limit for the demo
+function rateLimited(ip) {
+  const now = Date.now();
+  const list = (hits.get(ip) || []).filter((t) => now - t < 60_000);
+  list.push(now);
+  hits.set(ip, list);
+  return list.length > 10;
+}
+async function qaGateRoute(req, res) {
+  if (req.method !== 'POST') { res.writeHead(405, { ...API_HEADERS, Allow: 'POST' }).end(JSON.stringify({ ok: false, error: 'Use POST.' })); return; }
+  if (rateLimited(req.socket.remoteAddress || '')) { res.writeHead(429, API_HEADERS).end(JSON.stringify({ ok: false, error: 'Too many AI checks in a minute. Wait and try again.' })); return; }
+  let size = 0;
+  const chunks = [];
+  for await (const c of req) {
+    size += c.length;
+    if (size > 400_000) { res.writeHead(413, API_HEADERS).end(JSON.stringify({ ok: false, error: 'The post is too large.' })); return; }
+    chunks.push(c);
+  }
+  let body;
+  try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { body = null; }
+  let handleQaGate;
+  try { ({ handleQaGate } = await import('../server/qaGate.ts')); }
+  catch (e) { console.error(e); res.writeHead(503, API_HEADERS).end(JSON.stringify({ ok: false, error: 'The AI QA Gate needs `npm install` on the server.' })); return; }
+  const out = await handleQaGate(body);
+  res.writeHead(out.status, API_HEADERS).end(JSON.stringify(out.body));
+}
+
+createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url || '/', 'http://localhost');
+    if (url.pathname === '/api/qa-gate') { await qaGateRoute(req, res); return; }
+    if (url.pathname.startsWith('/api/')) return await handleApi(req, res, url);
+    if (req.method === 'POST') { res.writeHead(503, {'Content-Type':'text/plain; charset=utf-8'}).end('Contact submission is not enabled locally. Deploy to Netlify and enable Forms.'); return; }
+    let path = normalize(decodeURIComponent(url.pathname)).replace(/^[/\\]+/, '');
+    if (path.includes('..')) { res.writeHead(400).end('Bad request'); return; }
+    let file = join(root, path || 'index.html');
+    const s = await stat(file).catch(() => null);
+    if (!s) { res.writeHead(404).end('Not found'); return; }
+    else if (s.isDirectory()) file = join(file, 'index.html');
+    const body = await readFile(file);
+    res.writeHead(200, {
+      'Content-Type': types[extname(file)] || 'application/octet-stream',
+      'Cache-Control': 'no-cache',
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'same-origin',
+      'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'",
+    });
+    res.end(body);
+  } catch (e) {
+    res.writeHead(500).end('Server error');
+  }
+}).listen(port, '127.0.0.1', () => console.log(`Sutram running at http://localhost:${port}`));

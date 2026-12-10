@@ -1,0 +1,266 @@
+
+> sutram@0.1.0 test
+> node --experimental-strip-types --no-warnings --test tests/*.test.ts
+
+TAP version 13
+# [qa-gate] Error: boom
+#     at Object.create (file:///mnt/data/work/sutram/tests/aiQaGate.test.ts:76:71)
+#     at handleQaGate (file:///mnt/data/work/sutram/server/qaGate.ts:33:49)
+#     at TestContext.<anonymous> (file:///mnt/data/work/sutram/tests/aiQaGate.test.ts:77:21)
+#     at async Test.run (node:internal/test_runner/test:1054:7)
+#     at async Test.processPendingSubtests (node:internal/test_runner/test:744:7)
+# Subtest: validation rejects short, missing or oversized posts
+ok 1 - validation rejects short, missing or oversized posts
+  ---
+  duration_ms: 37.864303
+  type: 'test'
+  ...
+# Subtest: prompt carries brief, brand rules and post in separate tags
+ok 2 - prompt carries brief, brand rules and post in separate tags
+  ---
+  duration_ms: 0.476778
+  type: 'test'
+  ...
+# Subtest: normalise clamps scores, fills every criterion and sorts issues by severity
+ok 3 - normalise clamps scores, fills every criterion and sorts issues by severity
+  ---
+  duration_ms: 1.539904
+  type: 'test'
+  ...
+# Subtest: handler calls Claude with structured output and returns the normalised result
+ok 4 - handler calls Claude with structured output and returns the normalised result
+  ---
+  duration_ms: 0.895779
+  type: 'test'
+  ...
+# Subtest: handler reports bad input, refusals and unreadable output without throwing
+ok 5 - handler reports bad input, refusals and unreadable output without throwing
+  ---
+  duration_ms: 1.745188
+  type: 'test'
+  ...
+# Subtest: AI checks are recorded with audit, and clients and outsiders are refused
+ok 6 - AI checks are recorded with audit, and clients and outsiders are refused
+  ---
+  duration_ms: 151.923507
+  type: 'test'
+  ...
+# Subtest: workload: 20 planned + 5 backlog − 18 approved leaves 7
+ok 7 - workload: 20 planned + 5 backlog − 18 approved leaves 7
+  ---
+  duration_ms: 7.640826
+  type: 'test'
+  ...
+# Subtest: workload: the 7 carried forward plus next month's 20 gives 27
+ok 8 - workload: the 7 carried forward plus next month's 20 gives 27
+  ---
+  duration_ms: 0.140238
+  type: 'test'
+  ...
+# Subtest: workload is never negative and approvals are capped at the workload
+ok 9 - workload is never negative and approvals are capped at the workload
+  ---
+  duration_ms: 0.173888
+  type: 'test'
+  ...
+# Subtest: completion % handles zero workload without dividing by zero
+ok 10 - completion % handles zero workload without dividing by zero
+  ---
+  duration_ms: 0.093408
+  type: 'test'
+  ...
+# Subtest: invoice: subtotal, tax, total and outstanding = total − payments
+ok 11 - invoice: subtotal, tax, total and outstanding = total − payments
+  ---
+  duration_ms: 0.323359
+  type: 'test'
+  ...
+# Subtest: invoice: outstanding never negative; cancelled invoices owe nothing
+ok 12 - invoice: outstanding never negative; cancelled invoices owe nothing
+  ---
+  duration_ms: 4.216716
+  type: 'test'
+  ...
+# Subtest: invoice status: pending, partially paid, paid, overdue
+ok 13 - invoice status: pending, partially paid, paid, overdue
+  ---
+  duration_ms: 0.194389
+  type: 'test'
+  ...
+# Subtest: dependency delay = days past expected date (frozen once resolved)
+ok 14 - dependency delay = days past expected date (frozen once resolved)
+  ---
+  duration_ms: 0.386323
+  type: 'test'
+  ...
+# Subtest: evidence rules: required before QA, URL deliverables need a URL, before/after needs two items
+ok 15 - evidence rules: required before QA, URL deliverables need a URL, before/after needs two items
+  ---
+  duration_ms: 0.51894
+  type: 'test'
+  ...
+# Subtest: date helpers roll over months and years correctly
+ok 16 - date helpers roll over months and years correctly
+  ---
+  duration_ms: 0.765866
+  type: 'test'
+  ...
+# Subtest: permission matrix: every role is defined and clients cannot touch internal modules
+ok 17 - permission matrix: every role is defined and clients cannot touch internal modules
+  ---
+  duration_ms: 0.365222
+  type: 'test'
+  ...
+# Subtest: periods convert to monthly quantities and frequencies
+ok 18 - periods convert to monthly quantities and frequencies
+  ---
+  duration_ms: 1.431984
+  type: 'test'
+  ...
+# Subtest: unknown term, bad team, zero quantity and duplicates are handled and flagged
+ok 19 - unknown term, bad team, zero quantity and duplicates are handled and flagged
+  ---
+  duration_ms: 0.312504
+  type: 'test'
+  ...
+# Subtest: monthly plan schedules quarterly and one-time items
+ok 20 - monthly plan schedules quarterly and one-time items
+  ---
+  duration_ms: 1.71923
+  type: 'test'
+  ...
+# Subtest: handler sends the PDF as a document with structured output and returns the extraction
+ok 21 - handler sends the PDF as a document with structured output and returns the extraction
+  ---
+  duration_ms: 1.032862
+  type: 'test'
+  ...
+# Subtest: handler sends pasted text as a text document
+ok 22 - handler sends pasted text as a text document
+  ---
+  duration_ms: 0.267607
+  type: 'test'
+  ...
+# Subtest: handler rejects bad input and model refusals with clear messages
+ok 23 - handler rejects bad input and model refusals with clear messages
+  ---
+  duration_ms: 0.477809
+  type: 'test'
+  ...
+# Subtest: demo seed: required volumes, all clearly fictional, and internally consistent
+ok 24 - demo seed: required volumes, all clearly fictional, and internally consistent
+  ---
+  duration_ms: 2.66934
+  type: 'test'
+  ...
+# Subtest: login: demo credentials, portal separation and wrong passwords
+ok 25 - login: demo credentials, portal separation and wrong passwords
+  ---
+  duration_ms: 28.509114
+  type: 'test'
+  ...
+# Subtest: admin creates a user; non-admins cannot; emails are unique
+ok 26 - admin creates a user; non-admins cannot; emails are unique
+  ---
+  duration_ms: 23.668703
+  type: 'test'
+  ...
+# Subtest: AM onboards a project through all steps; management approves it
+ok 27 - AM onboards a project through all steps; management approves it
+  ---
+  duration_ms: 119.49222
+  type: 'test'
+  ...
+# Subtest: monthly deployment: only the project AM deploys; no duplicate month
+ok 28 - monthly deployment: only the project AM deploys; no duplicate month
+  ---
+  duration_ms: 37.789621
+  type: 'test'
+  ...
+# Subtest: Team Leader allocates 20 backlinks as 4 × 5; over-allocation is atomic and blocked
+ok 29 - Team Leader allocates 20 backlinks as 4 × 5; over-allocation is atomic and blocked
+  ---
+  duration_ms: 31.427474
+  type: 'test'
+  ...
+# Subtest: evidence is mandatory before QA; URL deliverables need a live URL; URLs cannot be reused
+ok 30 - evidence is mandatory before QA; URL deliverables need a live URL; URLs cannot be reused
+  ---
+  duration_ms: 57.784234
+  type: 'test'
+  ...
+# Subtest: QA: executives cannot review; reject needs a reason; rework then approve
+ok 31 - QA: executives cannot review; reject needs a reason; rework then approve
+  ---
+  duration_ms: 114.593302
+  type: 'test'
+  ...
+# Subtest: QA self-approval is blocked unless the documented exception is enabled and recorded
+ok 32 - QA self-approval is blocked unless the documented exception is enabled and recorded
+  ---
+  duration_ms: 86.315561
+  type: 'test'
+  ...
+# Subtest: client isolation: a client sees only its own active projects and shared items
+ok 33 - client isolation: a client sees only its own active projects and shared items
+  ---
+  duration_ms: 67.75079
+  type: 'test'
+  ...
+# Subtest: month-end closure reconciles, carries forward without duplicates, keeps the original month
+ok 34 - month-end closure reconciles, carries forward without duplicates, keeps the original month
+  ---
+  duration_ms: 37.629714
+  type: 'test'
+  ...
+# Subtest: reopen needs Management and a reason; re-closing does not duplicate backlog
+ok 35 - reopen needs Management and a reason; re-closing does not duplicate backlog
+  ---
+  duration_ms: 40.085929
+  type: 'test'
+  ...
+# Subtest: next month: workload = planned + previous backlog; clearing backlog keeps its original month
+ok 36 - next month: workload = planned + previous backlog; clearing backlog keeps its original month
+  ---
+  duration_ms: 60.752247
+  type: 'test'
+  ...
+# Subtest: backlog adjustments need a reason and can never make the backlog negative
+ok 37 - backlog adjustments need a reason and can never make the backlog negative
+  ---
+  duration_ms: 26.741192
+  type: 'test'
+  ...
+# Subtest: billing: invoice totals, unique numbers, partial payments, outstanding = total − payments
+ok 38 - billing: invoice totals, unique numbers, partial payments, outstanding = total − payments
+  ---
+  duration_ms: 97.048715
+  type: 'test'
+  ...
+# Subtest: invoice visibility: client admin sees own company only; client viewer sees none
+ok 39 - invoice visibility: client admin sees own company only; client viewer sees none
+  ---
+  duration_ms: 0.221048
+  type: 'test'
+  ...
+# Subtest: notifications are de-duplicated and respect user preferences
+ok 40 - notifications are de-duplicated and respect user preferences
+  ---
+  duration_ms: 43.52474
+  type: 'test'
+  ...
+# Subtest: deactivated users lose access immediately
+ok 41 - deactivated users lose access immediately
+  ---
+  duration_ms: 17.046319
+  type: 'test'
+  ...
+1..41
+# tests 41
+# suites 0
+# pass 41
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1436.574453
