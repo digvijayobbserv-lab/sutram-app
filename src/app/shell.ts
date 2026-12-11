@@ -257,8 +257,11 @@ actions({
   },
   'shell.demoRole': () => {
     if (!isLocalDemoHost() || !isDemoModeActive()) throw new Error('The simulation role switcher is available only in the local simulation workspace.');
-    const users = db().users.filter((user) => user.role !== 'platform_owner' && user.agencyId);
-    openModal(() => modalShell('Local simulation role switcher', html`<p class="muted small">Fictional local accounts only. Switching roles is not production authentication.</p><div class="list">${users.map((user) => html`<button class="list-row" type="button" data-act="shell.demoRole.select" data-id="${user.id}"><span class="list-main">${user.name}<span class="muted small">${ROLE_LABELS[user.role]} · ${user.email}</span></span>${icon('chevronRight', 14)}</button>`)}</div>`, html`<button class="btn" data-act="modal.close">Close</button>`), 'md');
+    const all = db();
+    const open = (id: string) => all.tasks.filter((t) => t.assigneeId === id && !['QA Approved', 'Completed', 'Cancelled'].includes(t.status)).length;
+    // People with open work first, so a presenter can jump straight to someone who was just assigned tasks.
+    const users = all.users.filter((user) => user.role !== 'platform_owner' && user.agencyId).map((user) => ({ user, n: open(user.id) })).sort((a, b) => b.n - a.n);
+    openModal(() => modalShell('Local simulation role switcher', html`<p class="muted small">Fictional local accounts only. Switching roles is not production authentication.</p><div class="list">${users.map(({ user, n }) => html`<button class="list-row" type="button" data-act="shell.demoRole.select" data-id="${user.id}"><span class="list-main">${user.name}<span class="muted small">${ROLE_LABELS[user.role]} · ${user.email}${n ? ` · ${n} open task${n === 1 ? '' : 's'}` : ''}</span></span>${icon('chevronRight', 14)}</button>`)}</div>`, html`<button class="btn" data-act="modal.close">Close</button>`), 'md');
   },
   'shell.demoRole.select': (el) => {
     if (!isLocalDemoHost() || !isDemoModeActive()) throw new Error('The simulation role switcher is available only in the local simulation workspace.');

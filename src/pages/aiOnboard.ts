@@ -240,7 +240,7 @@ function reviewView(s: AionState): Raw {
         ${s.competitors.length ? '' : html`<p class="muted small">${p?.method === 'ai' ? 'Web research found no verifiable competitors.' : 'Competitor research needs the AI key on the server. Add known competitors manually.'}</p>`}
         ${s.competitors.map((cp, i) => html`<div class="aion-comp"><input class="input" name="cname" value="${cp.name}" placeholder="Competitor name" aria-label="Competitor ${i + 1} name"><input class="input" name="curl" value="${cp.url}" placeholder="https://" aria-label="Competitor ${i + 1} website"><input type="hidden" name="cnotes" value="${cp.notes}"><button type="button" class="btn btn-ghost btn-sm" data-act="aion.removeComp" data-i="${i}" aria-label="Remove competitor">${icon('x', 14)}</button>${cp.notes ? html`<div class="small muted">${cp.notes}</div>` : ''}</div>`)}
         <button type="button" class="btn btn-sm" data-act="aion.addComp">${icon('plus', 14)} Add competitor</button>
-      `, { sub: p?.competitors.value?.length ? 'Found through web search; each links to the search result it came from.' : '' })}
+      `, { sub: p?.competitors.value?.length ? (p.competitors.sourceQuote || 'Each competitor links to its source.') : '' })}
     </div>
 
     <div class="grid-2">

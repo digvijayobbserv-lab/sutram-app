@@ -8,6 +8,7 @@ import { isClient } from '../core/permissions.ts';
 import { initializeLocalPlatformOwner } from '../data/workspace.ts';
 import { alertBox, field, formError } from '../ui/components.ts';
 import { createLocalDemoDB } from '../data/demoWorkspace.ts';
+import { createShowcaseDB } from '../data/showcase.ts';
 import {
   DEMO_STORAGE_KEY, LocalStorageAdapter, isLocalDemoHost, localDemoExists,
   hasLocalDemoStore, selectLocalDemoMode,
@@ -16,6 +17,15 @@ import {
 type Portal = 'agency' | 'client';
 const st = () => viewState('login', { portal: 'agency' as Portal, show: false, email: '', password: '' });
 const ownerState = () => viewState('product-owner-login', { show: false, email: '', password: '' });
+
+function showcasePanel(): Raw {
+  return html`<section class="login-card showcase-card">
+    <h3>Opositive showcase (anonymized)</h3>
+    <p class="muted small">One click, no files. 88 anonymized staff profiles across 18 departments, five reference clients with illustrative workload, linked test logins and live AI onboarding. No real employee records are used.</p>
+    <button class="btn btn-primary btn-block" type="button" data-act="demo.showcase">${localDemoExists() ? 'Rebuild showcase workspace' : 'Create & open showcase workspace'}</button>
+    ${localDemoExists() ? html`<p class="muted small">The current presentation workspace is backed up in this browser before it is replaced.</p>` : ''}
+  </section>`;
+}
 
 function presentationPanel(): Raw {
   if (!isLocalDemoHost()) return html``;
@@ -119,7 +129,7 @@ export function presentationPage(): Raw {
   if (!isLocalDemoHost()) return html`<div class="page">${alertBox('warning', 'The presentation environment is available only on a local development host.')}</div>`;
   return html`<div class="login">
     <section class="login-brand"><div class="login-brand-inner"><div class="login-logo">${logoMark(44)} SUTRAM</div><h1>Presentation environment</h1><p>Opositive and its simulated operating records live here, separate from regular agency data.</p></div></section>
-    <section class="login-panel"><div class="stack">${alertBox('warning', 'Local simulation only. Browser storage is not secure tenant isolation. Never load these records into a production environment.')}${presentationPanel()}</div></section>
+    <section class="login-panel"><div class="stack">${alertBox('warning', 'Local simulation only. Browser storage is not secure tenant isolation. Never load these records into a production environment.')}${showcasePanel()}${presentationPanel()}</div></section>
   </div>`;
 }
 
@@ -134,6 +144,19 @@ actions({
     selectLocalDemoMode(true);
     const user = demo.users.find((candidate) => candidate.role === 'super_admin' && candidate.agencyId);
     if (!user) throw new Error('Presentation initialization did not create an agency Super Admin.');
+    startSession(user.id, true);
+    location.hash = '#/';
+    location.reload();
+  },
+  'demo.showcase': () => {
+    if (!isLocalDemoHost()) throw new Error('The showcase is available only on a local development host.');
+    const demo = createShowcaseDB();
+    const existing = localStorage.getItem(DEMO_STORAGE_KEY);
+    if (existing !== null) localStorage.setItem(`${DEMO_STORAGE_KEY}.backup.${Date.now()}`, existing);
+    new LocalStorageAdapter(DEMO_STORAGE_KEY).save(demo);
+    selectLocalDemoMode(true);
+    const user = demo.users.find((candidate) => candidate.role === 'super_admin' && candidate.agencyId);
+    if (!user) throw new Error('Showcase initialization did not create an agency Super Admin.');
     startSession(user.id, true);
     location.hash = '#/';
     location.reload();
