@@ -174,7 +174,7 @@ function loginPage(portal: Portal): Raw {
         </div>`}
         ${field({ label: 'Official work email', name: 'email', type: 'email', value: s.email, required: true, placeholder: 'you@company.com', autofocus: true })}
         ${field({ label: 'Password', name: 'password', type: 'password', required: true })}
-        <div class="row-between"><label class="check"><input type="checkbox" name="remember"><span>Keep me signed in on this device</span></label><a href="#/login" class="link small" data-act="acct.forgot">Forgot password?</a></div>
+        <div class="row-between"><label class="check"><input type="checkbox" name="remember"><span>Keep me signed in on this device</span></label><a class="link small" role="button" tabindex="0" data-act="acct.forgot">Forgot password?</a></div>
         ${formError()}<button class="btn btn-primary btn-block" type="submit">Sign in</button>
         ${s.portal === 'agency' ? html`<p class="muted small">New agency? <a class="link" href="#/register">Register your agency</a>. Employees and clients join by invitation from their agency.</p>` : ''}
         ${s.portal === 'owner' ? html`<p class="muted small"><a class="link" href="#/login">← Agency and client sign-in</a></p>` : ''}

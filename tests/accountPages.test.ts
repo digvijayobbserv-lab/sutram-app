@@ -118,3 +118,15 @@ test('a deactivated profile is refused', async () => {
   await settle();
   assert.match(render('account'), /has been deactivated/);
 });
+
+test('"Forgot password?" opens the reset form in place and never navigates to another sign-in page', async () => {
+  await auth.signOut();
+  resetAccountResources();
+  for (const path of ['login', 'product-owner/login']) {
+    const page = render(path);
+    const link = page.match(/<a[^>]*data-act="acct\.forgot"[^>]*>/)?.[0] || '';
+    assert.ok(link, `${path} has a Forgot password link`);
+    assert.doesNotMatch(link, /href=/, `${path}: the link must not change the page`);
+    assert.match(link, /role="button"/);
+  }
+});
