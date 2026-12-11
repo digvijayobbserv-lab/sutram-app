@@ -1,3 +1,4 @@
+import { aiFetch } from '../app/aiFetch.ts';
 import type { WebsiteResearch } from '../core/research.ts';
 
 export interface WebsiteResearchResult {
@@ -8,11 +9,7 @@ export interface WebsiteResearchResult {
 }
 
 export async function researchWebsite(url: string): Promise<WebsiteResearchResult> {
-  const response = await fetch('/api/ai/website-research', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ url }),
-  });
+  const response = await aiFetch('/api/ai/website-research', { url });
   let result: { research?: WebsiteResearch; model?: string; logoDataUrl?: string; logoWarning?: string; error?: string };
   try { result = await response.json(); }
   catch { throw new Error(`Website research returned an unreadable response (HTTP ${response.status}).`); }

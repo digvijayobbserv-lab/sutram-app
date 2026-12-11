@@ -156,7 +156,7 @@ export async function refreshSession(): Promise<AuthSession | null> {
   return refreshing;
 }
 
-async function validAccessToken(): Promise<string | null> {
+export async function validAccessToken(): Promise<string | null> {
   if (!session) return null;
   if (session.expiresAt - 60 > Date.now() / 1000) return session.accessToken;
   return (await refreshSession())?.accessToken || null;

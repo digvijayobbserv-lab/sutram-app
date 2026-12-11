@@ -1,5 +1,6 @@
 // AI QA Gate tab on the QA screen: paste or upload a blog post, score it against the
 // client's brief and brand rules with Claude (via POST /api/qa-gate), then a human decides.
+import { aiFetch } from '../app/aiFetch.ts';
 import { html } from '../ui/html.ts';
 import type { Raw } from '../ui/html.ts';
 import { icon } from '../ui/icons.ts';
@@ -261,7 +262,7 @@ actions({
     s.error = '';
     rerender();
     try {
-      const res = await fetch('/api/qa-gate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const res = await aiFetch('/api/qa-gate', body);
       const data = (await res.json().catch(() => null)) as { ok: boolean; result?: AiQaResult; error?: string } | null;
       if (!res.ok || !data?.ok || !data.result) {
         s.error = data?.error || (res.status === 404 ? 'The AI QA Gate endpoint is not available on this host. Run the app with `npm start` (see README).' : `The AI check failed (HTTP ${res.status}).`);

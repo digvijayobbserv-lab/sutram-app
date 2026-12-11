@@ -2,6 +2,7 @@
 // review what it found with source quotes and confidence, preview the monthly plan,
 // then load the chosen deliverables into the SOW editor. Nothing is saved until the
 // user saves the SOW draft as usual, so management approval still applies.
+import { aiFetch } from '../app/aiFetch.ts';
 import { html } from '../ui/html.ts';
 import type { Raw } from '../ui/html.ts';
 import { icon } from '../ui/icons.ts';
@@ -195,11 +196,7 @@ actions({
     s.fileName = source.name;
     rerender();
     try {
-      const res = await fetch(ENDPOINT, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ consent: true, fileName: source.name, mediaType: source.mediaType, dataBase64: source.dataBase64, text: source.text, projectName: projectCtx.projectName, services: projectCtx.services }),
-      });
+      const res = await aiFetch(ENDPOINT, { consent: true, fileName: source.name, mediaType: source.mediaType, dataBase64: source.dataBase64, text: source.text, projectName: projectCtx.projectName, services: projectCtx.services });
       const out = await res.json().catch(() => ({ error: res.status === 404 ? 'This server has no AI endpoint. Run the app with npm start (or deploy the Netlify function).' : `Server error ${res.status}.` }));
       if (!res.ok) throw new Error(out.error || `Server error ${res.status}.`);
       if (state !== s) return; // dialog was closed or reopened meanwhile

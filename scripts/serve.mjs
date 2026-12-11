@@ -23,6 +23,31 @@ const connectSrc = process.env.SUTRAM_AUTH_MODE === 'production' && supabaseOrig
   : "'self'";
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json', '.ico': 'image/x-icon', '.png': 'image/png' };
 
+// One guard for every AI endpoint: same-origin, signed-in agency member (production) or this
+// computer only (local rehearsal), per-agency limits. See server/aiGuard.ts.
+const { createAiGuard } = await import('../server/aiGuard.ts');
+const aiGuard = createAiGuard({
+  mode: process.env.SUTRAM_AUTH_MODE === 'production' ? 'production' : 'local',
+  allowRemote: process.env.SUTRAM_AI_ALLOW_REMOTE === '1',
+  perMinute: Number(process.env.SUTRAM_AI_PER_MINUTE) || 8,
+  perDay: Number(process.env.SUTRAM_AI_DAILY_LIMIT) || 60,
+  maxConcurrent: Number(process.env.SUTRAM_AI_MAX_CONCURRENT) || 3,
+  verify: async (authorization, agencyId) => {
+    const { verifyAgencyMember } = await import('../server/accounts.ts');
+    const out = await verifyAgencyMember(new Request('http://localhost/api/ai', { headers: { authorization } }), agencyId);
+    if (!(out instanceof Response)) return out;
+    let error = 'Access denied.';
+    try { error = (await out.json()).error || error; } catch { /* keep default */ }
+    return { status: out.status, error };
+  },
+});
+const AI_PURPOSE = { '/api/ai/onboard-analyze': 'onboard', '/api/ai/sow-extract': 'sow', '/api/ai/website-research': 'research', '/api/qa-gate': 'qa' };
+async function guardAi(req, purpose) {
+  const result = await aiGuard.authorize({ headers: req.headers, remoteAddress: req.socket.remoteAddress || '' }, purpose);
+  console.log(`[ai] ${purpose} ${result.ok ? `agency=${result.caller.tenant} role=${result.caller.role} allowed` : `denied ${result.status}`}`);
+  return result;
+}
+
 const securityHeaders = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'same-origin',
@@ -67,7 +92,16 @@ async function handleApi(req, res, url) {
   if (!isSow && !isResearch && !isOnboard) return send(404, { error: 'Not found' });
   if (req.method !== 'POST') return send(405, { error: 'Use POST' });
   if (!String(req.headers['content-type'] || '').startsWith('application/json')) return send(415, { error: 'Send JSON' });
-  if ((isResearch || isOnboard) && rateLimited(req.socket.remoteAddress || '')) return send(429, { error: 'Too many analysis requests in a minute. Wait and try again.' });
+  const gate = await guardAi(req, AI_PURPOSE[url.pathname]);
+  if (!gate.ok) return send(gate.status, { error: gate.error });
+  try {
+    return await runAi(req, send, isSow, isResearch, isOnboard);
+  } finally {
+    gate.release();
+  }
+}
+
+async function runAi(req, send, isSow, isResearch, isOnboard) {
   const chunks = [];
   let size = 0;
   for await (const c of req) {
@@ -113,17 +147,13 @@ async function handleApi(req, res, url) {
 
 // AI QA Gate endpoint (server/qaGate.ts). Loaded lazily so the static app still runs without the SDK installed.
 const API_HEADERS = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
-const hits = new Map(); // ip -> timestamps, simple in-memory rate limit for the demo
-function rateLimited(ip) {
-  const now = Date.now();
-  const list = (hits.get(ip) || []).filter((t) => now - t < 60_000);
-  list.push(now);
-  hits.set(ip, list);
-  return list.length > 10;
-}
 async function qaGateRoute(req, res) {
   if (req.method !== 'POST') { res.writeHead(405, { ...API_HEADERS, Allow: 'POST' }).end(JSON.stringify({ ok: false, error: 'Use POST.' })); return; }
-  if (rateLimited(req.socket.remoteAddress || '')) { res.writeHead(429, API_HEADERS).end(JSON.stringify({ ok: false, error: 'Too many AI checks in a minute. Wait and try again.' })); return; }
+  const gate = await guardAi(req, 'qa');
+  if (!gate.ok) { res.writeHead(gate.status, API_HEADERS).end(JSON.stringify({ ok: false, error: gate.error })); return; }
+  try { await qaGateRun(req, res); } finally { gate.release(); }
+}
+async function qaGateRun(req, res) {
   let size = 0;
   const chunks = [];
   for await (const c of req) {

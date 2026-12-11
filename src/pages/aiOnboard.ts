@@ -1,6 +1,7 @@
 // AI client onboarding: website URL + signed contract -> research and contract analysis ->
 // editable review -> SOW, monthly plan and task hierarchy with recommended owners ->
 // one admin approval that activates the client and assigns the work.
+import { aiFetch } from '../app/aiFetch.ts';
 import { html, cx, raw } from '../ui/html.ts';
 import type { Raw } from '../ui/html.ts';
 import { icon } from '../ui/icons.ts';
@@ -125,7 +126,7 @@ function inputView(s: AionState): Raw {
       <div class="field" data-field="contract"><label for="f-contract">Signed contract or agreement (PDF or DOCX)<span class="req">*</span></label>
         <input id="f-contract" type="file" name="contract" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" data-change="aion.file" ${busy ? raw('disabled') : ''}>
         <div class="hint">${picked ? html`${icon('fileText', 13)} ${picked.file.name} · ${Math.ceil(picked.file.size / 1024)} KB` : 'Up to 10 MB. Scanned image-only PDFs cannot be read yet.'}</div></div>
-      <label class="check"><input type="checkbox" name="consent" ${raw(picked ? 'checked' : '')}><span>I am authorized to share this contract with Sutram's analysis service (AI processing on the server; the file is not stored by the AI provider for training).</span></label>
+      <label class="check"><input type="checkbox" name="consent" ${raw(picked ? 'checked' : '')}><span>I am authorized to send this contract to Sutram's AI provider for analysis. Free-tier AI services may keep inputs to improve their models, so use only contracts you are allowed to share (or the fictional sample).</span></label>
       ${s.error ? alertBox('error', s.error) : ''}
       <button class="btn btn-primary btn-block aion-go" type="submit" ${busy ? raw('disabled') : ''}>${busy ? html`<span class="aion-spin" aria-hidden="true"></span> Researching website and reading contract…` : html`${icon('sparkles', 16)} Analyse with AI`}</button>
       <p class="muted small">Only a website? Leave the contract empty and you can enter the scope manually in review.</p>
@@ -159,7 +160,7 @@ function reviewView(s: AionState): Raw {
   const amOptions = people(['account_manager']);
   const noLeads = needLeads.filter((t) => !people([LEAD_ROLE_FOR_TEAM[t]]).length);
   const aiBanner = r.ai.used
-    ? alertBox('success', html`<strong>AI analysis complete.</strong> ${p?.model || c?.model ? html`Model: ${p?.model || c?.model}.` : ''} Every AI value was checked against the source text; unsupported values were removed.`)
+    ? alertBox('success', html`<strong>Live AI analysis complete.</strong> ${p?.method === 'ai' && p.model ? html`Website: <strong>${p.model}</strong>. ` : ''}${c?.method === 'ai' && c.model ? html`Contract: <strong>${c.model}</strong>. ` : ''}${r.ai.note ? html`${r.ai.note} ` : ''}Every AI value was checked against the source text; unsupported values were removed.`)
     : alertBox('info', html`<strong>Evidence-based extraction.</strong> ${r.ai.note || 'AI was not used.'} Values below were read directly from the website metadata and the contract text.`);
   return html`<form class="stack" data-submit="aion.plan" id="aion-review" novalidate>
     ${aiBanner}
@@ -496,11 +497,7 @@ actions({
     s.phase = 'analyzing';
     rerender();
     try {
-      const res = await fetch(ENDPOINT, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: s.url, consent: v.consent === 'on', contract: picked ? { fileName: picked.file.name, mediaType: picked.file.type || (/\.pdf$/i.test(picked.file.name) ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'), dataBase64: picked.dataBase64 } : undefined }),
-      });
+      const res = await aiFetch(ENDPOINT, { url: s.url, consent: v.consent === 'on', contract: picked ? { fileName: picked.file.name, mediaType: picked.file.type || (/\.pdf$/i.test(picked.file.name) ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'), dataBase64: picked.dataBase64 } : undefined });
       let body: OnboardResult & { error?: string };
       try { body = await res.json(); } catch { throw new Error(`The analysis service returned an unreadable response (HTTP ${res.status}).`); }
       if (!res.ok) throw new Error(body.error || `Analysis failed (HTTP ${res.status}).`);

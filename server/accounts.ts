@@ -738,7 +738,18 @@ export function createAccountHandler(
     return getError(404, 'Account endpoint not found.');
   }
 
-  return { handle };
+  /** For other server routes (AI): the signed-in caller's active role in an agency, or an error response. */
+  async function agencyMember(req: Request, agencyId: string): Promise<{ id: string; role: string } | Response> {
+    if (!configured()) return getError(503, 'Account services are not configured on this server.');
+    if (!UUID.test(agencyId)) return getError(400, 'Choose a valid agency.');
+    const user = await requireUser(req);
+    if (user instanceof Response) return user;
+    if (await isPlatformOwner(user.id)) return { id: user.id, role: 'platform_owner' };
+    const role = await agencyRole(user.id, agencyId);
+    return role ? { id: user.id, role } : getError(403, 'You do not have access to this agency.');
+  }
+
+  return { handle, agencyMember };
 }
 
 export async function handleAccounts(req: Request): Promise<Response> {
@@ -751,3 +762,11 @@ export async function handleAccounts(req: Request): Promise<Response> {
 }
 
 const defaultHandler = createAccountHandler();
+
+export async function verifyAgencyMember(req: Request, agencyId: string): Promise<{ id: string; role: string } | Response> {
+  try {
+    return await defaultHandler.agencyMember(req, agencyId);
+  } catch {
+    return getError(503, 'Could not verify your account. Try again later.');
+  }
+}

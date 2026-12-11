@@ -5,6 +5,7 @@
 // quantities as written, the period they apply to, a verbatim source quote and a
 // confidence level). Turning those into monthly quantities and a monthly plan is
 // done afterwards by plain code in src/core/sowPlan.ts.
+import { getLlm, aiFailureNote, AiProviderError } from './aiProvider.ts';
 import type Anthropic from '@anthropic-ai/sdk';
 let SDK: typeof Anthropic | undefined;
 async function getSDK() {
@@ -142,6 +143,21 @@ let client: Anthropic | null = null;
 /** Calls Claude and returns the raw extraction (normalisation happens in the browser and tests). */
 export async function extractSow(req: ExtractRequest, anthropic?: Anthropic): Promise<{ extraction: SowExtraction; model: string; usage: { input: number; output: number } }> {
   const content = buildUserContent(req);
+  // Gemini (AI_PROVIDER=gemini) takes the same prompt, document and schema; Claude stays the alternative.
+  if (!anthropic) {
+    const llm = await getLlm();
+    if (llm.client?.provider === 'gemini') {
+      const [docBlock, textBlock] = content as unknown as [{ source: { type: string; data: string }; title?: string }, { text: string }];
+      const doc = docBlock.source.type === 'base64' ? { title: docBlock.title || 'Scope of Work', pdfBase64: docBlock.source.data } : { title: docBlock.title || 'Scope of Work', text: docBlock.source.data };
+      try {
+        const { data, model } = await llm.client.json<SowExtraction>(SYSTEM, [doc], textBlock.text, EXTRACTION_SCHEMA);
+        return { extraction: data, model: llm.client.label(model), usage: { input: 0, output: 0 } };
+      } catch (e) {
+        const err = e instanceof AiProviderError ? e : null;
+        throw new ExtractError(aiFailureNote(e, 'gemini').replace('Results come from the source text only', 'Use manual entry'), err?.kind === 'quota' ? 429 : err?.kind === 'auth' ? 503 : 502);
+      }
+    }
+  }
   const params = {
     model: MODEL,
     max_tokens: 16000,

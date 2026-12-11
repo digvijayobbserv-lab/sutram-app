@@ -5,6 +5,7 @@ let SDK: typeof Anthropic | undefined;
 async function getSDK() {
   return SDK ||= (await import('@anthropic-ai/sdk')).default;
 }
+import { getLlm, aiFailureNote, AiProviderError } from './aiProvider.ts';
 import { AI_QA_MODEL, AI_QA_SCHEMA, AI_QA_SYSTEM, buildUserPrompt, normaliseAiResult, validateAiRequest } from '../src/core/aiQaGate.ts';
 import type { AiQaResult } from '../src/core/aiQaGate.ts';
 
@@ -27,6 +28,19 @@ export async function handleQaGate(body: unknown): Promise<GateResponse> {
     input = validateAiRequest(body);
   } catch (e) {
     return fail(400, (e as Error).message);
+  }
+  // Gemini (AI_PROVIDER=gemini) unless a test injected a client; Claude stays the alternative.
+  if (!client) {
+    const llm = await getLlm();
+    if (llm.client?.provider === 'gemini') {
+      try {
+        const { data, model } = await llm.client.json<unknown>(AI_QA_SYSTEM, [], buildUserPrompt(input), AI_QA_SCHEMA as unknown as object);
+        return { status: 200, body: { ok: true, result: normaliseAiResult(data, llm.client.label(model)) } };
+      } catch (e) {
+        const kind = e instanceof AiProviderError ? e.kind : 'other';
+        return fail(kind === 'quota' ? 429 : kind === 'auth' ? 503 : 502, aiFailureNote(e, 'gemini').replace('Results come from the source text only', 'Review it manually'));
+      }
+    }
   }
   try {
     client ||= new (await getSDK())();
