@@ -66,6 +66,23 @@ export function inviteAllowed(email: string, allowlist: string | undefined): boo
     : entry.replace(/^@/, '') === domain);
 }
 
+/** Reserved test domains (RFC 2606/6761) that can never belong to a real person. */
+const RESERVED_TEST_DOMAIN = /(^|\.)(test|example|invalid|localhost)$|^example\.(com|net|org)$/;
+
+/**
+ * Staging accepts only clearly fictional or explicitly approved Employee Master rows: a work email
+ * on a reserved test domain or listed exactly (not as a domain) in SUTRAM_INVITE_ALLOWLIST, or no
+ * email with an employee ID starting "TEST-". This keeps real staff rosters out of staging.
+ */
+export function stagingTestRecord(workEmail: string, employeeCode: string, allowlist: string | undefined): boolean {
+  const email = workEmail.toLowerCase();
+  if (!email) return /^test-/i.test(employeeCode);
+  const domain = email.split('@')[1] || '';
+  if (RESERVED_TEST_DOMAIN.test(domain)) return true;
+  const exact = (allowlist || '').split(',').map((item) => item.trim().toLowerCase()).filter((item) => item.includes('@') && !item.startsWith('@'));
+  return exact.includes(email);
+}
+
 class DbError extends Error {
   status: number;
   code: string;
@@ -89,6 +106,8 @@ export function createAccountHandler(
   const mode = env.SUTRAM_AUTH_MODE === 'production' || (!env.SUTRAM_AUTH_MODE && !!env.CONTEXT)
     ? 'production'
     : 'local';
+  // Only an explicit SUTRAM_ENVIRONMENT=production allows real records; anything else is staging.
+  const environment = env.SUTRAM_ENVIRONMENT === 'production' ? 'production' : 'staging';
 
   function configured(): boolean {
     return !!baseUrl && !!anonKey && !!serviceKey;
@@ -491,7 +510,7 @@ export function createAccountHandler(
     if (pathname === '/api/accounts/config' && req.method === 'GET') {
       if (mode === 'local') return response(200, { mode });
       if (!configured()) return getError(503, 'Production Supabase account services are not completely configured.');
-      return response(200, { mode, supabaseUrl: baseUrl, anonKey });
+      return response(200, { mode, supabaseUrl: baseUrl, anonKey, environment });
     }
     if (!configured()) return getError(503, 'Supabase account services are not configured on this server.');
 
@@ -629,6 +648,22 @@ export function createAccountHandler(
       if (actor instanceof Response) return actor;
       if (!Array.isArray(body.employees) || !body.employees.length || body.employees.length > 500) {
         return getError(400, 'Provide between 1 and 500 employee directory rows.');
+      }
+      // Explicit confirmation of the target agency, the full row count and the environment.
+      const confirmation = objectValue(body.confirmation);
+      const confirmedTotal = Number(confirmation.totalRows);
+      if (confirmation.agencyId !== agencyId || confirmation.environment !== environment ||
+          !Number.isInteger(confirmedTotal) || confirmedTotal < body.employees.length) {
+        return getError(428, 'Confirm the target agency, employee count and environment before importing.');
+      }
+      if (environment === 'staging') {
+        const nonTest = body.employees.filter((raw) => {
+          const employee = objectValue(raw);
+          return !stagingTestRecord(text(employee.workEmail, 254), text(employee.employeeCode, 80), env.SUTRAM_INVITE_ALLOWLIST);
+        }).length;
+        if (nonTest) {
+          return getError(422, `This is a staging workspace for testing. ${nonTest} row(s) look like real employee records and were not imported. Use test records only: an email on a test domain (such as example.com) or listed exactly in SUTRAM_INVITE_ALLOWLIST, or no email with an employee ID starting "TEST-". Nothing was saved.`);
+        }
       }
       const importRows: Record<string, unknown>[] = [];
       const seenKeys = new Set<string>();

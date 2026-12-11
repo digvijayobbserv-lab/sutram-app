@@ -36,7 +36,9 @@ test('account mode: no account API keeps the local rehearsal', async () => {
 
 test('account mode: production uses only the public URL and anon key', async () => {
   const cfg = await auth.detectAccountMode((async () => Response.json({ mode: 'production', supabaseUrl: 'https://ref.supabase.co/', anonKey: 'anon' })) as typeof fetch);
-  assert.deepEqual(cfg, { mode: 'production', supabaseUrl: 'https://ref.supabase.co', anonKey: 'anon' });
+  assert.deepEqual(cfg, { mode: 'production', supabaseUrl: 'https://ref.supabase.co', anonKey: 'anon', environment: 'staging' });
+  const prod = await auth.detectAccountMode((async () => Response.json({ mode: 'production', supabaseUrl: 'https://ref.supabase.co', anonKey: 'anon', environment: 'production' })) as typeof fetch);
+  assert.equal(prod.environment, 'production', 'only an explicit production answer leaves staging');
 });
 
 test('account mode: a misconfigured production server fails closed', async () => {

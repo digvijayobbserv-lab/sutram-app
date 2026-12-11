@@ -4,7 +4,8 @@
 import { AppError } from './store.ts';
 
 export type AccountMode = 'local' | 'production' | 'unavailable';
-export interface AccountConfig { mode: AccountMode; supabaseUrl?: string; anonKey?: string; error?: string }
+export type AccountEnvironment = 'staging' | 'production';
+export interface AccountConfig { mode: AccountMode; supabaseUrl?: string; anonKey?: string; error?: string; environment?: AccountEnvironment }
 export interface AuthSession { accessToken: string; refreshToken: string; expiresAt: number; userId: string; email: string }
 export interface AuthRedirect { type: string; invitationId: string; registrationId: string; error: string }
 
@@ -25,10 +26,14 @@ export async function detectAccountMode(fetcher: typeof fetch = fetch): Promise<
   } catch {
     return { mode: 'local' };
   }
-  let body: { mode?: string; supabaseUrl?: string; anonKey?: string; error?: string } | null = null;
+  let body: { mode?: string; supabaseUrl?: string; anonKey?: string; error?: string; environment?: string } | null = null;
   try { body = await res.json(); } catch { body = null; }
   if (res.ok && body?.mode === 'production' && body.supabaseUrl && body.anonKey) {
-    return { mode: 'production', supabaseUrl: body.supabaseUrl.replace(/\/+$/, ''), anonKey: body.anonKey };
+    return {
+      mode: 'production', supabaseUrl: body.supabaseUrl.replace(/\/+$/, ''), anonKey: body.anonKey,
+      // Anything other than an explicit production answer is treated as staging (test records only).
+      environment: body.environment === 'production' ? 'production' : 'staging',
+    };
   }
   if (res.status === 503 && body?.error) return { mode: 'unavailable', error: body.error };
   return { mode: 'local' };

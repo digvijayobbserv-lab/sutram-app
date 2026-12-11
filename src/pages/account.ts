@@ -380,18 +380,41 @@ function agencyAdminPage(me: AccountMe, agency: AgencyAccess, tab: string): Raw 
   </div>`;
 }
 
+/** The server decides the environment; anything not explicitly production is staging (testing only). */
+function importEnvironment(): 'staging' | 'production' {
+  return accountConfig().environment === 'production' ? 'production' : 'staging';
+}
+
+/** Shown before every bulk Employee Master import: where the rows go, how many, and what the workspace is for. */
+function importSafetyPanel(agency: AgencyAccess, count: number): Raw {
+  const staging = importEnvironment() === 'staging';
+  return alertBox(staging ? 'warning' : 'info', html`<strong>Confirm this import</strong>
+    <ul>
+      <li><strong>Target agency:</strong> ${agency.agencyName} <span class="muted small">(ID ${agency.agencyId})</span></li>
+      <li><strong>Employee records:</strong> ${count}</li>
+      <li><strong>Workspace:</strong> ${staging
+        ? 'STAGING, for testing only. Import fictional test records only; files with real employees are refused by the server.'
+        : 'PRODUCTION. These rows are stored as real Employee Master records for this agency.'}</li>
+    </ul>`);
+}
+
 function employeesTab(agency: AgencyAccess): Raw {
   const key = `agency:${agency.agencyId}:employees`;
   const res = resource(key, () => accountApi<{ employees: EmployeeRow[] }>(`/employees?agencyId=${agency.agencyId}`));
   const preview = viewState<ImportPreview | null>(`acct-import-${agency.agencyId}`, null);
   const importCard = card('Import Employee Master', html`
-    ${alertBox('warning', 'Staging: import test records only until the isolation tests in SUPABASE-STAGING-SETUP.md have passed on this project. Importing never creates logins; each person gets access only after you send an invitation and they verify their email.')}
+    ${importEnvironment() === 'staging'
+      ? alertBox('warning', 'Staging workspace: for testing only. Import only fictional test records, such as supabase/tests/sample-test-employees.csv with your own test inboxes. Real employee files are refused. Importing never creates logins; each person gets access only after you send an invitation and they verify their email.')
+      : alertBox('info', 'Importing never creates logins; each person gets access only after you send an invitation and they verify their email.')}
     ${preview ? html`<p><strong>${preview.rows.length}</strong> row(s) ready from ${preview.fileName}.</p>
       ${preview.problems.length ? alertBox('error', html`${preview.problems.length} row(s) need fixing before import:<ul>${preview.problems.slice(0, 8).map((p) => html`<li>${p}</li>`)}</ul>`) : ''}
       <div class="table-wrap"><table class="data-table"><thead><tr><th>Name</th><th>Department</th><th>Designation</th><th>Work email</th><th>Employee ID</th></tr></thead><tbody>
         ${preview.rows.slice(0, 10).map((row) => html`<tr><td>${row.name}</td><td>${row.department}</td><td>${row.designation}</td><td>${row.workEmail || '—'}</td><td>${row.employeeCode || '—'}</td></tr>`)}
       </tbody></table></div>${preview.rows.length > 10 ? html`<p class="muted small">Showing 10 of ${preview.rows.length}.</p>` : ''}
-      <form data-submit="acct.importEmployees" data-agency="${agency.agencyId}" class="stack"><label class="check"><input type="checkbox" name="confirm" required><span>I have reviewed these rows and they belong to ${agency.agencyName}.</span></label>
+      ${importSafetyPanel(agency, preview.rows.length)}
+      <form data-submit="acct.importEmployees" data-agency="${agency.agencyId}" data-agency-name="${agency.agencyName}" class="stack">
+        ${field({ label: `Type the agency name (${agency.agencyName}) to confirm`, name: 'confirmAgency', required: true })}
+        <label class="check"><input type="checkbox" name="confirm" required><span>I have reviewed these ${preview.rows.length} rows and they belong to ${agency.agencyName}${importEnvironment() === 'staging' ? ' and are test records only' : ''}.</span></label>
         ${formError()}<div class="page-actions"><button class="btn" type="button" data-act="acct.importCancel" data-agency="${agency.agencyId}">Cancel</button><button class="btn btn-primary" type="submit" ${preview.problems.length ? raw('disabled') : ''}>Import ${preview.rows.length} row(s)</button></div></form>`
     : html`<form data-submit="acct.previewEmployees" data-agency="${agency.agencyId}" class="stack">
       <div class="field"><label for="f-employeeFile">CSV, XLSX or JSON file</label><input id="f-employeeFile" name="employeeFile" type="file" accept=".csv,.xlsx,.json,text/csv,application/json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required>
@@ -740,12 +763,18 @@ actions({
     const agencyId = form.dataset.agency || '';
     const preview = ui.view[`acct-import-${agencyId}`] as ImportPreview | null;
     if (!preview || preview.problems.length) throw new AppError('Fix the listed rows before importing.');
-    if (!formValues(form).confirm) throw new AppError('Confirm that you reviewed the rows.', 'validation', 'confirm');
+    const values = formValues(form);
+    const agencyName = form.dataset.agencyName || '';
+    if (String(values.confirmAgency || '').trim().toLowerCase() !== agencyName.trim().toLowerCase()) {
+      throw new AppError(`Type the agency name exactly (${agencyName}) to confirm the target agency.`, 'validation', 'confirmAgency');
+    }
+    if (!values.confirm) throw new AppError('Confirm that you reviewed the rows.', 'validation', 'confirm');
+    const confirmation = { agencyId, totalRows: preview.rows.length, environment: importEnvironment() };
     await submitting(form, async () => {
       let imported = 0;
       for (let start = 0; start < preview.rows.length; start += 500) {
         const result = await accountApi<{ imported: number }>('/employees/import', {
-          method: 'POST', body: { agencyId, employees: preview.rows.slice(start, start + 500) },
+          method: 'POST', body: { agencyId, confirmation, employees: preview.rows.slice(start, start + 500) },
         });
         imported += result.imported;
       }

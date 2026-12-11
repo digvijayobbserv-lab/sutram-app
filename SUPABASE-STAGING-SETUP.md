@@ -139,7 +139,8 @@ Use test inboxes you control, such as `you+agencyA@…` and `you+agencyB@…`. W
 2. **Verify the email:** open the link in that inbox. The page confirms that the registration is verified and waiting for review.
 3. **Activate:** open `http://localhost:5173/tool.html#/product-owner/login`, sign in as the Product Owner, then go to **Agency Master** and **Activate** Agency A.
 4. **Super Admin sign-in:** sign out, then sign in with **Agency Login** as Agency A's administrator. Agency A's Employee Master, Invitations and Clients appear.
-5. **Employee Master:** edit `supabase/tests/sample-test-employees.csv` so the email addresses are your test inboxes. Import it with **Preview import**, tick the confirmation, then **Import**. Check that no login is created.
+5. **Employee Master:** edit `supabase/tests/sample-test-employees.csv` so the email addresses are your test inboxes, and list those same addresses exactly in `SUTRAM_INVITE_ALLOWLIST`. Import it with **Preview import**. Check the confirmation panel (target agency, record count, **STAGING, for testing only**), type the agency name, tick the confirmation, then **Import**. Check that no login is created.
+   - Staging refuses any file containing rows that are not clearly test records, and saves nothing from it. Never import a real Employee Master into staging.
 6. **Employee invitation:** choose **Invite** on a row, then open **Invitations** and choose **Send**. A row whose email isn't in `SUTRAM_INVITE_ALLOWLIST` must be refused with "No email was sent".
 7. **Accept:** open the invitation link, set a password, and confirm that the employee signs in with **Agency Login**. The Employee Master row shows **Active**.
 8. **Client login:** on **Clients**, add a test client, choose **Invite client user**, send it, accept it, then sign in with **Client Login**. The client sees only its own company.

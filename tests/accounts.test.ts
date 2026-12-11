@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createAccountHandler, inviteAllowed, inList } from '../server/accounts.ts';
+import { createAccountHandler, inviteAllowed, inList, stagingTestRecord } from '../server/accounts.ts';
 
 const AGENCY = '123e4567-e89b-12d3-a456-426614174000';
 const env = {
@@ -66,6 +66,7 @@ test('account config exposes only public Supabase credentials', async () => {
     mode: 'production',
     supabaseUrl: env.SUPABASE_URL,
     anonKey: env.SUPABASE_ANON_KEY,
+    environment: 'staging',
   });
   assert.doesNotMatch(await (await handler.handle(request('/api/accounts/config'))).text(), /server-only-test-key/);
 });
@@ -262,6 +263,7 @@ test('employee directory import is idempotent by stable source key and never pro
   const handler = createAccountHandler(env, fetcher);
   const res = await handler.handle(request('/api/accounts/employees/import', 'POST', {
     agencyId: AGENCY,
+    confirmation: { agencyId: AGENCY, totalRows: 1, environment: 'staging' },
     employees: [{ name: 'Employee', department: 'SEO', designation: 'Analyst', workEmail: 'person@agency.test', employeeCode: 'E-1' }],
   }));
   assert.equal(res.status, 200);
@@ -580,4 +582,97 @@ test('membership changes are limited to the invitation agency', async () => {
   assert.equal((await handler.handle(request(`/api/accounts/invitations/${invitationId}`, 'POST', { active: false }))).status, 200);
   const patch = calls.find((call) => call.method === 'PATCH' && call.url.includes('/agency_memberships?'));
   assert.ok(patch?.url.includes(`agency_id=eq.${AGENCY}`) && patch.url.includes('user_id=eq.member-id'));
+});
+
+// ---------------------------------------------------------------------------
+// Bulk Employee Master import safety: explicit confirmation, and test records only in staging.
+// ---------------------------------------------------------------------------
+function importFake() {
+  let writes = 0;
+  const fake = fakeSupabase((url, init) => {
+    if (url.includes('/employee_directory?on_conflict=')) {
+      writes += 1;
+      const rows = JSON.parse(String(init?.body)) as Array<Record<string, unknown>>;
+      return jsonResponse(200, rows.map((row, index) => ({ id: `employee-${index}`, ...row })));
+    }
+  });
+  return { ...fake, writes: () => writes };
+}
+const realLooking = [
+  { name: 'Real Person', department: 'SEO', designation: 'Executive', workEmail: 'real.person@company-domain.com' },
+  { name: 'No Email Person', department: 'SEO', designation: 'Executive', workEmail: '', employeeCode: 'EMP-7' },
+];
+const testRows = [
+  { name: 'Test Employee One', department: 'SEO', designation: 'SEO Executive', workEmail: 'one@example.com', employeeCode: 'TEST-001' },
+  { name: 'Test Employee Two', department: 'Content', designation: 'Writer', workEmail: 'my.inbox@gmail.com', employeeCode: 'TEST-002' },
+  { name: 'Test Employee Three', department: 'Technical', designation: 'Executive', workEmail: '', employeeCode: 'TEST-003' },
+];
+
+test('bulk import is refused without a confirmation that matches the agency, count and environment', async () => {
+  const fake = importFake();
+  const handler = createAccountHandler(env, fake.fetcher);
+  const attempts = [
+    undefined,
+    { agencyId: AGENCY_B, totalRows: 3, environment: 'staging' },
+    { agencyId: AGENCY, totalRows: 1, environment: 'staging' },
+    { agencyId: AGENCY, totalRows: 3, environment: 'production' },
+  ];
+  for (const confirmation of attempts) {
+    const res = await handler.handle(request('/api/accounts/employees/import', 'POST', { agencyId: AGENCY, confirmation, employees: testRows }));
+    assert.equal(res.status, 428, JSON.stringify(confirmation));
+  }
+  assert.equal(fake.writes(), 0);
+});
+
+test('staging refuses a file containing real-looking employees and saves nothing', async () => {
+  const fake = importFake();
+  const handler = createAccountHandler({ ...env, SUTRAM_INVITE_ALLOWLIST: 'gmail.com' }, fake.fetcher);
+  const res = await handler.handle(request('/api/accounts/employees/import', 'POST', {
+    agencyId: AGENCY,
+    confirmation: { agencyId: AGENCY, totalRows: 3, environment: 'staging' },
+    employees: [testRows[0], ...realLooking],
+  }));
+  assert.equal(res.status, 422);
+  const body = await res.json() as { error: string };
+  assert.match(body.error, /2 row\(s\) look like real employee records/);
+  assert.doesNotMatch(body.error, /Real Person|company-domain/);
+  assert.equal(fake.writes(), 0, 'nothing is written when any row is refused');
+});
+
+test('staging accepts test-domain rows, exactly allowlisted inboxes and TEST- rows without email', async () => {
+  const fake = importFake();
+  const handler = createAccountHandler({ ...env, SUTRAM_INVITE_ALLOWLIST: 'my.inbox@gmail.com' }, fake.fetcher);
+  const res = await handler.handle(request('/api/accounts/employees/import', 'POST', {
+    agencyId: AGENCY,
+    confirmation: { agencyId: AGENCY, totalRows: 3, environment: 'staging' },
+    employees: testRows,
+  }));
+  assert.equal(res.status, 200);
+  assert.equal(fake.writes(), 1);
+});
+
+test('production accepts real records once the import is explicitly confirmed', async () => {
+  const fake = importFake();
+  const handler = createAccountHandler({ ...env, SUTRAM_ENVIRONMENT: 'production' }, fake.fetcher);
+  const config = await (await handler.handle(request('/api/accounts/config'))).json() as { environment: string };
+  assert.equal(config.environment, 'production');
+  const res = await handler.handle(request('/api/accounts/employees/import', 'POST', {
+    agencyId: AGENCY,
+    confirmation: { agencyId: AGENCY, totalRows: 2, environment: 'production' },
+    employees: realLooking,
+  }));
+  assert.equal(res.status, 200);
+  assert.equal(fake.writes(), 1);
+});
+
+test('staging test-record rule: reserved test domains, exact allowlisted addresses, TEST- codes only', () => {
+  assert.equal(stagingTestRecord('a@example.com', '', ''), true);
+  assert.equal(stagingTestRecord('a@team.example', '', ''), true);
+  assert.equal(stagingTestRecord('a@agency.test', '', ''), true);
+  assert.equal(stagingTestRecord('me@gmail.com', '', 'me@gmail.com, other@x.com'), true);
+  assert.equal(stagingTestRecord('someone@gmail.com', '', 'gmail.com'), false, 'a whole domain on the allowlist does not qualify');
+  assert.equal(stagingTestRecord('someone@gmail.com', '', '*'), false);
+  assert.equal(stagingTestRecord('a@example.com.evil.io', '', ''), false);
+  assert.equal(stagingTestRecord('', 'TEST-004', ''), true);
+  assert.equal(stagingTestRecord('', 'EMP-004', ''), false);
 });
