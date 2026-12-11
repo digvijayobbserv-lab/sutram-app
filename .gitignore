@@ -6,3 +6,6 @@ dist/
 *.log
 .DS_Store
 supabase/.temp/
+
+# Private staging test files (personal test inboxes). Never commit.
+supabase/tests/private/

@@ -676,3 +676,15 @@ test('staging test-record rule: reserved test domains, exact allowlisted address
   assert.equal(stagingTestRecord('', 'TEST-004', ''), true);
   assert.equal(stagingTestRecord('', 'EMP-004', ''), false);
 });
+
+test('Gmail plus addresses are distinct people and are encoded safely in database filters', () => {
+  const allow = 'tester+employee@gmail.com, tester+client@gmail.com';
+  assert.equal(inviteAllowed('tester+employee@gmail.com', allow), true);
+  assert.equal(inviteAllowed('tester+client@gmail.com', allow), true);
+  assert.equal(inviteAllowed('tester@gmail.com', allow), false, 'the base inbox is not implied');
+  assert.equal(inviteAllowed('tester+other@gmail.com', allow), false, 'other plus variants are not implied');
+  assert.equal(stagingTestRecord('tester+employee@gmail.com', 'TEST-001', allow), true);
+  assert.equal(stagingTestRecord('tester@gmail.com', 'TEST-001', allow), false);
+  // "+" must be percent-encoded, or PostgREST would read it as a space and match nobody.
+  assert.equal(inList(['tester+client@gmail.com']), 'in.(%22tester%2Bclient%40gmail.com%22)');
+});
