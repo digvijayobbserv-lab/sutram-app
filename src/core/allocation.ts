@@ -91,6 +91,32 @@ export function recommendAssignees(
         reasons.push(`${remaining} of ${capacity} declared weekly hours remain in the next 7 days`);
       }
       if (relevantOpenTasks.length) score -= relevantOpenTasks.length * 3;
+      // Industry experience
+      const industries = [...(user.industries || []), ...(roster?.industries || [])];
+      const industryTerms = tokens(project.industry || '');
+      const industryMatch = industries.filter((item) => tokens(item).some((term) => industryTerms.some((need) => need === term || need.includes(term) || term.includes(need))));
+      if (industryMatch.length) {
+        score += 12;
+        reasons.push(`Industry experience: ${[...new Set(industryMatch)].join(', ')}`);
+      } else if (industries.length) reasons.push(`No listed experience in ${project.industry || 'this industry'}`);
+      // Existing client assignments
+      const clientProjects = new Set(db.tasks.filter((task) => task.assigneeId === user.id && isOpenTask(task)).map((task) => task.projectId));
+      const onThisClient = clientProjects.has(project.id) || project.team.memberIds.includes(user.id);
+      clientProjects.delete(project.id);
+      score -= clientProjects.size * 3;
+      if (onThisClient) {
+        score += 5;
+        reasons.push('Already works on this client');
+      }
+      reasons.push(`${clientProjects.size} other active client account${clientProjects.size === 1 ? '' : 's'}`);
+      // Verified history: only QA-approved work counts
+      const verified = db.tasks.filter((task) => task.assigneeId === user.id && !!task.approvedAt);
+      if (verified.length >= 3) {
+        const onTime = verified.filter((task) => (task.approvedAt || '').slice(0, 10) <= task.dueDate).length / verified.length;
+        const rework = verified.reduce((sum, task) => sum + (task.reworkCount || 0), 0) / verified.length;
+        score += (onTime - 0.5) * 20 - rework * 5;
+        reasons.push(`Verified history: ${verified.length} QA-approved tasks, ${Math.round(onTime * 100)}% on time, ${rework.toFixed(1)} rework per task`);
+      } else reasons.push('Not enough QA-verified history yet; not scored');
       return {
         userId: user.id,
         score,

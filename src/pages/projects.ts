@@ -1,6 +1,7 @@
 // Projects: listing (table / cards / grouped) and the per-project workspace.
 import { html, raw, cx } from '../ui/html.ts';
 import type { Raw } from '../ui/html.ts';
+import { aiOnboardEntry } from './aiOnboard.ts';
 import { icon } from '../ui/icons.ts';
 import { pageHeader, card, badge, progress, dataTable, applyTable, tableState, tabs, empty, segmented, kpi, stat, field, select, textarea, checkbox, formError, alertBox, person } from '../ui/components.ts';
 import { actions, viewState, setView, rerender, navigate, openModal, closeModal, modalShell, confirmDialog, formValues, attempt, toast, me as currentUser, db as getDb } from '../app/core.ts';
@@ -86,7 +87,7 @@ export function projectsPage(ctx: Ctx): Raw {
   } else body = dataTable(opts);
 
   return html`<div class="page">
-    ${pageHeader('Projects', `${all.length} projects you can access`, can(me, 'create', 'projects') ? html`<a class="btn btn-primary" href="#/projects/new">${icon('plus', 16)} New project</a>` : '')}
+    ${pageHeader('Projects', `${all.length} projects you can access`, can(me, 'create', 'projects') ? html`${aiOnboardEntry()} <a class="btn" href="#/projects/new">${icon('plus', 16)} Manual onboarding</a>` : '')}
     ${tabs([
       { id: 'active', label: 'Active', href: '#/projects', count: count((p) => p.status === 'Active' || p.status === 'On Hold') },
       { id: 'onboarding', label: 'Onboarding', href: '#/projects', count: count((p) => p.status === 'Draft' || p.status === 'Pending Approval') },

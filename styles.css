@@ -631,3 +631,61 @@ input:disabled, select:disabled, textarea:disabled { background: var(--gray-50);
 .login-entry-points{display:grid;grid-template-columns:1fr;gap:8px;margin:12px 0 16px}.login-entry{display:flex;align-items:center;gap:10px;width:100%;padding:11px 13px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text);font:inherit;text-align:left;cursor:pointer}.login-entry:hover,.login-entry.active{border-color:var(--red);background:var(--red-50)}.login-entry.active{box-shadow:0 0 0 1px var(--red)}.agency-form .section-title{font-size:16px;margin:4px 0 14px}.agency-form .form-grid{margin-bottom:20px}
 
 .sutram-logo-mark{object-fit:cover;flex-shrink:0;border-radius:7px;display:block}.login-logo .sutram-logo-mark{width:64px;height:64px;border-radius:12px}.brand-link .sutram-logo-mark{width:34px;height:34px}
+
+/* ---------- AI client onboarding ---------- */
+.aion-cta { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 20px; margin-bottom: 16px; border-radius: var(--radius); background: linear-gradient(110deg, var(--navy) 0%, var(--navy-700) 70%, #3a0a0a 100%); color: #fff; box-shadow: 0 6px 24px rgba(21, 28, 40, .18); }
+.aion-cta strong { display: flex; align-items: center; gap: 8px; font-size: 15px; }
+.aion-cta span { display: block; color: #cfd6e0; font-size: 13px; margin-top: 2px; }
+.aion-steps { display: flex; gap: 6px; list-style: none; padding: 0; margin: 0 0 16px; flex-wrap: wrap; }
+.aion-steps li { display: flex; align-items: center; gap: 8px; padding: 7px 14px 7px 8px; border-radius: 20px; border: 1px solid var(--border); background: #fff; color: var(--text-2); font-size: 13px; }
+.aion-steps li.current { background: var(--navy); border-color: var(--navy); color: #fff; }
+.aion-steps li.done { border-color: var(--green); color: var(--green); }
+.aion-steps li.done .step-num { background: var(--green); border-color: var(--green); color: #fff; }
+.aion-steps li.current .step-num { border-color: #fff; }
+.aion-hero { display: grid; grid-template-columns: 1.1fr 1fr; gap: 28px; background: #fff; border: 1px solid var(--border); border-top: 4px solid var(--red); border-radius: var(--radius); padding: 28px; }
+.aion-hero h2 { font-size: 24px; margin: 0 0 10px; color: var(--navy); }
+.aion-hero p { color: var(--text-2); line-height: 1.55; }
+.aion-points { list-style: none; padding: 0; margin: 16px 0 0; display: grid; gap: 8px; }
+.aion-points li { display: flex; gap: 8px; align-items: center; font-size: 14px; }
+.aion-points li svg { color: var(--green); }
+.aion-hero-form { display: flex; flex-direction: column; gap: 6px; }
+.aion-go { padding: 12px 16px; font-size: 15px; margin-top: 8px; }
+.aion-spin { display: inline-block; width: 14px; height: 14px; border: 2px solid rgba(255,255,255,.4); border-top-color: #fff; border-radius: 50%; animation: aion-spin .8s linear infinite; vertical-align: -2px; }
+@keyframes aion-spin { to { transform: rotate(360deg); } }
+.aion-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.aion-card-title { display: inline-flex; align-items: center; gap: 8px; }
+.aion-logo { width: 28px; height: 28px; object-fit: contain; border-radius: 6px; border: 1px solid var(--border); background: #fff; }
+.aion-src { display: flex; align-items: flex-start; gap: 6px; margin: -6px 0 10px; font-size: 12px; flex-wrap: wrap; }
+.aion-src details summary { cursor: pointer; color: var(--text-2); }
+.aion-src blockquote { margin: 4px 0 0; padding: 6px 10px; border-left: 3px solid var(--red); background: var(--gray-50, #f7f8fa); color: var(--text-2); font-style: italic; max-width: 520px; }
+.aion-review { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
+.aion-review li { padding: 8px 10px; border-radius: 8px; background: #fff8eb; font-size: 13.5px; }
+.aion-review li.missing { background: var(--red-50); }
+.aion-clauses h4 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--text-2); margin: 14px 0 4px; }
+.aion-clauses ul { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.5; }
+.aion-deliv input.input, .aion-deliv select, .aion-comp input.input { width: 100%; }
+.aion-deliv td { vertical-align: top; }
+.aion-comp { display: grid; grid-template-columns: 1fr 1.2fr auto; gap: 6px; margin-bottom: 6px; align-items: center; }
+.aion-comp .small { grid-column: 1 / -1; }
+.aion-deps { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+.aion-deps li { display: flex; justify-content: space-between; gap: 10px; font-size: 13.5px; }
+.aion-notes { margin: 8px 0 0; padding-left: 18px; }
+.aion-foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 14px 18px; background: #fff; border: 1px solid var(--border); border-radius: var(--radius); position: sticky; bottom: 10px; box-shadow: 0 4px 18px rgba(21, 28, 40, .08); }
+.aion-group { margin-top: 16px; }
+.aion-group h4 { margin: 0 0 6px; font-size: 14px; }
+.aion-group details ul { margin: 4px 0 0; padding-left: 16px; }
+.aion-depts { margin-bottom: 4px; }
+.aion-depts .chip { cursor: default; }
+.aion-approve { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 18px 20px; border-left: 4px solid var(--red); }
+.aion-approve h3 { margin: 0 0 4px; display: flex; gap: 8px; align-items: center; }
+.aion-next { margin: 0 0 14px; padding-left: 20px; display: grid; gap: 10px; line-height: 1.5; }
+.chip.on { background: var(--navy); color: #fff; border-color: var(--navy); }
+@media (max-width: 900px) {
+  .aion-hero { grid-template-columns: 1fr; padding: 20px; }
+  .aion-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .aion-cta, .aion-approve, .aion-foot { flex-direction: column; align-items: stretch; }
+}
+.aion-deliv td:first-child { min-width: 280px; }
+.aion-deliv td:nth-child(6) { min-width: 200px; max-width: 280px; }
+
+.rpt-autodraft { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin: 4px 0 12px; }

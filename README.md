@@ -89,6 +89,24 @@ It returns a verdict, a score per criterion, issues quoted from the post with a 
 
 The API key stays on the server. A static host without the endpoint (for example Netlify drag-and-drop of `dist/`) shows a clear message instead of a result. The endpoint has no login of its own, like the rest of this demo, so don't leave a public deployment with a funded key running unattended.
 
+## AI client onboarding (showdown workflow)
+
+One guided flow from a signed contract to assigned, reviewable work:
+
+**Website URL + signed contract (PDF/DOCX)** → client research → contract analysis → structured SOW → monthly execution plan → recommended owners → admin approval → tasks assigned → employee dashboard → QA → client report.
+
+- **Run it:** `npm run showdown`, then open http://localhost:5174/tool.html. The server runs in local-rehearsal mode on port 5174, and the Supabase setup is not touched.
+- **Start:** Dashboard → **Onboard New Client** (or Projects → Onboard New Client). Sample contract: `samples/contracts/brightpaw-signed-seo-agreement.pdf` (or `.docx`). It is fictional; regenerate it with `scripts/make-sample-contract.ps1`.
+- **Document reading:** text is extracted on the server (`server/documentText.ts`, no dependencies). Encrypted or scanned PDFs and old `.doc` files are refused with a clear message.
+- **No invented facts:** every extracted value carries its source quote and a confidence level. Missing or conflicting terms are listed under "Needs human review", and all fields can be edited before planning.
+- **AI on/off:**
+  - With `ANTHROPIC_API_KEY` set in `.env` and `@anthropic-ai/sdk` installed (`npm install`), Claude reads the contract, profiles the website and researches competitors with web search. AI answers are kept only if their quote is found in the source, and competitors only if their link appears in the search results.
+  - Without both, an evidence-based rules extraction runs. It is labelled as such, and industry, audience and competitors are left for a person to fill in.
+- **Allocation:** owners are recommended from Employee Master data: department, designation, skills, industry experience, current workload, weekly capacity, other client assignments and QA-verified history (scored only once a person has 3+ approved tasks). Every pick shows its reasons and can be changed.
+- **Approval is atomic:** "Approve & assign work" creates the client, approves the SOW, deploys the month, raises client dependencies, assigns the tasks and stores the signed contract, all in one step. If any step fails, nothing is saved.
+- **Sample delivery team:** on a new agency with no staff, "Add sample delivery team" creates 13 fictional people (`@sample-team.sutram.invalid`, password shown once) for rehearsal. No email is sent.
+- **Client reporting:** a new weekly or monthly report is drafted from QA-approved tasks and their evidence links, open work and client dependencies (`src/core/reportDraft.ts`). Performance metrics are not invented and stay manual.
+
 ## 3. Architecture
 
 ```

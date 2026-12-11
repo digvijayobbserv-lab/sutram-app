@@ -147,7 +147,7 @@ function requestOnce(url: URL, addresses: ResolveAddress[], maxBytes: number): P
   });
 }
 
-async function fetchPublicResource(input: string | URL, maxBytes: number): Promise<{ url: string; contentType: string; body: Buffer }> {
+export async function fetchPublicResource(input: string | URL, maxBytes: number): Promise<{ url: string; contentType: string; body: Buffer }> {
   let url = validateResearchUrl(String(input));
   for (let redirects = 0; redirects <= 3; redirects++) {
     const hostname = url.hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '');
@@ -184,7 +184,7 @@ function attributes(tag: string): Record<string, string> {
   return out;
 }
 
-function parsePage(html: string, url: string): PublicPage {
+export function parsePage(html: string, url: string): PublicPage {
   const metas = [...html.matchAll(/<meta\b[^>]*>/gi)].map(([tag]) => attributes(tag));
   const meta = (...names: string[]) => metas.find((item) => names.includes((item.name || item.property || '').toLowerCase()))?.content || '';
   const title = decodeHtml(html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)?.[1]?.replace(/<[^>]+>/g, ' ') || '').trim();
@@ -321,7 +321,7 @@ function toResearch(extraction: Record<string, unknown>, page: PublicPage): Webs
   };
 }
 
-async function fetchLogo(research: WebsiteResearch): Promise<{ logoDataUrl?: string; logoWarning?: string }> {
+export async function fetchLogo(research: WebsiteResearch): Promise<{ logoDataUrl?: string; logoWarning?: string }> {
   const logoUrl = research.logoUrl.value;
   if (!logoUrl) return {};
   try {

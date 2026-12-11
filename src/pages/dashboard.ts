@@ -1,5 +1,7 @@
 // Agency dashboard (role-aware) and Management dashboard. Every number is computed from stored data.
 import { html } from '../ui/html.ts';
+import { icon } from '../ui/icons.ts';
+import { aiOnboardEntry } from './aiOnboard.ts';
 import type { Raw } from '../ui/html.ts';
 import { kpi, card, pageHeader, badge, progress, empty, dataTable, select, alertBox } from '../ui/components.ts';
 import { barChart, lineChart, donut, hbars, C } from '../ui/charts.ts';
@@ -87,7 +89,8 @@ export function dashboardPage(ctx: Ctx): Raw {
   return html`<div class="page">
     ${pageHeader(`Good ${new Date().getHours() < 12 ? 'morning' : new Date().getHours() < 17 ? 'afternoon' : 'evening'}, ${me.name.split(' ')[0]}`, `${ROLE_LABELS[me.role]} · ${projects.length} project${projects.length === 1 ? '' : 's'} in your view · ${fmtDate(t)}`,
       html`<label class="inline-select">Period <select data-change="dash.month" aria-label="Dashboard period"><option value="open" ${month === 'open' ? 'selected' : ''}>Open operating months</option>${monthOptions(6, 0).map(([v, l]) => html`<option value="${v}" ${v === month ? 'selected' : ''}>${l}</option>`)}</select></label>`)}
-    ${card('Current Clients', html`<div class="pdf-client-grid">${projects.filter(p => p.status === 'Active').map(p => html`<a href="#/projects/${p.id}"><strong>${p.productName}</strong><div class="muted small">${companyName(db,p)} · ${p.industry}</div></a>`)}</div>${projects.some(p => p.status === 'Active') ? '' : html`<p class="muted">No active clients in your view.</p>`}`, {actions: can(me,'create','projects') ? html`<a class="btn btn-primary" href="#/projects/new">+ Onboard Project</a>` : ''})}
+    ${can(me, 'create', 'projects') ? html`<div class="aion-cta"><div><strong>${icon('sparkles', 16)} AI client onboarding</strong><span>Website URL + signed contract → research, SOW, monthly plan and assigned team, ready for your approval.</span></div>${aiOnboardEntry()}</div>` : ''}
+    ${card('Current Clients', html`<div class="pdf-client-grid">${projects.filter(p => p.status === 'Active').map(p => html`<a href="#/projects/${p.id}"><strong>${p.productName}</strong><div class="muted small">${companyName(db,p)} · ${p.industry}</div></a>`)}</div>${projects.some(p => p.status === 'Active') ? '' : html`<p class="muted">No active clients in your view.</p>`}`, {actions: can(me,'create','projects') ? html`${aiOnboardEntry()} <a class="btn" href="#/projects/new">Manual onboarding</a>` : ''})}
     <div class="kpi-grid">
       ${kpi('Active Projects', projects.filter((p) => p.status === 'Active').length, { icon: 'folder', href: '#/projects', sub: `${projects.filter((p) => p.status === 'Draft' || p.status === 'Pending Approval').length} in onboarding` })}
       ${kpi('Total Clients', companies.size, { icon: 'building', href: '#/clients' })}

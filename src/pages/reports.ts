@@ -15,6 +15,7 @@ import * as S from '../data/services.ts';
 import { AppError } from '../data/store.ts';
 import type { Report, ReportLink, ID } from '../core/types.ts';
 import { operatingMonth } from './dashboard.ts';
+import { draftReportFromWork } from '../core/reportDraft.ts';
 
 const LINK_KINDS: ReportLink['kind'][] = ['PDF', 'PPT', 'Excel', 'Google Sheets', 'Google Slides', 'Dashboard', 'Other'];
 
@@ -109,19 +110,25 @@ function editor(r: Report | undefined, opts: { type?: Report['type']; projectId?
   const pid = r?.projectId || opts.projectId || '';
   const m = r?.metrics || [];
   const autoSummary = pid && type === 'Monthly' ? reconcile(db, pid, operatingMonth(db, pid)).totals : null;
+  const defaultPeriod = r?.period || (type === 'Monthly' ? (pid ? operatingMonth(db, pid) : addMonths(currentMonth(), -1)) : weekLabel());
+  // A new report for a known project starts from recorded, QA-verified delivery.
+  const auto = !r && pid ? draftReportFromWork(db, pid, type, defaultPeriod) : null;
+  const val = (k: 'completed' | 'pending' | 'achievements' | 'updates' | 'nextPriorities') => r ? r[k] : auto?.[k] || '';
   return modalShell(r ? `Edit ${type.toLowerCase()} report` : `New ${type.toLowerCase()} report`, html`<form id="rpt-form" data-submit="rpt.save" data-id="${r?.id || ''}" data-type="${type}" novalidate>
     <div class="form-grid">
       ${r ? html`<input type="hidden" name="projectId" value="${r.projectId}"><div class="field"><label>Project</label><div>${projectChip(db.projects.find((p) => p.id === r.projectId))}</div></div>` : select({ label: 'Project', name: 'projectId', value: pid, options: projects.map((p) => [p.id, p.productName]), empty: 'Select project…', required: true })}
-      ${type === 'Monthly' ? select({ label: 'Reporting month', name: 'period', value: r?.period || addMonths(currentMonth(), -1), options: monthOptions(6, 0), required: true }) : field({ label: 'Reporting week', name: 'period', value: r?.period || weekLabel(), required: true })}
+      ${type === 'Monthly' ? select({ label: 'Reporting month', name: 'period', value: defaultPeriod, options: monthOptions(6, 0).some((o) => (Array.isArray(o) ? o[0] : o) === defaultPeriod) ? monthOptions(6, 0) : [[defaultPeriod, fmtMonth(defaultPeriod)], ...monthOptions(6, 0)], required: true }) : field({ label: 'Reporting week', name: 'period', value: defaultPeriod, required: true })}
     </div>
     ${field({ label: 'Title', name: 'title', value: r?.title || (type === 'Monthly' ? 'Monthly Performance Report' : `Weekly Update – ${weekLabel()}`), required: true })}
     ${autoSummary ? alertBox('info', `Delivery so far this cycle: ${autoSummary.qaApproved}/${autoSummary.totalWorkload} units QA-approved (${autoSummary.completionPct}%), ${autoSummary.remaining} remaining.`) : ''}
+    ${!r ? html`<div class="rpt-autodraft">${auto ? alertBox(auto.approvedCount ? 'success' : 'info', auto.approvedCount ? `Drafted from ${auto.approvedCount} QA-approved task(s), their evidence links, open work and client dependencies. Review before saving.` : 'No QA-approved work in this period yet. Pending work and client dependencies were filled in from the task list.') : ''}
+      <button type="button" class="btn btn-sm" data-act="rpt.autodraft">${icon('refresh', 14)} Draft from delivered work</button></div>` : ''}
     <div class="form-grid">
-      ${textarea({ label: 'Completed work', name: 'completed', value: r?.completed, rows: 3 })}
-      ${textarea({ label: 'Pending work', name: 'pending', value: r?.pending, rows: 3 })}
-      ${textarea({ label: 'Key achievements', name: 'achievements', value: r?.achievements, rows: 2 })}
-      ${textarea({ label: 'Important updates', name: 'updates', value: r?.updates, rows: 2 })}
-      ${textarea({ label: 'Next priorities', name: 'nextPriorities', value: r?.nextPriorities, rows: 2 })}
+      ${textarea({ label: 'Completed work', name: 'completed', value: val('completed'), rows: 3 })}
+      ${textarea({ label: 'Pending work', name: 'pending', value: val('pending'), rows: 3 })}
+      ${textarea({ label: 'Key achievements', name: 'achievements', value: val('achievements'), rows: 2 })}
+      ${textarea({ label: 'Important updates', name: 'updates', value: val('updates'), rows: 2 })}
+      ${textarea({ label: 'Next priorities', name: 'nextPriorities', value: val('nextPriorities'), rows: 2 })}
       ${textarea({ label: 'SEO / AI search notes', name: 'seoNotes', value: r?.seoNotes, rows: 2 })}
     </div>
     <h4 class="sub-title">Headline metrics <span class="muted small">(manual entry — label sample data as such)</span></h4>
@@ -214,6 +221,14 @@ actions({
   'rpt.view': (el) => openReport(el.dataset.id!),
   'rpt.new': (el) => openEditor({ type: el.dataset.type as Report['type'], projectId: el.dataset.project || undefined }),
   'rpt.edit': (el) => openEditor({ id: el.dataset.id }),
+  'rpt.autodraft': (el) => {
+    const f = el.closest('form') as HTMLFormElement;
+    const v = formValues(f);
+    if (!v.projectId) { toast('Select the project first.', 'warning'); return; }
+    const d = draftReportFromWork(getDb(), v.projectId, f.dataset.type as Report['type'], v.period || '');
+    for (const k of ['completed', 'pending', 'achievements', 'updates', 'nextPriorities'] as const) (f.querySelector(`[name=${k}]`) as HTMLTextAreaElement).value = d[k];
+    toast(d.approvedCount ? `Drafted from ${d.approvedCount} QA-approved task(s).` : 'No QA-approved work in this period yet; pending work filled in.', d.approvedCount ? 'success' : 'info');
+  },
   'rpt.addLink': (el) => {
     const f = el.closest('form') as HTMLFormElement;
     ui.view['rpt-links'] = [...readLinks(f), { label: '', url: '', kind: 'PDF' }];

@@ -2,7 +2,7 @@
   "name": "sutram",
   "version": "0.1.0",
   "private": true,
-  "description": "Sutram \u2013 agency operations management software (hackathon MVP). The browser app has no dependencies; the AI endpoints (SOW extraction, QA Gate) use the Anthropic SDK.",
+  "description": "Sutram – agency operations management software (hackathon MVP). The browser app has no dependencies; the AI endpoints (SOW extraction, QA Gate) use the Anthropic SDK.",
   "type": "module",
   "engines": {
     "node": ">=22.18"
@@ -12,7 +12,8 @@
     "start": "node scripts/build.mjs && node --experimental-strip-types scripts/serve.mjs",
     "serve": "node --experimental-strip-types scripts/serve.mjs",
     "test": "node --experimental-strip-types --no-warnings --test tests/*.test.ts",
-    "seed:check": "node --experimental-strip-types --no-warnings scripts/seed-check.ts"
+    "seed:check": "node --experimental-strip-types --no-warnings scripts/seed-check.ts",
+    "showdown": "node scripts/build.mjs && node --experimental-strip-types scripts/serve.mjs 5174 --rehearsal"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.17.0"

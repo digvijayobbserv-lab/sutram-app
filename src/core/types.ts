@@ -87,6 +87,8 @@ export interface User extends Base {
   color: string;
   skills?: string[];
   weeklyCapacityHours?: number;
+  /** Industries the person has delivered for, used by allocation. */
+  industries?: string[];
 }
 
 export interface Team extends Base {
@@ -562,6 +564,7 @@ export interface EmployeeRosterEntry {
   employeeCode?: string;
   skills?: string[];
   weeklyCapacityHours?: number;
+  industries?: string[];
   agencyId?: ID;
 }
 

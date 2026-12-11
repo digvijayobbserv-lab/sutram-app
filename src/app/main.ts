@@ -17,6 +17,7 @@ import { loginPage, productOwnerLoginPage, presentationPage } from '../pages/log
 import { dashboardPage, managementPage } from '../pages/dashboard.ts';
 import { projectsPage, projectWorkspace } from '../pages/projects.ts';
 import { onboardingPage } from '../pages/onboarding.ts';
+import { aiOnboardPage } from '../pages/aiOnboard.ts';
 import { sowPage } from '../pages/sow.ts';
 import { deploymentPage } from '../pages/deployment.ts';
 import { tasksPage, taskPage, calendarPage } from '../pages/tasks.ts';
@@ -65,6 +66,7 @@ function agencyRoute(ctx: Ctx): Raw {
     case 'management': return managementPage(ctx);
     case 'projects':
       if (b === 'new') return onboardingPage(ctx, null);
+      if (b === 'ai-onboard') return aiOnboardPage(ctx);
       if (!b) return projectsPage(ctx);
       if (c === 'onboarding') return onboardingPage(ctx, b);
       return projectWorkspace(ctx, b, c || 'overview');
@@ -130,7 +132,7 @@ function guard(route: Route): boolean {
   // Task detail: visibility of the individual task is enforced by taskPage (executives see only their own).
   if (a === 'tasks' && b) return can(u, 'view', 'tasks');
   if (!navAllowed(u, route.path)) return false;
-  if (a === 'projects' && b === 'new') return can(u, 'create', 'projects');
+  if (a === 'projects' && (b === 'new' || b === 'ai-onboard')) return can(u, 'create', 'projects');
   if (a === 'tasks' && !b) return ROLE_GROUP[u.role] !== 'executive' && can(u, 'view', 'tasks');
   if (a === 'admin' && b === 'teams') return can(u, 'view', 'users') || can(u, 'view', 'employees');
   return true;

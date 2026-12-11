@@ -8,8 +8,12 @@ import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', 'dist');
 const envFile = join(root, '..', '.env');
+// --rehearsal runs the local rehearsal workspace (operational demo) even when .env selects Supabase accounts.
+// Environment variables that are already set win over .env, so this override sticks.
+if (process.argv.includes('--rehearsal')) process.env.SUTRAM_AUTH_MODE = 'local';
 if (typeof process.loadEnvFile === 'function' && existsSync(envFile)) process.loadEnvFile(envFile);
-const port = Number(process.env.PORT || process.argv[2] || 5173);
+const portArg = process.argv.slice(2).find((a) => /^\d+$/.test(a));
+const port = Number(portArg || process.env.PORT || 5173);
 // Production account mode calls Supabase Auth from the browser; allow exactly that origin.
 const supabaseOrigin = (() => {
   try { return new URL(process.env.SUPABASE_URL || '').origin; } catch { return ''; }
@@ -33,6 +37,7 @@ async function handleApi(req, res, url) {
   };
   const isSow = url.pathname === '/api/ai/sow-extract';
   const isResearch = url.pathname === '/api/ai/website-research';
+  const isOnboard = url.pathname === '/api/ai/onboard-analyze';
   if (url.pathname.startsWith('/api/accounts/')) {
     let mod;
     try { mod = await import('../server/accounts.ts'); }
@@ -59,15 +64,15 @@ async function handleApi(req, res, url) {
     res.end(Buffer.from(await accountResponse.arrayBuffer()));
     return;
   }
-  if (!isSow && !isResearch) return send(404, { error: 'Not found' });
+  if (!isSow && !isResearch && !isOnboard) return send(404, { error: 'Not found' });
   if (req.method !== 'POST') return send(405, { error: 'Use POST' });
   if (!String(req.headers['content-type'] || '').startsWith('application/json')) return send(415, { error: 'Send JSON' });
-  if (isResearch && rateLimited(req.socket.remoteAddress || '')) return send(429, { error: 'Too many website research requests in a minute. Wait and try again.' });
+  if ((isResearch || isOnboard) && rateLimited(req.socket.remoteAddress || '')) return send(429, { error: 'Too many analysis requests in a minute. Wait and try again.' });
   const chunks = [];
   let size = 0;
   for await (const c of req) {
     size += c.length;
-    if (size > (isSow ? 15 * 1024 * 1024 : 5_000)) return send(413, { error: isSow ? 'The file is larger than 10 MB.' : 'The website research request is too large.' });
+    if (size > (isSow || isOnboard ? 15 * 1024 * 1024 : 5_000)) return send(413, { error: isSow || isOnboard ? 'The file is larger than 10 MB.' : 'The website research request is too large.' });
     chunks.push(c);
   }
   let body;
@@ -75,6 +80,16 @@ async function handleApi(req, res, url) {
     body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
   } catch {
     return send(400, { error: 'Invalid JSON' });
+  }
+  if (isOnboard) {
+    let mod;
+    try { mod = await import('../server/onboardAnalyze.ts'); }
+    catch (e) {
+      console.error('[onboard-analyze] could not load', e.message);
+      return send(503, { error: 'Client onboarding analysis could not be loaded on this server.' });
+    }
+    const [status, out] = await mod.handleOnboardAnalyze(body);
+    return send(status, out);
   }
   if (isResearch) {
     let mod;

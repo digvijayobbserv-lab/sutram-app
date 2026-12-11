@@ -370,3 +370,19 @@ export function nextCode(db: DB, key: string, prefix: string, start = 1000): str
   db.counters[key] = n;
   return `${prefix}${n}`;
 }
+
+/**
+ * Run several service calls as one unit: if any of them throws, the workspace is put back
+ * exactly as it was before the first call (each service call persists on its own).
+ */
+export function atomically<T>(fn: () => T): T {
+  const snapshot = structuredClone(getDB());
+  try {
+    return fn();
+  } catch (error) {
+    if (cloneOnTransact) adapter.save(snapshot);
+    state = snapshot;
+    emit();
+    throw error;
+  }
+}
