@@ -3,7 +3,7 @@
 [Master roadmap and staging readiness](docs/SUTRAM-MASTER-ROADMAP.md) governs priorities. Earlier checklists below are historical context.
 
 - [x] A. Inspect local checkpoint and staging API metadata. Add and test local 009 and 010 foundations. Keep hosted changes on hold.
-- [ ] A. Obtain read-only catalog and recovery visibility. Verify installed versions, grants, policies, backups and restore evidence before requesting installation.
+- [x] A. Read-only hosted catalog and grant checks passed. Manual staging backup, checksums and isolated PostgreSQL 17 restore verified. See the [Milestone A recovery report](docs/MILESTONE-A-RECOVERY.md) for coverage, limitations and the approval gate.
 - [ ] B. After separate approval validate 004?007, 009 and 010 in staging. Run multi-session races and real gateway tests. Exclude optional 008 until independently authorized.
 - [ ] C. Connect owner entitlements and trial expiry, service catalogue, private contract review, centralized research and dynamic workflows. Enforce one active client on commercial trial and up to three on authorized pilot independently of projects.
 - [ ] D. Connect employee capacity, recurring tasks, dependencies and approvals.
