@@ -49,6 +49,7 @@ const EMPLOYEE_ROLES = [
 ] as const;
 const CLIENT_ROLES = ['client_admin', 'client_viewer'] as const;
 const PENDING_REGISTRATION_KEY = 'sutram.pending.registration';
+import { operationalRepository } from '../data/operations.ts';
 import { adminSections, projectLimit } from '../core/trial.ts';
 
 const roleLabel = (role: string) => (ROLE_LABELS as Record<string, string>)[role] || role;
@@ -76,8 +77,9 @@ function resource<T>(key: string, load: () => Promise<T>): Resource<T> {
     entry = { status: 'loading' };
     resources.set(key, entry);
     load().then(
-      (data) => { resources.set(key, { status: 'ready', data }); rerender(); },
+      (data) => { if (resources.get(key) !== entry) return; resources.set(key, { status: 'ready', data }); rerender(); },
       (error) => {
+        if (resources.get(key) !== entry) return;
         resources.set(key, { status: 'error', error: error instanceof Error ? error.message : 'Could not load this information.' });
         if (error instanceof AppError && error.code === 'auth' && !currentSession()) navigate('#/login');
         rerender();
@@ -368,6 +370,45 @@ function agencyMasterPage(): Raw {
 
 interface ImportPreview { fileName: string; rows: { name: string; department: string; designation: string; workEmail: string; employeeCode: string; sourceKey: string }[]; problems: string[] }
 
+function operationsTab(agencyId: string, tab: string): Raw {
+  const repo = operationalRepository(agencyId);
+  const prefix = `agency:${agencyId}:operations:`;
+  const res = resource(prefix + tab, () => {
+    if (tab === 'finance') return repo.list('invoices');
+    if (tab === 'my-tasks') return repo.list('work', { kind: 'task', mine: true });
+    if (tab === 'reports') return repo.list('work', { kind: 'report' });
+    return repo.list('projects');
+  });
+  const reload = html`<button class="btn" data-act="acct.refresh" data-prefix="${prefix}">Refresh</button>`;
+  if (res.status === 'loading') return loading();
+  if (res.status === 'error') return html`${alertBox('error', res.error || '')}${reload}`;
+  const rows = res.data!;
+  const projects = tab === 'projects';
+  let create: Raw | string = '';
+  if (projects) {
+    const clients = resource(`agency:${agencyId}:clients`, () =>
+      accountApi<{ clients: ClientRow[] }>(`/clients?agencyId=${agencyId}`));
+    const options = clients.data?.clients.filter(c => c.status === 'Active').map((c): [string,string] => [c.id,c.name]) || [];
+    if (clients.status === 'error') create = alertBox('error',clients.error || '');
+    else if (options.length) create = card('New project',html`<form data-submit="acct.project" data-agency="${agencyId}">
+      ${select({ label: 'Client', name: 'client', options, required: true, empty: 'Select client' })}
+      ${field({ label: 'Project name', name: 'name', required: true })}${formError()}
+      <button class="btn btn-primary" type="submit">Save draft</button></form>`);
+  }
+  const label = tab === 'finance' ? 'Invoices' : tab === 'reports' ? 'Reports' : tab === 'my-tasks' ? 'My Tasks' : 'Projects';
+  return html`${create}${card(label,html`
+    ${rows.length === 100 ? html`<p>Showing the latest 100 records.</p>` : ''}
+    ${rows.length ? html`<div class="list">${rows.map(row => html`<div class="list-row">
+      <span class="list-main">${row.name || row.title || row.phase}
+        <span class="muted small block">${row.period_start || row.service_on || ''}
+        ${row.gross_minor != null ? (row.currency + ' ' + (row.gross_minor / 100).toFixed(2)) : ''}</span></span>
+      ${statusBadge(row.state || row.status || 'draft')}
+      ${projects && row.status !== 'archived' ? html`<button class="btn btn-sm" data-act="acct.projectStatus"
+        data-agency="${agencyId}" data-id="${row.id}" data-active="${row.status === 'active' ? 'yes' : 'no'}">
+        ${row.status === 'active' ? 'Put on hold' : 'Activate'}</button>` : ''}
+    </div>`)}</div>` : html`<p>No records yet.</p>`}`, {actions: reload})}`;
+}
+
 function agencyAdminPage(me: AccountMe, agency: AgencyAccess, tab: string): Raw {
   const base = `#/agency/${agency.agencyId}`;
   const section = adminSections.find((item) => item[3] === tab);
@@ -378,6 +419,7 @@ function agencyAdminPage(me: AccountMe, agency: AgencyAccess, tab: string): Raw 
         <a class="btn" href="${base}/employees">Team</a> <a class="btn" href="${base}/clients">Clients</a>`) : ''}
       ${tab === 'settings' ? card('Account access', html`<p>${me.user.email}</p><a class="btn" href="#/account">My access</a>`)
         : tab === 'integrations' ? alertBox('info', 'GA4 and Google Search Console are planned after the core pilot.')
+        : accountConfig().operations ? operationsTab(agency.agencyId, tab)
         : alertBox('info', 'Secure project, task, billing and reporting storage is pending migration approval. Local preview data stays separate.')}
       ${tab === 'projects' ? html`<a class="btn" href="${base}/clients">Manage client access</a>` : ''}
     </div>`;
@@ -886,6 +928,24 @@ actions({
       invalidate(`agency:${form.dataset.agency}`);
       invalidate('me');
       toast('Access updated.', 'success');
+    });
+  },
+  'acct.project': async (el) => {
+    const form = el as HTMLFormElement;
+    const v = formValues(form);
+    const agency = form.dataset.agency!;
+    await submitting(form, async () => {
+      await operationalRepository(agency).createProject(v.client, requireText(v.name,'Enter the project name.','name'));
+      invalidate(`agency:${agency}:operations:`);
+      rerender();
+    });
+  },
+  'acct.projectStatus': async (el) => {
+    const agency = el.dataset.agency!;
+    await submitting(el, async () => {
+      await operationalRepository(agency).setStatus(el.dataset.id!,el.dataset.active === 'yes' ? 'hold' : 'active');
+      invalidate(`agency:${agency}:operations:`);
+      rerender();
     });
   },
   'acct.addClient': async (el) => {

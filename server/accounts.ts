@@ -1,6 +1,9 @@
 // Sutram account API (server only). Verifies the caller's Supabase session, checks
-// agency/client membership, then uses the service role for the write. The service-role
+// agency/client membership, then uses the service role for account administration.
+// Operational queries and commands always carry the caller's JWT. The service-role
 // key never leaves this module; the browser receives only the public URL and anon key.
+import { operations } from './operations.ts';
+
 type AccountEnv = Record<string, string | undefined>;
 type Fetcher = typeof fetch;
 type SessionUser = { id: string; email: string; token: string };
@@ -510,9 +513,21 @@ export function createAccountHandler(
     if (pathname === '/api/accounts/config' && req.method === 'GET') {
       if (mode === 'local') return response(200, { mode });
       if (!configured()) return getError(503, 'Production Supabase account services are not completely configured.');
-      return response(200, { mode, supabaseUrl: baseUrl, anonKey, environment });
+      return response(200, { mode, supabaseUrl: baseUrl, anonKey, environment,
+        ...(env.SUTRAM_OPERATIONS === 'enabled' ? { operations: true } : {}) });
     }
     if (!configured()) return getError(503, 'Supabase account services are not configured on this server.');
+
+    if (pathname === '/api/accounts/operations') {
+      if (mode !== 'production' || env.SUTRAM_OPERATIONS !== 'enabled') return getError(503, 'Operational storage is disabled.');
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = req.method === 'POST' ? await readBody(req, 131072) : {};
+        if (body instanceof Response) return body;
+        return await operations(req, body, (path, init) => supabase(path, init, user.token), user.id);
+      } catch { return getError(503, 'Operational storage is unavailable.'); }
+    }
 
     if (pathname === '/api/accounts/me' && req.method === 'GET') {
       try { return await me(req); } catch { return getError(503, 'Your account could not be loaded.'); }

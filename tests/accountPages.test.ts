@@ -22,6 +22,10 @@ g.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const headers = (init?.headers || {}) as Record<string, string>;
   apiCalls.push({ url, auth: headers.Authorization || '' });
   if (url === '/api/accounts/me') return Response.json(mePayload);
+  if (url.startsWith('/api/accounts/operations?')) {
+    return Response.json({ result: [{ id: AGENCY, name: '<Synthetic>', status: 'draft' }] });
+  }
+  if (url.startsWith('/api/accounts/clients?')) return Response.json({ clients: [{ id: AGENCY, name: 'Test', status: 'Active' }] });
   if (url.startsWith('/api/accounts/employees?agencyId=')) {
     return Response.json({ employees: [
       { id: 'e1', name: '<script>alert(1)</script>', department: 'SEO', designation: 'Executive', work_email: 'person@agency.test', employee_code: 'E-1', user_id: null, source_key: 'e-1' },
@@ -150,4 +154,22 @@ test('bulk import shows the target agency, record count and staging status, and 
   assert.match(page, /name="confirmAgency"/);
   assert.match(page, /are test records only/);
   ui.view[`acct-import-${AGENCY}`] = null;
+});
+
+test('enabled secure project page uses agency repository, escapes titles and preserves navigation', async () => {
+  signInAs(adminMe);
+  auth.configureAuth({ ...auth.accountConfig(), operations: true });
+  const page = 'agency/' + AGENCY + '/projects';
+  render(page);
+  await settle();
+  render(page);
+  await settle();
+  render(page);
+  await settle();
+  const result = render(page);
+  assert.match(result, /&lt;Synthetic&gt;/);
+  assert.match(result, /Save draft/);
+  assert.match(result, /Manage client access/);
+  assert.match(result, /Activate/);
+  assert.ok(apiCalls.some(call => call.url.includes('operations?agency=' + AGENCY + '&collection=projects')));
 });
