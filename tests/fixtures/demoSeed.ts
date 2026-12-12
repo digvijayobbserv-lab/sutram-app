@@ -230,7 +230,7 @@ export function buildDemoDB(realNow: Date = new Date()): DB {
     id: 'agency_fixture', createdAt: timestamp, updatedAt: timestamp, createdBy: null, updatedBy: null, agencyId: null,
     name: 'Fictional Test Agency', legalName: 'Fictional Test Agency Ltd', website: 'https://agency.example', industry: 'Test Data',
     administratorName: 'Test Administrator', workEmail: 'admin@sutram.demo', phone: '', country: 'India', timeZone: 'Asia/Kolkata',
-    currency: 'INR', logoDataUrl: '', plan: 'Trial', status: 'Active',
+    currency: 'INR', logoDataUrl: '', plan: 'Enterprise', status: 'Active',
   };
   fixture.agencies.push(agency);
   const prev = swapStore(new MemoryAdapter(), fixture);

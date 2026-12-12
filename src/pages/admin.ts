@@ -20,10 +20,12 @@ import type { User, RoleKey, Team, ID } from '../core/types.ts';
 const AGENCY_ROLES = (Object.keys(ROLE_LABELS) as RoleKey[]).filter((r) => ROLE_GROUP[r] !== 'client' && r !== 'platform_owner');
 
 // ---------------- Employees ----------------
+import { isDemoModeActive } from '../data/store.ts';
+
 export function employeesPage(ctx: Ctx): Raw {
   const { db, me, route } = ctx;
   const t = today();
-  const staff = db.users.filter((u) => !isClient(u) && (!me.agencyId || u.agencyId === me.agencyId));
+  const staff = db.users.filter((u) => !(u.role === 'super_admin' && !u.employeeCode) && !isClient(u) && (!me.agencyId || u.agencyId === me.agencyId));
   const rows = staff.map((u) => ({ u, w: userWorkload(db, u.id, t), projects: db.projects.filter((p) => Object.values(p.team).flat().includes(u.id)).length }));
   if (route.query.id && !document.querySelector('.modal')) {
     const id = route.query.id;
@@ -31,7 +33,7 @@ export function employeesPage(ctx: Ctx): Raw {
     history.replaceState(null, '', '#/admin/employees');
   }
   return html`<div class="page">${pageHeader('Employees', 'Everyone in the agency, their team and current workload.', can(me, 'create', 'users') ? html`<button class="btn btn-primary" data-act="user.new">${icon('plus', 14)} Add employee</button>` : '')}
-    ${db.agencies.find((agency) => agency.id === me.agencyId)?.name === 'Opositive' ? html`${rosterPanel(ctx)}${pilotPanel()}` : ''}
+    ${isDemoModeActive() ? html`${rosterPanel(ctx)}${pilotPanel()}` : ''}
     <div class="kpi-grid kpi-4">${kpi('Active employees', staff.filter((u) => u.active).length, { icon: 'users', tone: 'navy' })}${kpi('Executives', staff.filter((u) => u.active && ROLE_GROUP[u.role] === 'executive').length, { icon: 'user', tone: 'blue' })}${kpi('Team Leaders', staff.filter((u) => u.active && ROLE_GROUP[u.role] === 'lead').length, { icon: 'star', tone: 'violet' })}${kpi('With overdue work', rows.filter((r) => r.w.overdue).length, { icon: 'warning', tone: 'amber' })}</div>
     ${card('', dataTable({
       id: 'employees', rows, rowKey: (r) => r.u.id, rowAct: 'emp.open', exportName: 'employees', defaultSort: 'name',

@@ -16,6 +16,8 @@ export function parsePilot(value:unknown, expectedCount = 5): PilotClient[] {
     return {name:c.name,brand:c.brand,service:c.service,tasks};
   });
 }
+import { projectLimit } from '../core/trial.ts';
+
 export function importPilot(actorId:ID,value:unknown,password:string,options: { allowAppend?: boolean } = {}): {clients:number;tasks:number} {
   const allowAppend = options.allowAppend === true;
   const clients=parsePilot(value, allowAppend ? 1 : 5);
@@ -23,6 +25,9 @@ export function importPilot(actorId:ID,value:unknown,password:string,options: { 
   return transact(db=>{
     const actor=db.users.find(u=>u.id===actorId&&u.active&&u.role==='super_admin'&&u.agencyId);
     if(!actor || db.agencies.find(a=>a.id===actor.agencyId)?.name !== 'Opositive') throw new AppError('The private Opositive pilot import is available only after selecting the registered Opositive agency workspace.','forbidden');
+    const agency = db.agencies.find((a) => a.id === actor.agencyId)!;
+    const used = db.projects.filter((p) => p.agencyId === agency.id && p.status === 'Active').length;
+    if (used + clients.length > projectLimit(agency.plan)) throw new AppError('Import exceeds the active project limit.');
     const hasAgencyData=(rows:{agencyId?:ID|null}[])=>rows.some(row=>row.agencyId===actor.agencyId);
     if (!allowAppend && (hasAgencyData(db.companies)||hasAgencyData(db.projects)||hasAgencyData(db.tasks)||hasAgencyData(db.invoices)||db.users.some(u=>u.agencyId===actor.agencyId&&u.id!==actor.id))) throw new AppError('Pilot import requires an empty Opositive workspace with only its agency administrator. It never overwrites records.');
     if (allowAppend && (!db.projects.some((project) => project.agencyId === actor.agencyId && project.demo) || clients.some((client) => db.companies.some((company) => company.agencyId === actor.agencyId && company.name.toLowerCase() === client.brand.toLowerCase())))) {

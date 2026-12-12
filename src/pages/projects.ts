@@ -24,6 +24,8 @@ import { reportsSection } from './reports.ts';
 import { billingSection } from './finance.ts';
 import { putFile, openStoredFile, fmtSize } from '../app/files.ts';
 
+import { projectLimit } from '../core/trial.ts';
+
 const vs = () => viewState('projects', { view: 'table' as 'table' | 'cards', group: false, scope: 'active' as 'active' | 'onboarding' | 'inactive' | 'all' });
 
 function rowData(db: DB, p: Project) {
@@ -40,6 +42,8 @@ export function projectsPage(ctx: Ctx): Raw {
   const s = vs();
   s.scope = (ctx.route.query.scope as typeof s.scope) || 'active';
   const all = projectsFor(db, me);
+  const agency = db.agencies.find((a) => a.id === me.agencyId);
+  const limit = agency ? projectLimit(agency.plan) : Infinity;
   const scoped = all.filter((p) =>
     s.scope === 'all' ? true : s.scope === 'active' ? p.status === 'Active' || p.status === 'On Hold' : s.scope === 'onboarding' ? p.status === 'Draft' || p.status === 'Pending Approval' : p.status === 'Inactive' || p.status === 'Archived',
   );
@@ -87,7 +91,7 @@ export function projectsPage(ctx: Ctx): Raw {
   } else body = dataTable(opts);
 
   return html`<div class="page">
-    ${pageHeader('Projects', `${all.length} projects you can access`, can(me, 'create', 'projects') ? html`${aiOnboardEntry()} <a class="btn" href="#/projects/new">${icon('plus', 16)} Manual onboarding</a>` : '')}
+    ${pageHeader('Projects', me.role === 'super_admin' && Number.isFinite(limit) ? `${all.filter((p) => p.status === 'Active').length} of ${limit} active projects` : `${all.length} projects you can access`, can(me, 'create', 'projects') ? html`${aiOnboardEntry()} <a class="btn" href="#/projects/new">${icon('plus', 16)} Manual onboarding</a>` : '')}
     ${tabs([
       { id: 'active', label: 'Active', href: '#/projects', count: count((p) => p.status === 'Active' || p.status === 'On Hold') },
       { id: 'onboarding', label: 'Onboarding', href: '#/projects', count: count((p) => p.status === 'Draft' || p.status === 'Pending Approval') },

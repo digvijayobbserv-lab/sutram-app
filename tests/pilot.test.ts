@@ -15,13 +15,22 @@ const input: RegisterAgencyInput = {
   timeZone: 'Asia/Kolkata', currency: 'INR', logoDataUrl: '', plan: 'Trial', status: 'Active', localPassword: 'local-rehearsal-password',
 };
 
+test('a legacy bulk import cannot exceed the trial limit', () => {
+  configureStore(new MemoryAdapter(), createEmptyPlatformDB);
+  const owner = initializeLocalPlatformOwner('Test Owner', 'owner@example.com', 'local-test-only');
+  const agency = registerAgency(owner.id, input);
+  const admin = getDB().users.find((user) => user.agencyId === agency.id)!;
+  assert.throws(() => importPilot(admin.id, fixtures, 'local-test-only'), /active project limit/);
+  assert.equal(getDB().projects.length, 0);
+});
+
 test('private pilot is separate, Opositive-only and requires its selected workspace', () => {
   const adapter = new MemoryAdapter(); configureStore(adapter, createEmptyPlatformDB);
   const platformAdmin = initializeLocalPlatformOwner('Platform Admin', 'platform@example.com', 'only-local-test-password');
   const otherAgency = registerAgency(platformAdmin.id, { ...input, name: 'Other Agency', legalName: 'Other Ltd', workEmail: 'other@agency.example' });
   const otherAdmin = getDB().users.find((user) => user.agencyId === otherAgency.id)!;
   assert.throws(() => importPilot(otherAdmin.id, fixtures, 'pilot-test-secret'));
-  const agency = registerAgency(platformAdmin.id, input);
+  const agency = registerAgency(platformAdmin.id, { ...input, plan: 'Enterprise' });
   const admin = getDB().users.find((user) => user.agencyId === agency.id)!;
   importRoster(admin.id, [{ name: 'Private Test', team: 'scrub', jobTitle: 'Analyst', officialEmail: 'test@scrub.example' }]);
   assert.throws(() => importPilot(admin.id, fixtures, '1234567'), /8 characters/);

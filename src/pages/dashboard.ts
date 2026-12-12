@@ -56,6 +56,12 @@ export function dashboardPage(ctx: Ctx): Raw {
   if (ROLE_GROUP[me.role] === 'executive') return executiveDashboard(ctx);
   const month = route.query.month || 'open';
   const projects = projectsFor(db, me);
+  if (me.role === 'super_admin' && !projects.length) {
+    return html`<div class="page">${pageHeader('Overview', 'Your agency has no projects yet.')}
+      ${card('Get started', html`<p>Add your team and create your first project. Use fictional data only in this local preview.</p>
+        <a class="btn btn-primary" href="#/projects">Open Projects</a> <a class="btn" href="#/admin/employees">Manage Team</a>`)}
+    </div>`;
+  }
   const pids = new Set(projects.map((p) => p.id));
   const tasks = tasksFor(db, me);
   const t = today();
@@ -133,7 +139,7 @@ export function dashboardPage(ctx: Ctx): Raw {
         const od = deps.filter((d) => depIsOverdue(d, t)).sort((a, b) => depDelayDays(b, t) - depDelayDays(a, t));
         return od.length ? html`<div class="list">${od.slice(0, 7).map((d) => html`<a class="list-row" href="#/dependencies?id=${d.id}"><span class="mono small">${d.code}</span><span class="list-main">${d.description}<span class="muted small"> · ${projectName(db, d.projectId)} · ${d.responsibleParty}</span></span>${badge(`${depDelayDays(d, t)}d late`, 'red')}</a>`)}</div>` : empty('No overdue dependencies', '', '', 'check');
       })(), { pad: false })}
-      ${card('Recent activity', html`<div class="list">${db.activity.filter((a) => !a.projectId || pids.has(a.projectId)).slice(0, 8).map((a) => html`<div class="list-row"><span class="list-main"><strong>${db.users.find((u) => u.id === a.userId)?.name || 'System'}</strong> ${a.action.toLowerCase()}<span class="muted small"> ${a.details ? '· ' + a.details : ''}</span></span><span class="muted small nowrap">${timeAgo(a.at)}</span></div>`)}</div>`, { pad: false, actions: can(me, 'view', 'activity') ? linkTo('#/admin/activity', 'All activity') : '' })}
+      ${card('Recent activity', html`<div class="list">${db.activity.filter((a) => a.projectId ? pids.has(a.projectId) : db.users.some((u) => u.id === a.userId && u.agencyId === me.agencyId)).slice(0, 8).map((a) => html`<div class="list-row"><span class="list-main"><strong>${db.users.find((u) => u.id === a.userId)?.name || 'System'}</strong> ${a.action.toLowerCase()}<span class="muted small"> ${a.details ? '· ' + a.details : ''}</span></span><span class="muted small nowrap">${timeAgo(a.at)}</span></div>`)}</div>`, { pad: false, actions: can(me, 'view', 'activity') ? linkTo('#/admin/activity', 'All activity') : '' })}
     </div>
   </div>`;
 }

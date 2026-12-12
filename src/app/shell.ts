@@ -12,6 +12,8 @@ import { timeAgo } from '../core/util.ts';
 import type { User } from '../core/types.ts';
 import { isDemoModeActive, isLocalDemoHost, resetLocalDemoStorage, selectLocalDemoMode } from '../data/store.ts';
 
+import { adminSections } from '../core/trial.ts';
+
 interface NavItem {
   label: string;
   href: string;
@@ -113,6 +115,9 @@ function sidebar(u: User, path: string): Raw {
     ? html`<div class="nav-section"><div class="nav-heading">Platform</div>${navLink('Agency Master', '#/platform/agencies', 'building', path.startsWith('platform/agencies'))}</div>`
     : client
     ? html`<div class="nav-section">${CLIENT_NAV.filter((i) => !i.adminOnly || u.role === 'client_admin').map((i) => navLink(i.label, i.href, i.icon, activeMatch(path, i.match), counts[i.match]))}</div>`
+    : u.role === 'super_admin' && !isDemoModeActive()
+    ? html`<div class="nav-section">${adminSections.map(([label, ic, target]) =>
+        navLink(label, '#/' + target, ic, activeMatch(path, target.split('/')[0] === 'admin' ? target : target.split('/')[0]), counts[target]))}</div>`
     : AGENCY_NAV.map((s) => {
         const items = s.items.filter((i) => can(u, 'view', i.module) && (!i.show || i.show(u)));
         if (!items.length) return '';

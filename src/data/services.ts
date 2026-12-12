@@ -472,8 +472,16 @@ function upsertDraftSow(db: DB, actorId: ID, p: Project, ds: SowDeliverable[], n
   return draft;
 }
 
+import { projectLimit } from '../core/trial.ts';
+
 export function projectActivationIssues(db: DB, p: Project): string[] {
   const issues: string[] = [];
+  const agency = db.agencies.find((a) => a.id === p.agencyId);
+  if (agency && p.status !== 'Active') {
+    const limit = projectLimit(agency.plan);
+    const used = db.projects.filter((q) => q.agencyId === agency.id && q.status === 'Active' && q.id !== p.id).length;
+    if (used >= limit) issues.push(`Your ${agency.plan} plan allows ${limit} active projects. Put a project on hold to free a slot.`);
+  }
   if (!p.productName || !p.website || !p.industry || !p.startDate || !p.country) issues.push('Basic information is incomplete.');
   if (!p.contacts.length) issues.push('At least one client point of contact is required.');
   if (!p.team.accountManagerId) issues.push('An Account Manager must be assigned.');
@@ -511,6 +519,7 @@ export function approveProject(actorId: ID, projectId: ID, approve: boolean, not
     const a = actorOf(db, actorId);
     assertCan(a, approve ? 'approve' : 'reject', 'projects');
     const p = projectOf(db, projectId);
+    assertSameAgency(a, p);
     req(p.status === 'Pending Approval', 'Only projects pending approval can be approved or returned.');
     if (approve) {
       const issues = projectActivationIssues(db, p);
@@ -562,7 +571,8 @@ export function setProjectStatus(actorId: ID, projectId: ID, status: 'On Hold' |
     if (status === 'Active') {
       req(p.status === 'On Hold' || p.status === 'Inactive', 'Use the approval workflow to activate a draft project.');
       req(p.approvedAt, 'This project has never been approved; submit it for approval.');
-      req(!projectActivationIssues(db, p).length, 'Mandatory onboarding information is missing.');
+      const issues = projectActivationIssues(db, p);
+      req(!issues.length, issues.join(' '));
     }
     const prev = p.status;
     p.status = status;

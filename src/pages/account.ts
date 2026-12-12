@@ -49,6 +49,8 @@ const EMPLOYEE_ROLES = [
 ] as const;
 const CLIENT_ROLES = ['client_admin', 'client_viewer'] as const;
 const PENDING_REGISTRATION_KEY = 'sutram.pending.registration';
+import { adminSections, projectLimit } from '../core/trial.ts';
+
 const roleLabel = (role: string) => (ROLE_LABELS as Record<string, string>)[role] || role;
 const roleOptions = (roles: readonly string[]): [string, string][] => roles.map((role) => [role, roleLabel(role)]);
 const dateText = (value: string | null | undefined) => value ? new Date(value).toLocaleString() : '—';
@@ -176,7 +178,7 @@ function loginPage(portal: Portal): Raw {
         ${field({ label: 'Password', name: 'password', type: 'password', required: true })}
         <div class="row-between"><label class="check"><input type="checkbox" name="remember"><span>Keep me signed in on this device</span></label><a class="link small" role="button" tabindex="0" data-act="acct.forgot">Forgot password?</a></div>
         ${formError()}<button class="btn btn-primary btn-block" type="submit">Sign in</button>
-        ${s.portal === 'agency' ? html`<p class="muted small">New agency? <a class="link" href="#/register">Register your agency</a>. Employees and clients join by invitation from their agency.</p>` : ''}
+        ${s.portal === 'agency' ? html`<p class="muted small">New agency? <a class="link" href="#/register">Register your agency for a Free Trial</a>. Employees and clients join by invitation from their agency.</p>` : ''}
         ${s.portal === 'owner' ? html`<p class="muted small"><a class="link" href="#/login">← Agency and client sign-in</a></p>` : ''}
       </form>
     </section>
@@ -207,7 +209,8 @@ function registerPage(): Raw {
   if (s.step === 'website') {
     return html`<div class="login">${brandPanel('Register your agency', 'Start with your website. Sutram can suggest your agency details for you to review.')}
       <section class="login-panel"><form class="login-card" data-submit="acct.registerResearch" novalidate>${header}
-        <h2>Register your agency</h2>
+        <h2>Start Free Trial</h2>
+        <p>After verification and approval, start with an empty agency and up to ${projectLimit('Trial')} active projects. No sample data is added.</p>
         <p class="muted">Enter your agency website. AI research reads public pages only and suggests details with source quotes; every value stays editable.</p>
         ${field({ label: 'Agency website', name: 'website', type: 'url', value: s.website, placeholder: 'https://youragency.com', required: true })}
         ${s.researchError ? alertBox('warning', s.researchError) : ''}
@@ -292,12 +295,11 @@ function accountShell(me: AccountMe, route: Route, content: Raw): Raw {
     <aside class="${cx('sidebar', ui.mobileNav && 'open')}" aria-label="Main navigation">
       <div class="brand"><a href="#/account" class="brand-link">${logoMark(30)}<span class="brand-text"><span class="brand-name">Sutram</span><span class="brand-tag">Secure accounts</span></span></a></div>
       <nav class="nav">
-        <div class="nav-section">${link('My access', '#/account', 'user', path === 'account')}</div>
+        ${!adminAgencies.length ? html`<div class="nav-section">${link('My access', '#/account', 'user', path === 'account')}</div>` : ''}
         ${me.platformOwner ? html`<div class="nav-section"><div class="nav-heading">Platform</div>${link('Agency Master', '#/platform/agencies', 'building', path.startsWith('platform'))}</div>` : ''}
         ${adminAgencies.map((a) => html`<div class="nav-section"><div class="nav-heading">${a.agencyName}</div>
-          ${link('Employee Master', `#/agency/${a.agencyId}/employees`, 'users', path === `agency/${a.agencyId}/employees`)}
-          ${link('Invitations', `#/agency/${a.agencyId}/invitations`, 'send', path === `agency/${a.agencyId}/invitations`)}
-          ${link('Clients', `#/agency/${a.agencyId}/clients`, 'building', path === `agency/${a.agencyId}/clients`)}</div>`)}
+          ${adminSections.map(([label, ic, , tab]) => link(label, `#/agency/${a.agencyId}/${tab}`, ic,
+            route.parts[1] === a.agencyId && (route.parts[2] === tab || (tab === 'employees' && ['clients', 'invitations'].includes(route.parts[2])))))}</div>`)}
       </nav>
     </aside>${ui.mobileNav ? html`<div class="scrim" data-act="shell.mobile"></div>` : ''}
     <div class="main">
@@ -325,7 +327,7 @@ function homePage(me: AccountMe): Raw {
     ${me.platformOwner ? card('Sutram platform', html`<p>You are a Sutram Product Owner.</p><a class="btn btn-primary" href="#/platform/agencies">Open Agency Master</a>`) : ''}
     ${activeAgencies.length ? card('Agency access', html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Agency</th><th>Role</th><th>Department</th><th>Status</th><th></th></tr></thead><tbody>
       ${activeAgencies.map((a) => html`<tr><td class="strong">${a.agencyName}</td><td>${roleLabel(a.role)}</td><td>${a.department || '—'}</td><td>${statusBadge(a.agencyStatus)}</td>
-        <td>${a.role === 'super_admin' && a.agencyStatus === 'Active' ? html`<a class="btn btn-sm" href="#/agency/${a.agencyId}/employees">Manage team</a>` : ''}</td></tr>`)}
+        <td>${a.role === 'super_admin' && a.agencyStatus === 'Active' ? html`<a class="btn btn-sm" href="#/agency/${a.agencyId}/overview">Open workspace</a> <a class="btn btn-sm" href="#/agency/${a.agencyId}/employees">Manage team</a>` : ''}</td></tr>`)}
     </tbody></table></div>`) : ''}
     ${activeClients.length ? card('Client portal access', html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Company</th><th>Agency</th><th>Role</th><th>Status</th></tr></thead><tbody>
       ${activeClients.map((c) => html`<tr><td class="strong">${c.clientName}</td><td>${c.agencyName}</td><td>${roleLabel(c.role)}</td><td>${statusBadge(c.clientStatus || c.status)}</td></tr>`)}
@@ -368,6 +370,18 @@ interface ImportPreview { fileName: string; rows: { name: string; department: st
 
 function agencyAdminPage(me: AccountMe, agency: AgencyAccess, tab: string): Raw {
   const base = `#/agency/${agency.agencyId}`;
+  const section = adminSections.find((item) => item[3] === tab);
+  if (section && tab !== 'employees') {
+    const title = section[0];
+    return html`<div class="page">${pageHeader(title, agency.agencyName)}
+      ${tab === 'overview' ? card('Agency workspace', html`<p>Manage your team, invitations and client access here.</p>
+        <a class="btn" href="${base}/employees">Team</a> <a class="btn" href="${base}/clients">Clients</a>`) : ''}
+      ${tab === 'settings' ? card('Account access', html`<p>${me.user.email}</p><a class="btn" href="#/account">My access</a>`)
+        : tab === 'integrations' ? alertBox('info', 'GA4 and Google Search Console are planned after the core pilot.')
+        : alertBox('info', 'Secure project, task, billing and reporting storage is pending migration approval. Local preview data stays separate.')}
+      ${tab === 'projects' ? html`<a class="btn" href="${base}/clients">Manage client access</a>` : ''}
+    </div>`;
+  }
   const nav = tabs([
     { id: 'employees', label: 'Employee Master', href: `${base}/employees` },
     { id: 'invitations', label: 'Invitations', href: `${base}/invitations` },
@@ -503,7 +517,7 @@ export function accountView(route: Route): { page: Raw; title: string } {
   } else if (section === 'agency' && id) {
     const agency = me.agencies.find((a) => a.agencyId === id && a.role === 'super_admin' && a.status === 'active' && a.agencyStatus === 'Active');
     if (agency) {
-      page = agencyAdminPage(me, agency, ['employees', 'invitations', 'clients'].includes(tab) ? tab : 'employees');
+      page = agencyAdminPage(me, agency, ['invitations', 'clients'].includes(tab) || adminSections.some((item) => item[3] === tab) ? tab : 'overview');
       title = agency.agencyName;
     } else {
       page = html`<div class="page">${alertBox('error', 'You do not have Super Admin access to this agency.')}</div>`;

@@ -1,6 +1,23 @@
 # Sutram 2.0 — implementation backlog (use in VS Code Copilot / Antigravity)
 Status: V4 is a local rehearsal only. All phases below are target requirements unless explicitly noted. Start from your actual latest Git branch; do not overwrite unshared website-autofill changes. Preserve official logo, red/black/white/silver theme, public pages, existing nine-step workflow. Implement one phase at a time, inspect actual code, show plan, test and commit; no fake success, no secret or private data in public assets. Stop if a dependency or security gate fails.
 
+## Agency pilot priorities (12 December 2026)
+
+These priorities supersede earlier showcase milestones. Preserve the previous simulation separately.
+
+- [x] Preserve branding at sutram-pre-pilot-v1 and work locally on feature/agency-pilot.
+- [x] Free Trial registration, empty agency, eight Super Admin sections and a configurable three-active-project cap in local operations. Secure accounts retain email verification and platform approval.
+- [ ] Prepare local Supabase migrations and isolation tests for clients, contracts, SOW, monthly plans, teams, tasks, dependencies, QA, evidence, billing schedules, invoices, payments, delivery history and client reports. Enforce the cap transactionally on activation and resumption. Test concurrent requests and agency/client boundaries. Obtain approval before applying migrations.
+- [ ] Prioritize finance. Validate pre/post, split, setup, combined, milestone and amended billing on the backend. Run scheduled and dependency-triggered checks with duplicate protection. Keep advances independent of unrelated work. Draft, notify Finance, require approval or explicit auto-issue authority, number PDFs, publish to the correct portal and send authorized Brevo notices and reminders only.
+- [ ] Verify anonymized INR billing cases with synthetic tests. Split 100000 equally at advance and service day 30 with 15 days credit and renewal review. Combine 30000 setup and 65000 recurring plus applicable taxes, resolve commencement conflicts, then bill after each 30 days with 15 days credit. Split 120000 plus 18% GST equally with 7 days credit, confirm the post date and exclude unapproved extras.
+- [ ] Build ledger-based Finance filters by client, month and custom dates. Cover retainers, expected, pre/post, unbilled, blocked dependencies, invoiced, received, overdue, outstanding, TDS and renewals. Fix Send Payment with service period, dependencies, taxable amount, GST, TDS, payable, received, due date, balance, PDF and UTR/date/amount/receipt submission. Require verified reconciliation.
+- [ ] Extract website and signed contract data only through authorized private processing. Include scans, tables, annexures, page evidence, missing terms and conflicts. Review client and legal details, dates, POCs, deliverables, quantities, costs, taxes, credit and approvals before generating SOW, weekly/monthly plans, teams and schedules. Never send private contracts or employee data to free-tier Gemini.
+- [ ] Add reusable Reddit and SEO/GEO teams with strategy/COD, channel executives, writing, account management and lead, operations, client primary POC and finance lead/executive. Include outreach, backlinks and technical POC for SEO/GEO. Reuse identities and match approved staff by role, skills, availability and workload.
+- [ ] Owner and authorized COD views need weekly, monthly and custom historical comparisons, verified imports, date-adjusted targets vs QA-approved work, overdue tasks, client/agency blockers, rework, backlog, workload and On Track / At Risk / Off Track status.
+- [ ] Reuse Gemini with rules fallback for permitted research, planning, matching, dependencies, recovery, exceptions, summaries and reporting. Keep permissions, metrics, triggers and amounts deterministic. Follow the core pilot with GA4 and GSC.
+
+No real onboarding, imports, outbound invitations, invoice sends, public deployment or remote pushes during this review.
+
 ## Current architecture checkpoint (2026-12)
 - [x] Sutram is the independent product; Opositive is shown only in its separately initialized local simulation workspace, not in public/login branding or a fresh regular workspace.
 - [x] Regular local workspace starts with zero agencies and no fictional operational data. First-run creates only a local Sutram Product Owner.

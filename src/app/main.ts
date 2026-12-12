@@ -13,7 +13,7 @@ import { clearFiles } from './files.ts';
 import { isClient, can, ROLE_GROUP } from '../core/permissions.ts';
 import type { Ctx } from '../pages/common.ts';
 import { forbidden, notFound } from '../pages/common.ts';
-import { loginPage, productOwnerLoginPage, presentationPage } from '../pages/login.ts';
+import { trialPage, loginPage, productOwnerLoginPage, presentationPage } from '../pages/login.ts';
 import { dashboardPage, managementPage } from '../pages/dashboard.ts';
 import { projectsPage, projectWorkspace } from '../pages/projects.ts';
 import { onboardingPage } from '../pages/onboarding.ts';
@@ -63,6 +63,9 @@ function agencyRoute(ctx: Ctx): Raw {
   const [a, b, c] = parts;
   switch (a) {
     case undefined: case 'dashboard': return ctx.me.role === 'finance_exec' ? outstandingPage(ctx) : dashboardPage(ctx);
+    case 'integrations': return ctx.me.role === 'super_admin'
+      ? html`<div class="page"><h1>Integrations</h1><div class="card card-body">GA4 and Google Search Console are planned after the core pilot. No analytics accounts are connected here.</div></div>`
+      : forbidden();
     case 'management': return managementPage(ctx);
     case 'projects':
       if (b === 'new') return onboardingPage(ctx, null);
@@ -204,6 +207,13 @@ function render() {
       restore(focus);
       return;
     }
+    if (route.path === 'register') {
+      document.title = 'Free Trial | Sutram';
+      app.innerHTML = trialPage().s;
+      modalRoot.innerHTML = '';
+      restore(focus);
+      return;
+    }
     if (route.path !== 'login') {
       history.replaceState(null, '', '#/login');
     }
@@ -213,7 +223,7 @@ function render() {
     restore(focus);
     return;
   }
-  if (route.path === 'login') {
+  if (route.path === 'login' || route.path === 'register') {
     history.replaceState(null, '', u.role === 'platform_owner' ? '#/platform/agencies' : isClient(u) ? '#/client' : '#/');
     return render();
   }

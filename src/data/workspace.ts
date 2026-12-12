@@ -69,6 +69,25 @@ export function registerAgency(actorId: string, input: RegisterAgencyInput): Age
     if (!actor || actor.role !== 'platform_owner' || actor.agencyId) {
       throw new AppError('Only the Sutram Product Owner can register agencies.', 'forbidden');
     }
+    return createAgency(db, actorId, input);
+  });
+}
+
+// Local rehearsal only. Self-registration cannot select a plan or grant platform access.
+export function registerLocalTrial(input: Pick<RegisterAgencyInput, 'name' | 'website' | 'administratorName' | 'workEmail' | 'phone' | 'localPassword'>): User {
+  return transact((db) => {
+    const adminId = uid('agency_admin');
+    const agency = createAgency(db, adminId, {
+      name: input.name, legalName: input.name, website: input.website, industry: 'Agency',
+      administratorName: input.administratorName, workEmail: input.workEmail, phone: input.phone,
+      localPassword: input.localPassword, logoDataUrl: '', country: 'India', currency: 'INR',
+      timeZone: 'Asia/Kolkata', plan: 'Trial', status: 'Active',
+    }, adminId);
+    return db.users.find((u) => u.agencyId === agency.id && u.id === adminId)!;
+  });
+}
+
+function createAgency(db: DB, actorId: string, input: RegisterAgencyInput, adminId = uid('agency_admin')): Agency {
     const required: ['name' | 'legalName' | 'industry' | 'administratorName' | 'country' | 'timeZone' | 'currency', string][] = [
       ['name', 'Agency name'], ['legalName', 'Legal company name'], ['industry', 'Industry'],
       ['administratorName', 'Administrator name'], ['country', 'Country'], ['timeZone', 'Time zone'],
@@ -133,7 +152,7 @@ export function registerAgency(actorId: string, input: RegisterAgencyInput): Age
       status: input.status,
     };
     const administrator: User = {
-      id: uid('agency_admin'),
+      id: adminId,
       createdAt: t,
       updatedAt: t,
       createdBy: actorId,
@@ -157,5 +176,4 @@ export function registerAgency(actorId: string, input: RegisterAgencyInput): Age
     db.agencies.push(agency);
     db.users.push(administrator);
     return agency;
-  });
 }

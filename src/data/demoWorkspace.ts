@@ -50,7 +50,7 @@ function recordAgency(db: DB, at: string): { agency: Agency; admin: User } {
     timeZone: 'Asia/Kolkata',
     currency: 'INR',
     logoDataUrl: '',
-    plan: 'Trial',
+    plan: 'Enterprise',
     status: 'Active',
   };
   const platform: User = {

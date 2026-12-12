@@ -5,12 +5,13 @@ import { cx } from '../ui/html.ts';
 import { actions, viewState, rerender, startSession, navigate, toast, openModal, modalShell, formValues, attempt, db } from '../app/core.ts';
 import { login, requestPasswordReset } from '../data/services.ts';
 import { isClient } from '../core/permissions.ts';
-import { initializeLocalPlatformOwner } from '../data/workspace.ts';
+import { projectLimit } from '../core/trial.ts';
+import { initializeLocalPlatformOwner, registerLocalTrial } from '../data/workspace.ts';
 import { alertBox, field, formError } from '../ui/components.ts';
 import { createLocalDemoDB } from '../data/demoWorkspace.ts';
 import { createShowcaseDB } from '../data/showcase.ts';
 import {
-  DEMO_STORAGE_KEY, LocalStorageAdapter, isLocalDemoHost, localDemoExists,
+  isDemoModeActive, DEMO_STORAGE_KEY, LocalStorageAdapter, isLocalDemoHost, localDemoExists,
   hasLocalDemoStore, selectLocalDemoMode,
 } from '../data/store.ts';
 
@@ -67,6 +68,25 @@ function readJsonFile(form: HTMLFormElement, name: string): Promise<unknown> {
   });
 }
 
+export function trialPage(): Raw {
+  if (!isLocalDemoHost() || isDemoModeActive()) return loginPage();
+  return html`<div class="login"><section class="login-brand"><div class="login-brand-inner">
+    <div class="login-logo">${logoFull()}</div><h1>Free Trial</h1>
+    <p>Start with an empty workspace and up to ${projectLimit('Trial')} active projects.</p>
+    </div></section><section class="login-panel">
+    <form class="login-card" data-submit="login.trial">
+      <a href="#/login" class="link">Back to sign in</a><h2>Create your agency</h2>
+      ${alertBox('warning', 'Local preview only. Use fictional details and a disposable password. This browser stores them in plain text.')}
+      ${field({ label: 'Agency name', name: 'name', required: true })}
+      ${field({ label: 'Agency website', name: 'website', type: 'url', required: true, placeholder: 'https://agency.example' })}
+      ${field({ label: 'Administrator name', name: 'administratorName', required: true })}
+      ${field({ label: 'Work email', name: 'workEmail', type: 'email', required: true })}
+      ${field({ label: 'Phone', name: 'phone', required: true })}
+      ${field({ label: 'Test password (8+ characters)', name: 'localPassword', type: 'password', required: true })}
+      ${formError()}<button class="btn btn-primary btn-block" type="submit">Start Free Trial</button>
+    </form></section></div>`;
+}
+
 export function loginPage(): Raw {
   const s = st();
   const portals: [Portal, string, string][] = [
@@ -99,6 +119,7 @@ export function loginPage(): Raw {
           <button type="button" class="icon-btn" data-act="login.toggle" aria-label="${s.show ? 'Hide password' : 'Show password'}">${icon(s.show ? 'eyeOff' : 'eye', 16)}</button></div></div>
         <div class="row-between"><label class="check"><input type="checkbox" name="remember" checked><span>Remember me</span></label><a href="#/login" class="link small" data-act="login.forgot">Forgot password?</a></div>
         ${formError()}<button class="btn btn-primary btn-block" type="submit">Sign in</button>
+        ${s.portal === 'agency' && isLocalDemoHost() && !isDemoModeActive() ? html`<a href="#/register" class="btn btn-block">Start Free Trial</a>` : ''}
         <p class="muted small">Local rehearsal authentication only. Account data and workspace selection are stored in this browser; this is not secure tenant isolation. Production authentication and database-enforced access control are a separate, unverified backend phase.</p>
       </form>
     </section>
@@ -193,6 +214,19 @@ actions({
       startSession(user.id, true);
       navigate('#/platform/agencies');
     }, f);
+  },
+  'login.trial': (el) => {
+    const form = el as HTMLFormElement;
+    attempt(() => {
+      if (!isLocalDemoHost() || isDemoModeActive()) throw new Error('Exit the simulation before registering.');
+      const v = formValues(form);
+      const user = registerLocalTrial({
+        name: v.name, website: v.website, administratorName: v.administratorName,
+        workEmail: v.workEmail, phone: v.phone, localPassword: v.localPassword,
+      });
+      startSession(user.id, false);
+      navigate('#/');
+    }, form);
   },
   'login.submit': (el) => {
     const f = el as HTMLFormElement;
