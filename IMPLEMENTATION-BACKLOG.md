@@ -4,7 +4,7 @@
 
 - [x] A. Inspect local checkpoint and staging API metadata. Add and test local 009 and 010 foundations. Keep hosted changes on hold.
 - [x] A. Read-only hosted catalog and grant checks passed. Manual staging backup, checksums and isolated PostgreSQL 17 restore verified. See the [Milestone A recovery report](docs/MILESTONE-A-RECOVERY.md) for coverage, limitations and the approval gate.
-- [ ] B. After separate approval validate 004?007, 009 and 010 in staging. Run multi-session races and real gateway tests. Exclude optional 008 until independently authorized.
+- [x] B. Installed 004?007, 009 and 010 on staging in one transaction and verified tenant security, live gateway behavior, capacity races and financial reconciliation. [Hosted evidence](docs/MILESTONE-B-STAGING.md). Keep 008 and the application switch off pending separate approval.
 - [ ] C. Connect owner entitlements and trial expiry, service catalogue, private contract review, centralized research and dynamic workflows. Enforce one active client on commercial trial and up to three on authorized pilot independently of projects.
 - [ ] D. Connect employee capacity, recurring tasks, dependencies and approvals.
 - [ ] E. Complete delivery metrics, finance automation and verified payment portal.
