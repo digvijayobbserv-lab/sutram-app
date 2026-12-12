@@ -1,3 +1,5 @@
+> Historical Step 3 interface notes. Use the [V5.0 staging gates and migration order](SUTRAM-MASTER-ROADMAP.md) for all new work.
+
 # Step 3 operational storage
 
 ## Current boundary

@@ -1,3 +1,19 @@
+# Sutram implementation backlog
+
+[Master roadmap and staging readiness](docs/SUTRAM-MASTER-ROADMAP.md) governs priorities. Earlier checklists below are historical context.
+
+- [x] A. Inspect local checkpoint and staging API metadata. Add and test local 009 and 010 foundations. Keep hosted changes on hold.
+- [ ] A. Obtain read-only catalog and recovery visibility. Verify installed versions, grants, policies, backups and restore evidence before requesting installation.
+- [ ] B. After separate approval validate 004?007, 009 and 010 in staging. Run multi-session races and real gateway tests. Exclude optional 008 until independently authorized.
+- [ ] C. Connect owner entitlements and trial expiry, service catalogue, private contract review, centralized research and dynamic workflows. Enforce one active client on commercial trial and up to three on authorized pilot independently of projects.
+- [ ] D. Connect employee capacity, recurring tasks, dependencies and approvals.
+- [ ] E. Complete delivery metrics, finance automation and verified payment portal.
+- [ ] F. Demonstrate one evidence-backed growth proposal without changing confirmed revenue.
+- [ ] G. Browser-test both isolated presentation scenarios and create the rehearsal restore tag.
+- [ ] H. Keep later commercial and meeting capabilities deferred.
+
+## Archived planning notes
+
 # Sutram 2.0 — implementation backlog (use in VS Code Copilot / Antigravity)
 Status: V4 is a local rehearsal only. All phases below are target requirements unless explicitly noted. Start from your actual latest Git branch; do not overwrite unshared website-autofill changes. Preserve official logo, red/black/white/silver theme, public pages, existing nine-step workflow. Implement one phase at a time, inspect actual code, show plan, test and commit; no fake success, no secret or private data in public assets. Stop if a dependency or security gate fails.
 

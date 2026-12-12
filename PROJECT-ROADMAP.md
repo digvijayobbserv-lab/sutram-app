@@ -1,3 +1,5 @@
+> Historical plan. [Sutram V5.0](docs/SUTRAM-MASTER-ROADMAP.md) supersedes this document.
+
 # Sutram — zero-to-commercial release plan
 
 ## Baseline and decision

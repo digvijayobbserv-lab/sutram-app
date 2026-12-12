@@ -638,6 +638,8 @@ export function createAccountHandler(
         await audit(agencyId, user.id, 'client.created', 'client', String(created[0]?.id || ''), { name });
         return response(201, { client: created[0] });
       } catch (error) {
+        if (error instanceof DbError && error.code === 'P0001' && error.detail === 'Active client limit reached')
+          return getError(409, 'Active client limit reached. Request a capacity upgrade.');
         if (error instanceof DbError && error.status === 409) return getError(409, 'A client with this name already exists in the agency.');
         return getError(503, 'Client could not be saved.');
       }

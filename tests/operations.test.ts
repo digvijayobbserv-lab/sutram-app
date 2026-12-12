@@ -29,7 +29,7 @@ test('disposable PostgreSQL operational policies and workflows', async (t) => {
     await run(readFileSync(dir+'/'+file,'utf8'));
   }
   const id=(n:number)=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
-  const [a,b,c,c2,c3,admin,other,staff,client,qa,finance,viewer]=Array.from({length:12},(_,i)=>id(i+1));
+  const [a,b,,,c3,admin,other,staff,client,qa,finance,viewer]=Array.from({length:12},(_,i)=>id(i+1));
   const as=async (user:string)=>run(`reset role; set role authenticated; set request.jwt.claim.sub='${user}'`);
   const scalar=async (sql:string,params:unknown[]=[])=>Object.values((await db.query(sql,params)).rows[0] as object)[0];
   const count=(table:string)=>scalar('select count(*)::int from '+table);
@@ -45,14 +45,40 @@ test('disposable PostgreSQL operational policies and workflows', async (t) => {
   await as(admin);
   for(const table of ['clients','employee_directory','op_projects','op_work','op_invoices','op_payments','op_audit'])
     assert.equal(await count(table),0);
+  const configure=(pilot:boolean,projects:number|null)=>db.query('select public.configure_capacity($1,$2,$3,99)',[a,pilot,projects]);
+  await assert.rejects(configure(true,10),/Product Owner/);
+  const addClient=(key:string)=>scalar('insert into clients(agency_id,name) values($1,$2) returning id',[a,key]).then(String);
+  await assert.rejects(run(`insert into clients(agency_id,name) values('${a}','One'),('${a}','Two')`),/client limit/);
+  assert.equal(await count('clients'),0);
+  const c=await addClient('First');
+  await assert.rejects(addClient('Second'),/client limit/);
+  await run(`reset role; insert into platform_owners(user_id) values('${other}')`);
+  await as(other);
+  await configure(true,2);
+  await as(admin);
+  const c2=await addClient('Second');
+  const third=await addClient(id(23));
+  await assert.rejects(addClient(id(24)),/client limit/);
+  await run(`update clients set status='Inactive' where id='${third}'`);
+  await as(other);
+  await configure(false,null);
+  await as(admin);
+  await assert.rejects(run(`update clients set status='Active' where id='${third}'`),/client limit/);
+  await as(other);
+  await configure(true,2);
   await run(`reset role;
-    insert into clients(id,agency_id,name) values('${c}','${a}','First'),('${c2}','${a}','Second'),('${c3}','${b}','Third');
+    update platform_owners set active=false where user_id='${other}';
+    insert into clients(id,agency_id,name) values('${c3}','${b}','Third');
     insert into agency_memberships(agency_id,user_id,role) values('${a}','${staff}','seo_exec'),('${a}','${qa}','qa_exec'),('${a}','${finance}','finance_exec');
     insert into client_memberships(agency_id,client_id,user_id,role) values('${a}','${c}','${client}','client_admin'),('${a}','${c2}','${viewer}','client_viewer');`);
   await as(admin);
   const create=(client_id:string,status='active')=>command('project',null,{name:'Synthetic',client_id,status});
   const p=await create(c);
+  await assert.rejects(run(`update clients set status='Inactive' where id='${c}'`),/on hold/);
   const second=await create(c2);
+  await assert.rejects(create(c2),/project limit/);
+  await run(`reset role; update app.agency_capacity set project_cap=null where agency_id='${a}'`);
+  await as(admin);
   await create(c2);
   await assert.rejects(create(c),/limit reached/);
   const fourth=await create(c,'draft');
@@ -181,6 +207,29 @@ test('disposable PostgreSQL operational policies and workflows', async (t) => {
   await as(admin);
   assert.equal(await count('op_projects'),0);
   await assert.rejects(command('status',p,{status:'active'}));
+  await assert.rejects(count('app.observations'),/permission denied/);
+  await run('reset role');
+  const stages='[{"key":"research"},{"key":"review","after":["research"]}]';
+  assert.equal(await scalar("select app.valid_stages($1)",['[{"key":"loop","after":["loop"]}]']),false);
+  assert.equal(await scalar("select app.valid_stages($1)",['[{"key":"a"},{"key":"a"}]']),false);
+  const wf=id(55), obs=id(56);
+  await run(`
+    insert into app.service_versions values('${a}','Search',1,'[]','${stages}');
+    insert into app.project_workflows(agency_id,project_id,id,contract_id,service,version,purchased_scope,stages)
+      values('${a}','${p}','${wf}','${contract}','Search',1,'{"units":2}','${stages}');
+    insert into app.workflow_occurrences values('${a}','${p}','${wf}','analysis','2025-01','monthly','2025-01-01','${task}',60);
+  `);
+  await assert.rejects(run(`insert into app.workflow_occurrences values('${a}','${p}','${wf}','analysis','2025-01','monthly','2025-01-01','${dep}',60)`),/duplicate/);
+  const observation=`insert into app.observations(agency_id,project_id,id,kind,metric,finding,observed_at,source_url)
+    values('${a}','${p}','${obs}','research','visibility','Synthetic observation',now(),`;
+  await assert.rejects(run(observation+'null)'),/check constraint/);
+  await run(observation+"'https://example.invalid/test')");
+  const before=await count('op_invoices');
+  await run(`insert into app.opportunities(agency_id,project_id,workflow_id,observation_id,proposed_scope,currency,monthly_increment_minor,monthly_cost_minor)
+    values('${a}','${p}','${wf}','${obs}','More units','INR',20000,8000)`);
+  assert.equal(Number(await scalar('select annual_potential_minor from app.opportunities')),240000);
+  assert.equal(Number(await scalar('select contribution_minor from app.opportunities')),12000);
+  assert.equal(await count('op_invoices'),before);
   await run('reset role; set role anon');
   assert.equal(await count('storage.objects'),0);
   await assert.rejects(count('op_projects'));

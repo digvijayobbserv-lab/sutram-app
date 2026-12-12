@@ -58,6 +58,17 @@ function fakeSupabase(route: Route, options: { role?: string | null; owner?: boo
   return { fetcher, calls };
 }
 
+test('client capacity errors request an upgrade without exposing database details', async () => {
+  const { fetcher } = fakeSupabase((url, _, method) => {
+    if (method === 'POST' && url.endsWith('/rest/v1/clients'))
+      return jsonResponse(400, { code: 'P0001', message: 'Active client limit reached', details: 'private diagnostic' });
+  });
+  const res = await createAccountHandler(env, fetcher).handle(request('/api/accounts/clients?agencyId=' + AGENCY,
+    'POST', { name: 'Synthetic' }));
+  assert.equal(res.status, 409);
+  assert.deepEqual(await res.json(), { error: 'Active client limit reached. Request a capacity upgrade.' });
+});
+
 test('account config exposes only public Supabase credentials', async () => {
   const handler = createAccountHandler(env, fetch);
   const res = await handler.handle(request('/api/accounts/config'));
