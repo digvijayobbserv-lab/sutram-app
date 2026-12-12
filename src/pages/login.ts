@@ -1,6 +1,6 @@
 import { html } from '../ui/html.ts';
 import type { Raw } from '../ui/html.ts';
-import { icon, logoMark } from '../ui/icons.ts';
+import { icon, logoMark, logoFull } from '../ui/icons.ts';
 import { cx } from '../ui/html.ts';
 import { actions, viewState, rerender, startSession, navigate, toast, openModal, modalShell, formValues, attempt, db } from '../app/core.ts';
 import { login, requestPasswordReset } from '../data/services.ts';
@@ -76,7 +76,7 @@ export function loginPage(): Raw {
   return html`<div class="login">
     <section class="login-brand">
       <div class="login-brand-inner">
-        <div class="login-logo">${logoMark(44)}<span class="login-logo-name">SUTRAM</span></div>
+        <div class="login-logo">${logoFull()}</div>
         <h1>The operating system for SEO &amp; digital growth agencies</h1>
         <p>Scope, monthly deployment, tasks, evidence, QA, dependencies, backlog and month-end reconciliation — connected in one place.</p>
         <ul class="login-points">
@@ -107,10 +107,10 @@ export function loginPage(): Raw {
 
 export function productOwnerLoginPage(): Raw {
   const state = ownerState();
-  if (!isLocalDemoHost()) return html`<div class="login"><section class="login-brand"><div class="login-brand-inner"><div class="login-logo">${logoMark(44)} SUTRAM</div><h1>Sutram Product Owner</h1><p>This local rehearsal route is unavailable outside a local development host.</p></div></section><section class="login-panel">${alertBox('warning', 'Production authentication and server-side authorization are not implemented.')}</section></div>`;
+  if (!isLocalDemoHost()) return html`<div class="login"><section class="login-brand"><div class="login-brand-inner"><div class="login-logo">${logoFull()}</div><h1>Sutram Product Owner</h1><p>This local rehearsal route is unavailable outside a local development host.</p></div></section><section class="login-panel">${alertBox('warning', 'Production authentication and server-side authorization are not implemented.')}</section></div>`;
   const hasOwner = db().users.some((user) => user.role === 'platform_owner' && !user.agencyId);
   return html`<div class="login">
-    <section class="login-brand"><div class="login-brand-inner"><div class="login-logo">${logoMark(44)} SUTRAM</div><h1>Sutram Product Owner</h1><p>Separate local access to Agency Master. This route is not linked from public login.</p></div></section>
+    <section class="login-brand"><div class="login-brand-inner"><div class="login-logo">${logoFull()}</div><h1>Sutram Product Owner</h1><p>Separate local access to Agency Master. This route is not linked from public login.</p></div></section>
     <section class="login-panel">
       <form class="login-card" data-submit="${hasOwner ? 'product-owner.submit' : 'workspace.setup'}">
         <a class="link small" href="#/login">← Back to agency and client login</a>
@@ -128,7 +128,7 @@ export function productOwnerLoginPage(): Raw {
 export function presentationPage(): Raw {
   if (!isLocalDemoHost()) return html`<div class="page">${alertBox('warning', 'The presentation environment is available only on a local development host.')}</div>`;
   return html`<div class="login">
-    <section class="login-brand"><div class="login-brand-inner"><div class="login-logo">${logoMark(44)} SUTRAM</div><h1>Presentation environment</h1><p>Opositive and its simulated operating records live here, separate from regular agency data.</p></div></section>
+    <section class="login-brand"><div class="login-brand-inner"><div class="login-logo">${logoFull()}</div><h1>Presentation environment</h1><p>Opositive and its simulated operating records live here, separate from regular agency data.</p></div></section>
     <section class="login-panel"><div class="stack">${alertBox('warning', 'Local simulation only. Browser storage is not secure tenant isolation. Never load these records into a production environment.')}${showcasePanel()}${presentationPanel()}</div></section>
   </div>`;
 }

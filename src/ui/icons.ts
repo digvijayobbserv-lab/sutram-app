@@ -72,6 +72,11 @@ export function icon(name: keyof typeof P | string, size = 16, cls = ''): Raw {
   return raw(`<svg class="ic ${cls}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[name] || P.info}</svg>`);
 }
 
+/** Full Sutram wordmark with tagline, for dark backgrounds (black blends into the page). */
+export function logoFull(width = 300): Raw {
+  return raw(`<img class="sutram-logo-full" src="/assets/sutram-logo.png" width="${width}" height="${Math.round(width * 376 / 1248)}" alt="Sutram. The AI-Powered Agency Operating System">`);
+}
+
 export function logoMark(size = 32): Raw {
-  return raw(`<img class="sutram-logo-mark" src="/assets/sutram-mark.webp" width="${size}" height="${size}" alt="" aria-hidden="true">`);
+  return raw(`<img class="sutram-logo-mark" src="/assets/sutram-mark-v2.png" width="${size}" height="${size}" alt="" aria-hidden="true">`);
 }

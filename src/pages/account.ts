@@ -6,7 +6,7 @@
 // browser storage and are deliberately NOT available here until they move to the database.
 import { html, raw, cx } from '../ui/html.ts';
 import type { Raw } from '../ui/html.ts';
-import { icon, logoMark } from '../ui/icons.ts';
+import { icon, logoMark, logoFull } from '../ui/icons.ts';
 import { actions, viewState, rerender, navigate, toast, openModal, closeModal, modalShell, formValues, confirmDialog, ui } from '../app/core.ts';
 import type { Route } from '../app/core.ts';
 import { AppError } from '../data/store.ts';
@@ -147,7 +147,7 @@ async function acceptInvitation(invitationId: string): Promise<void> {
 
 function brandPanel(title: string, body: string): Raw {
   return html`<section class="login-brand"><div class="login-brand-inner">
-    <div class="login-logo">${logoMark(44)}<span class="login-logo-name">SUTRAM</span></div>
+    <div class="login-logo">${logoFull()}</div>
     <h1>${title}</h1><p>${body}</p>
     <ul class="login-points">
       <li>${icon('check', 16)} Every agency's records are isolated by the database, not the browser</li>

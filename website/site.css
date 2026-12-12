@@ -6,3 +6,6 @@
 
 /* Supplied Sutram brand artwork */
 .brand.branded{display:inline-flex;align-items:center;gap:10px;letter-spacing:0;text-decoration:none;flex-shrink:0}.brand.branded img{width:46px;height:46px;border-radius:9px;object-fit:cover}.brand.branded .brand-lockup{display:flex;flex-direction:column;color:inherit;line-height:1.1}.brand.branded b{font-size:21px;font-weight:800;letter-spacing:.07em}.brand.branded small{font-size:8px;letter-spacing:.08em;margin-top:4px}footer .brand.branded{display:inline-flex}footer .brand.branded img{width:56px;height:56px}@media(max-width:480px){.brand.branded img{width:38px;height:38px}.brand.branded b{font-size:18px}}
+
+.brand.branded b{letter-spacing:-.02em;font-size:24px}.brand.branded b i{font-style:normal;color:var(--accent)}.brand.branded small{font-size:7.5px;letter-spacing:.1em}.brand.logo-full{display:inline-block;line-height:0}.brand.logo-full img{width:260px;height:auto;mix-blend-mode:lighten}@media(max-width:480px){.brand.branded small{display:none}.brand.logo-full img{width:220px}}
+.demo-inner .fx{filter:blur(1.6px);transition:filter .25s;user-select:none}.demo-inner .chart-bars.fx{filter:blur(1px)}.product-demo:hover .fx{filter:blur(.8px)}@media(prefers-reduced-motion:reduce){.demo-inner .fx{transition:none}}
