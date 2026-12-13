@@ -61,13 +61,13 @@ export function liveFinance(agencyId:string,resource:any):Raw {
   const milestones=new Map(dependencies.map(d=>[d.id,d]));
   const currencies=[...new Set(balances.map(b=>b.currency))];
   return html`${card('Finance',html`
-    <p>Read-only · Historical invoices and verified payments only in totals. Drafts and schedules carry no receivable.</p>
+    <p>Read-only · Issued and historical invoices with verified payments only in totals. Drafts and schedules carry no receivable.</p>
     ${currencies.length?currencies.map(currency=>{
       const group=balances.filter(b=>b.currency===currency);
-      return html`<div class="kpi-grid kpi-4">${[['Historical gross','gross_minor'],['Verified cash','received_minor'],
+      return html`<div class="kpi-grid kpi-4">${[['Issued gross','gross_minor'],['Verified cash','received_minor'],
         ['Verified TDS','withheld_minor'],['Outstanding','outstanding_minor']].map(([label,column])=>
         kpi(label,money(currency,total(group,column))))}</div>`;
-    }):'No visible historical balances.'}`,{actions:refresh})}
+    }):'No visible published balances.'}`,{actions:refresh})}
     ${card('Billing schedules',schedules.length?html`<div class="table-wrap"><table class="data-table">
       <thead><tr><th>Project</th><th>Service date</th><th>Bill date</th><th>Phase</th><th>Taxable</th><th>GST / TDS</th><th>Ledger status</th></tr></thead>
       <tbody>${schedules.map(row=>{
@@ -84,7 +84,7 @@ export function liveFinance(agencyId:string,resource:any):Raw {
         const b=receipts.get(row.id);
         const settled=row.state==='historical'&&b&&b.currency===row.currency&&b.project_id===row.project_id;
         return html`<tr><td>${names.get(row.project_id!)||'Unavailable'}</td><td>${row.external_no||row.phase} · ${row.invoice_on}</td>
-          <td>${row.state}</td><td>${row.due_on}</td><td>${money(row.currency,row.gross_minor)}</td><td>${money(row.currency,row.expected_tds_minor)}</td>
+          <td>${row.state==='historical'?'Issued / historical':row.state}</td><td>${row.due_on}</td><td>${money(row.currency,row.gross_minor)}</td><td>${money(row.currency,row.expected_tds_minor)}</td>
           <td>${settled?money(row.currency,b.received_minor)+' / '+money(row.currency,b.withheld_minor):'—'}</td>
           <td>${settled?money(row.currency,b.outstanding_minor):'—'}</td></tr>`;
       })}</tbody></table></div>`:'No visible invoices.')}`;

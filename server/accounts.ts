@@ -9,7 +9,7 @@ type Fetcher = typeof fetch;
 type SessionUser = { id: string; email: string; token: string };
 
 export const employeeRoles = new Set([
-  'super_admin', 'account_manager', 'project_manager', 'seo_tl', 'content_tl', 'tech_tl', 'outreach_tl',
+  'super_admin', 'cod', 'finance_lead', 'account_manager', 'project_manager', 'seo_tl', 'content_tl', 'tech_tl', 'outreach_tl',
   'seo_exec', 'content_exec', 'tech_exec', 'outreach_exec', 'qa_exec', 'finance_exec', 'reddit_exec',
   'scrub_exec', 'people_exec',
 ]);
@@ -551,6 +551,40 @@ export function createAccountHandler(
         const {remember}=await import('./remember.ts');
         return await remember(req,baseUrl,anonKey,requestFetch);
       }catch{return getError(503,'Session unavailable.');}
+    }
+
+    if(pathname==='/api/accounts/workspace'&&req.method==='POST'){
+      try{
+        const user=await requireUser(req);
+        if(user instanceof Response)return user;
+        const body=await readBody(req,26000);
+        if(body instanceof Response)return body;
+        const {a,p,cmd,d}=body;
+        if(!enrolledMode||typeof a!=='string'||typeof p!=='string'||!UUID.test(p)||!await approved(user,a))
+          return getError(403,'Workspace unavailable.');
+        if(cmd==='pitch'){
+          const view=await rpcAsUser(user,'workspace_command',{a,p,cmd:'view',d:{}});
+          const scope=(await view.json()).result;
+          const item=scope?.pipeline?.find((x:any)=>x.id===(d as any)?.id);
+          if(!scope?.growth||!item)return getError(403,'Opportunity unavailable.');
+          const cross=!scope.purchased?.includes(item.target_service);
+          const fallback='Could we review a limited '+(cross?'new service':'scope expansion')+' pilot together?';
+          try{
+            if(env.GEMINI_API_KEY){
+              const {getLlm}=await import('./aiProvider.ts');
+              const {client,provider}=await getLlm(env);
+              if(client&&provider==='gemini'){
+                const {data}=await client.json<{line:string}>('Write a short question proposing a pilot. No numbers, results, proper names or guarantees.',
+                 [],cross?'Additional service':'Existing service expansion',{type:'object',properties:{line:{type:'string'}},required:['line']},{fast:true});
+                if(typeof data.line==='string'&&/^[a-zA-Z ,'-]{8,160}\?$/.test(data.line))
+                  return response(200,{result:{line:data.line,method:'AI suggestion. Review before use.'}});
+              }
+            }
+          }catch{ /* Use local text without exposing provider errors. */ }
+          return response(200,{result:{line:fallback,method:'Template suggestion'}});
+        }
+        return await rpcAsUser(user,'workspace_command',{a,p,cmd,d});
+      }catch{return getError(503,'Workspace unavailable.');}
     }
 
     if (pathname === '/api/accounts/task-assignment' && req.method==='POST') {

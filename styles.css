@@ -695,3 +695,10 @@ input:disabled, select:disabled, textarea:disabled { background: var(--gray-50);
 .login-card .password-control{display:flex;gap:8px;align-items:center}
 .login-card .password-control input{flex:1;min-width:0}
 .login-card .password-control button{min-width:72px}
+.workspace-form { display:flex; flex-wrap:wrap; align-items:end; gap:.75rem; margin:.75rem 0 1rem; }
+.workspace-form label { display:grid; gap:.3rem; flex:1 1 12rem; min-width:0; }
+.workspace-form input,.workspace-form textarea,.workspace-form select { max-width:100%; min-width:0; padding:.6rem; border:1px solid #94a3b8; border-radius:.5rem; font:inherit; background:transparent; color:inherit; }
+.workspace-form textarea { min-height:7rem; }
+.workspace-form:has(textarea) label { flex-basis:100%; }
+.card-body details:has(.workspace-form) { padding:.85rem 0; border-top:1px solid #94a3b840; overflow-wrap:anywhere; }
+.card-body details:has(.workspace-form) summary { font-weight:600; cursor:pointer; }

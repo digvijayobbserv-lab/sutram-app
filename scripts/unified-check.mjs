@@ -13,13 +13,13 @@ const entry=origin+'/tool.html#/';
 const errors=[];
 try{
   for(const [role,route] of Object.entries({super_admin:'overview',seo_tl:'department',account_manager:'client-management',
-    finance_exec:'finance',seo_exec:'my-tasks',client_admin:cid,multi:'account',owner:'agencies',suspended:'login'})){
+    cod:'department',finance_lead:'finance',finance_exec:'finance',seo_exec:'my-tasks',client_admin:cid,multi:'account',owner:'agencies',suspended:'login'})){
     const page=await instance.newPage();
     page.setDefaultTimeout(7000);
     page.on('pageerror',e=>errors.push(e.name));
     const agencies=['owner','client_admin'].includes(role)?[]:[{...membership,role:role==='multi'?'super_admin':role}];
     const clients=['multi','client_admin'].includes(role)?[client]:[];
-    const payload={user,profile:{name:'Example',active:role!=='suspended'},platformOwner:role==='owner',agencies,clients,pilot:true,pendingInvitations:[]};
+    const payload={user,profile:{name:'Example',active:role!=='suspended'},platformOwner:role==='owner',agencies,clients,pilot:true,rights:{[id]:{modules:['projects','finance','reports']}},pendingInvitations:[]};
     await page.route(origin+'/**',async r=>{
       const path=new URL(r.request().url()).pathname;
       const send=json=>r.fulfill({json});
@@ -27,6 +27,9 @@ try{
       if(path==='/auth/v1/token')return send({user,access_token:'synthetic',refresh_token:'synthetic'});
       if(path==='/auth/v1/logout')return send({});
       if(path==='/api/accounts/me')return send(payload);
+      if(path==='/api/accounts/operations'&&r.request().url().includes('collection=projects'))
+        return send({result:[{id,agency_id:id,client_id:cid,status:'active',name:'Synthetic project'}]});
+      if(path==='/api/accounts/workspace')return send({result:{today:'2026-12-13',role,staff:[],work:[],delivery:[],invoices:[],finance:role==='finance_lead'}});
       if(path==='/api/accounts/agencies')return send({registrations:[],agencies:[]});
       if(path.startsWith('/api/accounts/'))return send({result:[],employees:[]});
       return r.continue();
@@ -46,6 +49,11 @@ try{
       if(role==='multi')await page.getByText('Choose a workspace').waitFor();
       await page.reload();
       await page.locator('[data-act="acct.signout"]').waitFor();
+      if(!['owner','multi'].includes(role)){
+        await page.locator('.workspace-form [name=question]').fill('What is outstanding?');
+        await page.locator('.workspace-form[data-command=ask] button').click();
+        await page.getByText('No authorized records for this question.').waitFor();
+      }
       if(role!=='owner')assert.equal(await page.locator('a[href="#/platform/agencies"]').count(),0);
       await page.click('[data-act="acct.signout"]');
       await page.waitForURL('**/login');

@@ -1,3 +1,4 @@
+import {operationDesk,deskAction,suggestOpening} from './operationDesk.ts';
 import {managedProjects} from './managedProjects.ts';
 import {agencyPath,destinations,landing,legacySignIn} from '../core/workspaces.ts';
 // Production account mode (Supabase Auth + /api/accounts). Active only when the server reports
@@ -50,7 +51,7 @@ interface ClientRow { id: string; name: string; legal_name: string; website: str
 type Portal = 'public' | 'owner';
 
 const EMPLOYEE_ROLES = [
-  'super_admin', 'account_manager', 'project_manager', 'seo_tl', 'content_tl', 'tech_tl', 'outreach_tl',
+  'super_admin', 'cod', 'finance_lead', 'account_manager', 'project_manager', 'seo_tl', 'content_tl', 'tech_tl', 'outreach_tl',
   'seo_exec', 'content_exec', 'tech_exec', 'outreach_exec', 'qa_exec', 'finance_exec', 'reddit_exec',
   'scrub_exec', 'people_exec',
 ] as const;
@@ -60,7 +61,7 @@ import { operationalRepository } from '../data/operations.ts';
 import { taskAccess, taskRows, taskPanel, taskAction } from './liveTasks.ts';
 import { adminSections, projectLimit } from '../core/trial.ts';
 
-const roleLabel = (role: string) => (ROLE_LABELS as Record<string, string>)[role] || role;
+const roleLabel = (role: string) => role==='cod'?'COD':role==='finance_lead'?'Finance Lead':(ROLE_LABELS as Record<string, string>)[role] || role;
 const roleOptions = (roles: readonly string[]): [string, string][] => roles.map((role) => [role, roleLabel(role)]);
 const dateText = (value: string | null | undefined) => value ? new Date(value).toLocaleString() : '—';
 
@@ -345,7 +346,7 @@ function homePage(me: AccountMe): Raw {
     ${activeAgencies.length ? card('Agency access', html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Agency</th><th>Role</th><th>Department</th><th>Status</th><th></th></tr></thead><tbody>
       ${activeAgencies.map((a) => html`<tr><td class="strong">${a.agencyName}</td><td>${roleLabel(a.role)}</td><td>${a.department || '—'}</td><td>${statusBadge(a.agencyStatus)}</td>
         <td>${a.role === 'super_admin' && a.agencyStatus === 'Active' ? html`<a class="btn btn-sm" href="#/agency/${a.agencyId}/overview">Open workspace</a> <a class="btn btn-sm" href="#/agency/${a.agencyId}/employees">Manage team</a>` : ''}
-        ${taskAccess(me,a.agencyId)?.role==='finance_exec'?html`<a class="btn" href="#/agency/${a.agencyId}/finance">Finance</a>`:''}
+        ${['finance_exec','finance_lead'].includes(taskAccess(me,a.agencyId)?.role||'')?html`<a class="btn" href="#/agency/${a.agencyId}/finance">Finance</a>`:''}
         ${taskAccess(me,a.agencyId)?html`<a class="btn btn-sm" href="#/agency/${a.agencyId}/my-tasks">My Tasks</a>`:''}</td></tr>`)}
     </tbody></table></div>`) : ''}
     ${activeClients.length ? card('Client portal access', html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Company</th><th>Agency</th><th>Role</th><th>Status</th></tr></thead><tbody>
@@ -597,7 +598,7 @@ export function accountView(route: Route): { page: Raw; title: string } {
     title='Client portal';
     page=html`<div class="page">${liveReport(id,resource,tab)}</div>`;
   } else if(section==='agency'&&id&&tab==='finance'&&cfg.operations&&['finance_exec','finance_lead'].includes(taskAccess(me,id)?.role||'')){
-    title=taskAccess(me,id)?.role==='finance_exec'&&me.rights?.[id]?.designation?.trim().toLowerCase()!=='finance lead'?'Billing and reconciliation':'Finance dashboard';
+    title=taskAccess(me,id)?.role==='finance_exec'?'Billing and reconciliation':'Finance dashboard';
     page=html`<div class="page">${pageHeader(title,taskAccess(me,id)!.agencyName)}${liveFinance(id,resource)}</div>`;
   } else if (section==='agency' && id && tab==='my-tasks' && cfg.operations && taskAccess(me,id)) {
     const prefix='agency:'+id+':operations:live:';
@@ -616,6 +617,11 @@ export function accountView(route: Route): { page: Raw; title: string } {
     }
   } else {
     page = homePage(me);
+  }
+  if(cfg.operations&&me.pilot&&me.rights?.[id]&&!deniedModule&&
+    ((section==='agency'&&taskAccess(me,id)&&['overview','reports','department','client-management','finance','my-tasks'].includes(tab))||
+    (section==='portal'&&me.clients.some(c=>c.agencyId===id&&c.clientId===tab&&c.status==='active'&&c.clientStatus==='Active')))){
+    page=html`${page}<div class="page">${operationDesk(id,me.user.id,resource,section==='portal'?tab:'')}</div>`;
   }
   return { page: accountShell(me, route, page), title };
 }
@@ -670,13 +676,20 @@ async function workAction(el:HTMLElement,download=false){
       link.click();
       setTimeout(()=>URL.revokeObjectURL(link.href),60000);
     }else{
-      invalidate(prefix);
+      invalidate('agency:'+a+':operations:');
       rerender();
     }
   });
 }
 
 actions({
+  'acct.pitch':el=>suggestOpening(el),
+  'acct.desk':async el=>{
+    const form=el.closest('form')!;
+    const user=currentSession()?.userId;
+    if(!user)throw new AppError('Sign in again.');
+    await submitting(form,()=>deskAction(form,user,invalidate));
+  },
   'acct.live':el=>workAction(el),
   'acct.evidence':el=>workAction(el,true),
   'acct.reveal':el=>{

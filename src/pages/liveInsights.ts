@@ -37,7 +37,7 @@ export function liveReport(a:string,resource:any,client?:string){
     <button class="btn" data-act="acct.refresh" data-prefix="${key}">Refresh records</button>
     ${projects.length?'':'No visible projects.'}
     ${projects.map(p=>html`<h3>${p.name}</h3>
-    ${client?html`${p.work.map(w=>html`<p>${w.period_start} · ${w.title}</p>`)}
+    ${client?html`${p.work.map(w=>html`<p>${w.period_start} · ${w.title}</p>${Array.isArray((w.details as any)?.delivery)?(w.details as any).delivery.map((item:any)=>html`<p>${item.title} / ${item.quantity} verified on ${item.verified}</p>`):''}`)}
     ${p.invoices.map(i=>html`<p>${i.external_no} · due ${i.due_on} · ${i.currency} ${(Number(i.gross_minor)/100).toFixed(2)} gross</p>`)}`:
     html`<details><summary>Which tasks are late or waiting on QC?</summary>
       <p>Overdue as of ${today} UTC · ${p.work.filter(w=>w.due_on&&String(w.due_on)<today&&w.state!=='approved').map(w=>w.title).join(', ')||'None recorded'}</p>

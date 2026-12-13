@@ -15,7 +15,7 @@ export async function taskRows(me:AccountMe,a:string,employees:()=>Promise<Staff
   const agency=taskAccess(me,a);
   if(!agency)throw new AppError('Staging membership required.');
   const admin=agency.role==='super_admin';
-  const review=admin||agency.role==='qa_exec';
+  const review=admin||agency.role==='qa_exec'||agency.role==='cod';
   async function rows(collection:'projects'|'work'|'team',kind?:string){
     const all:OperationRow[]=[];
     for(let offset=0;;offset+=100){
