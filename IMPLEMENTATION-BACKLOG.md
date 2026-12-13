@@ -9,8 +9,10 @@
 - [ ] D. Connect employee capacity, recurring tasks, dependencies and approvals.
 - [ ] E. Complete delivery metrics, finance automation and verified payment portal.
 - [ ] F. Demonstrate one evidence-backed growth proposal without changing confirmed revenue.
-- [ ] G. Browser-test both isolated presentation scenarios and create the rehearsal restore tag.
+- [x] G. Browser-test both isolated presentation scenarios and create the rehearsal restore tag.
 - [ ] H. Keep later commercial and meeting capabilities deferred.
+
+Hackathon-critical D/E/F workflows are demonstrated in the synthetic presentation; the broader milestone requirements remain in progress. See the [seven-minute walkthrough](docs/SUTRAM-V5-HACKATHON-WALKTHROUGH.md) and [acceptance record](docs/SPRINT-RECOVERY.md).
 
 ## Archived planning notes
 
