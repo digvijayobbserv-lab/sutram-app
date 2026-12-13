@@ -11,4 +11,14 @@ The interrupted Codex changes were preserved. `npm.cmd test` passed all 172 test
 
 The seven-minute presenter sequence is in [SUTRAM-V5-HACKATHON-WALKTHROUGH.md](SUTRAM-V5-HACKATHON-WALKTHROUGH.md). All financial and onboarding actions in the presentation harness are synthetic and local; no real messages, invoices, payments or hosted writes are enabled.
 
-Migration 012 remains a local untracked candidate. An attempted read-only staging ledger request returned HTTP 401, so hosted installation status could not be verified. No hosted migration or permission change was attempted; do not apply 012 until an authorized read-only check and separate approval are available. Migration 008 and scheduled billing remain disabled.
+## Workspace readiness update, 13 December 2026
+
+The read-only staging ledger now confirms 11 migrations through 012. Assignment migration 012 is tracked and installed. Do not replay it. Migration 008 and scheduled billing remain disabled. The restore tag `sutram-v5-hackathon-ready` stays at `fc70c55`.
+
+Migration `013_workspace_access.sql` is local only. It adds membership discovery, owner subscription configuration and restrictive operational read and private file policies. Before staging activation, obtain explicit approval, create a fresh verified backup, rehearse recovery and 013 in isolation, and check the staging ledger again. Apply only 013 transactionally through a separate authorized connection. Stop on any error. Keep MCP read-only.
+
+Local checks passed with 177 automated tests and an 80-module build. Edge covered nine routing cases with simulated memberships. Session renewal and onboarding used test responses. Presentation acceptance covered delivery, finance, growth and Ask Sutram in the isolated showcase. These checks do not establish hosted workspace persistence.
+
+After activation, start a fresh server with `npm.cmd run workspace` and open `http://127.0.0.1:5220/`. Use synthetic accounts to verify trial registration, confirmation and owner approval before entering through Login. In the private owner dashboard, enable Projects and the intended modules. Verify one trial client, three authorized pilot clients and independent project capacity. Test simultaneous activation, suspension, expired access, cross-tenant rejection and private files. Check approved scope and task changes after refresh, logout, sign-in and a separate browser session. Verify cleanup before using real data. Keep external delivery off during synthetic checks.
+
+The current schema uses project managers and team leads for department views and finance executive permissions for finance staff. Designation affects presentation only. Dedicated COD and Finance Lead grants have not been introduced. Showcase automation remains separate from hosted operations.

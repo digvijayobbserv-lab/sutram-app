@@ -10,6 +10,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "start": "node scripts/build.mjs && node --experimental-strip-types scripts/serve.mjs",
+    "workspace": "node scripts/build.mjs && node scripts/serve.mjs 5220 --workspace",
     "serve": "node --experimental-strip-types scripts/serve.mjs",
     "test": "node --experimental-strip-types --no-warnings --test tests/*.test.ts",
     "seed:check": "node --experimental-strip-types --no-warnings scripts/seed-check.ts",

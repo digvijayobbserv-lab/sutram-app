@@ -38,8 +38,11 @@ try{
   await page.waitForURL(/#\/register/);
   await page.waitForSelector('[data-act="acct.registerManual"]');
   await page.goto(site+'/tool.html#/login');
-  await hit('[data-act="acct.portal"][data-value=client]');
-  await page.waitForSelector('[data-value=client][aria-pressed="true"]');
+  assert.equal(await page.locator('[data-act="acct.portal"]').count(),0);
+  await hit('[data-act="acct.reveal"]');
+  assert.equal(await page.getAttribute('#signin-password','type'),'text');
+  await hit('[data-act="acct.reveal"]');
+  assert.equal(await page.getAttribute('#signin-password','type'),'password');
   await page.goto(site+'/tool.html#/product-owner/login');
   await see('Product Owner sign-in');
   assert.equal((await page.request.get(site+'/show')).status(),404);

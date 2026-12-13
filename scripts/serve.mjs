@@ -12,6 +12,14 @@ const envFile = join(root, '..', '.env');
 // Environment variables that are already set win over .env, so this override sticks.
 if (process.argv.includes('--rehearsal')) process.env.SUTRAM_AUTH_MODE = 'local';
 if (typeof process.loadEnvFile === 'function' && existsSync(envFile)) process.loadEnvFile(envFile);
+if(process.argv.includes('--workspace')){
+  if(process.argv.includes('--rehearsal')||process.argv.includes('--presentation')||process.env.SUTRAM_ENVIRONMENT!=='staging')
+    throw Error('Approved workspace mode requires a separate staging server.');
+  process.env.SUTRAM_AUTH_MODE='production';
+  process.env.SUTRAM_OPERATIONS='enabled';
+  process.env.SUTRAM_WORKSPACE_ACCESS='approved';
+  process.env.SUTRAM_TASK_ASSIGNMENT='enabled';
+}
 const presentation=process.argv.includes('--presentation');
 const portArg = process.argv.slice(2).find((a) => /^\d+$/.test(a));
 const port = Number(portArg || process.env.PORT || 5173);

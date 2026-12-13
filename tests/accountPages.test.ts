@@ -60,12 +60,13 @@ const adminMe = {
   pendingInvitations: [{ id: 'c8c0f0b2-7b6f-4e51-95bd-8191b2c0397a', agencyId: 'other', agencyName: 'Second Agency', inviteType: 'employee', clientName: '', role: 'seo_exec', expiresAt: new Date(Date.now() + 3600_000).toISOString() }],
 };
 
-test('public screens: two entry points, a separate Product Owner sign-in, and agency registration', () => {
+test('public screens: unified sign-in, a separate Product Owner sign-in, and agency registration', () => {
   auth.configureAuth({ mode: 'production', supabaseUrl: 'https://ref.supabase.co', anonKey: 'anon' });
   const login = render('login');
-  assert.match(login, /Agency Login/);
-  assert.match(login, /Client Login/);
-  assert.match(login, /Register your agency/);
+  assert.doesNotMatch(login,/Agency Login|Client Login|acct.portal/);
+  assert.match(login,/Start Free Trial/);
+  assert.match(login,/autocomplete="current-password"/);
+  assert.match(login,/acct.reveal/);
   assert.doesNotMatch(login, /Product Owner/);
   assert.doesNotMatch(login, /demo1234|Demo@123|local rehearsal/i);
   const owner = render('product-owner/login');

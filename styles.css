@@ -691,3 +691,7 @@ input:disabled, select:disabled, textarea:disabled { background: var(--gray-50);
 .rpt-autodraft { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin: 4px 0 12px; }
 
 .login-logo .sutram-logo-full{width:300px;max-width:100%;height:auto;display:block;mix-blend-mode:lighten}
+
+.login-card .password-control{display:flex;gap:8px;align-items:center}
+.login-card .password-control input{flex:1;min-width:0}
+.login-card .password-control button{min-width:72px}

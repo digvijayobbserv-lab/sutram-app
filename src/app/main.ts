@@ -2,7 +2,7 @@
 import { html } from '../ui/html.ts';
 import type { Raw } from '../ui/html.ts';
 import { configureStore, LocalStorageAdapter, MemoryAdapter, subscribe, getDB, activeStorageKey } from '../data/store.ts';
-import { detectAccountMode, configureAuth, consumeAuthRedirect } from '../data/authClient.ts';
+import { detectAccountMode, configureAuth, resumeRemembered, consumeAuthRedirect } from '../data/authClient.ts';
 import { accountView, setAuthRedirect } from '../pages/account.ts';
 import { createEmptyPlatformDB } from '../data/workspace.ts';
 import { runAutomation } from '../data/services.ts';
@@ -39,7 +39,11 @@ import { hrPage } from '../pages/hr.ts';
 const accountConfig = await detectAccountMode();
 configureAuth(accountConfig);
 const productionAccounts = accountConfig.mode !== 'local';
-if (productionAccounts) setAuthRedirect(consumeAuthRedirect());
+if (productionAccounts) {
+  const redirect=consumeAuthRedirect();
+  if(!redirect)await resumeRemembered();
+  setAuthRedirect(redirect);
+}
 
 // ---------- Store ----------
 let bootstrapError: Error | null = null;

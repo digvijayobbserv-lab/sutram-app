@@ -8,7 +8,7 @@ import type { AccountMe } from './account.ts';
 type Repo=ReturnType<typeof operationalRepository>;
 type Staff={name:string;user_id:string|null;designation:string};
 export function taskAccess(me:AccountMe,a:string){
-  return me.pilot&&me.profile?.active?me.agencies.find(x=>x.agencyId===a&&x.status==='active'&&x.agencyStatus==='Active'):undefined;
+  return me.pilot&&(!me.rights||me.rights[a]?.modules.includes('projects'))&&me.profile?.active?me.agencies.find(x=>x.agencyId===a&&x.status==='active'&&x.agencyStatus==='Active'):undefined;
 }
 
 export async function taskRows(me:AccountMe,a:string,employees:()=>Promise<Staff[]>,repo:Repo=operationalRepository(a)){

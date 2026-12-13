@@ -228,12 +228,13 @@ export function createAccountHandler(
   async function requirePlatformOwner(req: Request): Promise<SessionUser | Response> {
     const user = await requireUser(req);
     if (user instanceof Response) return user;
-    return await isPlatformOwner(user.id) ? user : getError(403, 'Sutram Product Owner access is required.');
+    return await isPlatformOwner(user.id) && await profileActive(user.id) ? user : getError(403, 'Sutram Product Owner access is required.');
   }
 
   async function requireAgencyAdmin(req: Request, agencyId: string): Promise<SessionUser | Response> {
     const user = await requireUser(req);
     if (user instanceof Response) return user;
+    if(!await profileActive(user.id))return getError(403,'Account disabled.');
     if (await isPlatformOwner(user.id)) return user;
     const role = await agencyRole(user.id, agencyId);
     if (role !== 'super_admin') return getError(403, 'An active Super Admin membership for this agency is required.');
@@ -293,6 +294,8 @@ export function createAccountHandler(
       rows(`client_memberships?user_id=eq.${id}&select=agency_id,client_id,role,status`),
       rows(`account_invitations?email=eq.${encodeURIComponent(user.email)}&status=eq.sent&expires_at=gt.${encodeURIComponent(new Date().toISOString())}&select=id,agency_id,client_id,invite_type,role,expires_at`),
     ]);
+    const rights=await workspaces(user);
+    const enabled=enrolledMode?(owner||Object.keys(rights).length>0):pilot(user.id);
     const agencyIds = [...new Set([...agencyRows, ...clientRows, ...invitations].map((row) => String(row.agency_id)))];
     const clientIds = [...new Set([...clientRows, ...invitations].map((row) => row.client_id).filter(Boolean).map(String))];
     const agencies = agencyIds.length ? await rows(`agencies?id=${inList(agencyIds)}&select=id,name,status,logo_url`) : [];
@@ -302,8 +305,9 @@ export function createAccountHandler(
     return response(200, {
       user: { id: user.id, email: user.email },
       profile: profiles[0] ? { name: profiles[0].name, phone: profiles[0].phone, active: profiles[0].active !== false } : null,
-      platformOwner: owner, ...(pilot(user.id)?{pilot:true}:{}),
-      ...(taskAssignment(user.id)?{taskAssignment:true}:{}),
+      platformOwner: owner && profiles[0]?.active!==false, ...(enabled?{pilot:true}:{}),
+      ...(enrolledMode?{rights,subscriptionControls:owner}:{}),
+      ...(enabled&&env.SUTRAM_TASK_ASSIGNMENT==='enabled'?{taskAssignment:true}:{}),
       agencies: agencyRows.map((row) => ({
         agencyId: row.agency_id, agencyName: agency(row.agency_id)?.name || '', agencyStatus: agency(row.agency_id)?.status || '',
         logoUrl: agency(row.agency_id)?.logo_url || '', role: row.role, department: row.department, status: row.status,
@@ -507,6 +511,19 @@ export function createAccountHandler(
     }
   }
 
+  const enrolledMode=mode==='production'&&env.SUTRAM_ENVIRONMENT==='staging'&&
+    env.SUTRAM_OPERATIONS==='enabled'&&env.SUTRAM_WORKSPACE_ACCESS==='approved';
+
+  async function workspaces(user:SessionUser):Promise<Record<string,{modules:string[],designation:string|null}>>{
+    if(!enrolledMode)return {};
+    const res=await supabase('/rest/v1/rpc/my_workspaces',{method:'POST',body:'{}'},user.token);
+    if(!res.ok)throw Error('Workspace access unavailable');
+    return await res.json();
+  }
+  async function approved(user:SessionUser,a:string){
+    if(!enrolledMode)return pilot(user.id);
+    return UUID.test(a)&&Object.hasOwn(await workspaces(user),a);
+  }
   function pilot(id:string) {
     return mode==='production' && env.SUTRAM_ENVIRONMENT==='staging' && env.SUTRAM_OPERATIONS==='enabled'
       && !!env.SUTRAM_PILOT_USERS?.split(',').map(v=>v.trim()).includes(id);
@@ -528,16 +545,25 @@ export function createAccountHandler(
     }
     if (!configured()) return getError(503, 'Supabase account services are not configured on this server.');
 
+    if(pathname==='/api/accounts/remember'&&mode==='production'){
+      try {
+        if(rateLimited('remember',req,60))return getError(429,'Please try again later.');
+        const {remember}=await import('./remember.ts');
+        return await remember(req,baseUrl,anonKey,requestFetch);
+      }catch{return getError(503,'Session unavailable.');}
+    }
+
     if (pathname === '/api/accounts/task-assignment' && req.method==='POST') {
       try {
         const user=await requireUser(req);
         if(user instanceof Response) return user;
-        if(!taskAssignment(user.id)) return getError(403,'Task assignment unavailable.');
+        if(!enrolledMode&&!taskAssignment(user.id)) return getError(403,'Task assignment unavailable.');
         const body=await readBody(req,2048);
         if(body instanceof Response) return body;
         const {a,p,task,member,previous}=body;
         if(![a,p,task,member,...(previous===null?[]:[previous])].every(v=>typeof v==='string'&&UUID.test(v))
           ||member===previous) return getError(400,'Check the task and employee references.');
+        if(env.SUTRAM_TASK_ASSIGNMENT!=='enabled'||!await approved(user,String(a)))return getError(403,'Assignment unavailable.');
         return await rpcAsUser(user,'assign_reviewed_task',{a,p,task,member,previous});
       } catch { return getError(503,'Task assignment unavailable.'); }
     }
@@ -546,11 +572,15 @@ export function createAccountHandler(
       try {
         const user=await requireUser(req);
         if(user instanceof Response) return user;
-        if(!pilot(user.id)) return getError(403,'Staging access required.');
+        if(!enrolledMode&&!pilot(user.id)) return getError(403,'Staging access required.');
         const body=await readBody(req,500000);
         if(body instanceof Response) return body;
         const {a,p=null,cmd,d={}}=body as any;
         if(!UUID.test(a)||(p!==null&&!UUID.test(p))) return getError(400,'Invalid reference.');
+        if(enrolledMode&&['settings','configure'].includes(cmd)){
+          if(!await isPlatformOwner(user.id)||!await profileActive(user.id))return getError(403,'Owner access required.');
+          if(cmd==='configure')return rpcAsUser(user,'set_agency_subscription',{a,d});
+        }else if(enrolledMode&&!await approved(user,a))return getError(403,'Workspace access unavailable.');
         if(!['extract','research','recommend'].includes(cmd)) return rpcAsUser(user,'pilot_request',{a,p,cmd,d});
         const check=await rpcAsUser(user,'pilot_request',{a,p:null,cmd:'snapshot',d:{}});
         if(!check.ok) return check;
@@ -573,7 +603,7 @@ export function createAccountHandler(
       try {
         const user = await requireUser(req);
         if (user instanceof Response) return user;
-        if (env.SUTRAM_ENVIRONMENT==='staging'&&!pilot(user.id)) return getError(403,'Staging access required.');
+        if (env.SUTRAM_ENVIRONMENT==='staging'&&!await approved(user,url.searchParams.get('agency')||'')) return getError(403,'Staging access required.');
         const body = req.method === 'POST' ? await readBody(req, 131072) : {};
         if (body instanceof Response) return body;
         return await operations(req, body, (path, init) => supabase(path, init, user.token), user.id);
@@ -812,6 +842,7 @@ export function createAccountHandler(
     if (!UUID.test(agencyId)) return getError(400, 'Choose a valid agency.');
     const user = await requireUser(req);
     if (user instanceof Response) return user;
+    if(!await profileActive(user.id))return getError(403,'Account disabled.');
     if (await isPlatformOwner(user.id)) return { id: user.id, role: 'platform_owner' };
     const role = await agencyRole(user.id, agencyId);
     return role ? { id: user.id, role } : getError(403, 'You do not have access to this agency.');

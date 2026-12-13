@@ -17,7 +17,7 @@ try {
     const send=json=>route.fulfill({json});
     if(path==='/api/accounts/config')return send({mode:'production',supabaseUrl:origin,anonKey:'test',operations:true});
     if(path==='/auth/v1/token')return send({user,access_token:'test',refresh_token:'test'});
-    if(path==='/api/accounts/me')return send({user,pilot:true,agencies:[{agencyId:a,role:'super_admin',agencyName:'Test',status:'active',agencyStatus:'Active'}],clients:[],pendingInvitations:[]});
+    if(path==='/api/accounts/me')return send({user,profile:{active:true,name:"Synthetic"},pilot:true,agencies:[{agencyId:a,role:'super_admin',agencyName:'Test',status:'active',agencyStatus:'Active'}],clients:[],pendingInvitations:[]});
     if(path==='/api/accounts/operations')return send({result:[{id:p,name:'Test project',status:'draft'}]});
     if(path==='/api/accounts/clients')return send({clients:[]});
     if(path==='/api/accounts/pilot'){
@@ -36,7 +36,7 @@ try {
   await page.fill('[name=email]',user.email);
   await page.fill('[name=password]','test');
   await page.click('form[data-submit="acct.login"] button[type=submit]');
-  await page.waitForURL(/#\/(account|agency\/)/);
+  await page.waitForURL('**/overview');
   await page.goto(origin+'/tool.html#/agency/'+a+'/projects');
   const publish=page.locator('form[data-name=SEO]');
   await publish.locator('..').locator('summary').first().click();

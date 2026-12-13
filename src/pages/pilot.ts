@@ -1,3 +1,4 @@
+import {approvedScope} from './approvedScope.ts';
 import {AppError} from '../data/store.ts';
 import {html} from '../ui/html.ts';
 import {card,field,select,formError} from '../ui/components.ts';
@@ -23,7 +24,7 @@ let selected='';
 let refresh:(key:string)=>void;
 const state=new Map<string,any>();
 export function clearPilot(){selected='';state.clear();}
-export function panel(a:string,tab:string,resource:any,invalidate:any) {
+export function panel(a:string,tab:string,resource:any,invalidate:any,subscriptions=false) {
   refresh=invalidate;
   const owner=tab==='owner';
   const key='agency:'+a+':pilot:'+tab;
@@ -34,6 +35,7 @@ export function panel(a:string,tab:string,resource:any,invalidate:any) {
   state.set(key,s);
   if(owner) return html`<details><summary>Manage access</summary>
     <form data-submit="pilot.settings" data-agency="${a}">
+    ${subscriptions?menu('plan','Subscription plan',['Trial','Starter','Growth','Scale','Enterprise'],s.plan):''}
     ${menu('status','Agency',['Active','Suspended'],s.status)}
     ${check('enabled','Enable staging',s.enabled)} ${check('pilot','Authorize three active clients',s.pilot)}
     ${input('projects','Project cap (blank uses plan)',s.projects,'number')}
@@ -50,7 +52,7 @@ export function panel(a:string,tab:string,resource:any,invalidate:any) {
     const res=resource(key+p,()=>call(a,'load',{},p));
     if(!res.data) return html`<p>${res.error||'Loading review...'}</p>`;
     state.set(key+p,res.data);
-    return wizard(a,p,s,res.data);
+    return wizard(a,p,s,res.data,resource);
   }
   return html`${usage}${s.modules.includes('catalogue')?card('Service catalogue',html`
     <p>Publish a version to offer a package. Editing a version leaves signed scope unchanged.</p>
@@ -124,14 +126,14 @@ function taskEditor(tasks:any[]){
     ${button('new','Add internal task')}`;
 }
 
-function wizard(a:string,p:string,s:any,r:any){
+function wizard(a:string,p:string,s:any,r:any,resource:any){
   const d=r.draft||{services:[],tasks:[],terms:{}}, t=d.terms;
   const list=d.services||[];
   const research=s.modules.includes('research');
   const choices=s.catalogue.flatMap((v:any)=>v.packages.map((pack:any)=>v.service+' / '+pack.name));
   return card(r.approved_at?'Approved scope':'Client onboarding · revision '+(r.revision||0),html`
     <button class="btn" data-act="pilot.close">Back to projects</button>
-    ${r.approved_at?html`<button class="btn" data-act="pilot.amend" data-agency="${a}" data-project="${p}" data-revision="${r.revision}">Start signed amendment</button>${display(d)}`:html`<form data-agency="${a}" data-project="${p}" data-submit="pilot.save">
+    ${r.approved_at?html`<button class="btn" data-act="pilot.amend" data-agency="${a}" data-project="${p}" data-revision="${r.revision}">Start signed amendment</button>${approvedScope(a,p,r,resource)}`:html`<form data-agency="${a}" data-project="${p}" data-submit="pilot.save">
       <h3>1 · Website and signed contract</h3>
       ${input('url','Public HTTPS website',d.url,'url')}
       <input name="pdf" type="file" accept="application/pdf,image/png,image/jpeg">
@@ -249,6 +251,15 @@ async function run(el:HTMLElement){
 }
 
 actions({
+  'pilot.contract':async el=>{
+    const {agency,project,file}=el.dataset;
+    const blob=await operationalRepository(agency!).download(project!,'contract',file!);
+    const link=document.createElement('a');
+    link.href=URL.createObjectURL(blob);
+    link.download='Agreement.'+(blob.type==='image/jpeg'?'jpg':blob.type==='image/png'?'png':'pdf');
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(link.href),5000);
+  },
   'pilot.amend':async el=>{
     const {agency,project,revision}=el.dataset;
     await call(agency!,'amend',{revision},project);
@@ -259,7 +270,7 @@ actions({
   'pilot.run':run,'pilot.save':run,
   'pilot.settings':async el=>{
     const a=el.dataset.agency!,v=Object.fromEntries(new FormData(el as HTMLFormElement));
-    await call(a,'configure',{enabled:!!v.enabled,pilot:!!v.pilot,status:v.status,projects:v.projects||null,
+    await call(a,'configure',{plan:v.plan,enabled:!!v.enabled,pilot:!!v.pilot,status:v.status,projects:v.projects||null,
       paid:v.paid||null,until:v.until||null,modules:modules.filter(m=>v['module_'+m])});
     toast('Access saved.','success');
     reload(a);

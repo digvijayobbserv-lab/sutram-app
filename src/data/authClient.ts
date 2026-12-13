@@ -53,28 +53,38 @@ export function currentSession(): AuthSession | null {
   return session;
 }
 
-function storage(remember: boolean): Storage {
-  return remember ? localStorage : sessionStorage;
+const rememberedKey='sutram.remember.v2';
+const cookieSession='http-only';
+async function device(action:string,token?:string):Promise<AuthSession|null>{
+  const result=await fetch('/api/accounts/remember?action='+action,{method:'POST',credentials:'same-origin',
+    cache:'no-store',redirect:'error',headers:{'X-Sutram-Session':'1',...(token?{'X-Session-Refresh':token}:{})}});
+  if(!result.ok||action==='clear')return null;
+  const body=await result.json();
+  return sessionFrom({...body,refresh_token:cookieSession});
 }
 
+function remembered(){
+  try{return localStorage.getItem(rememberedKey)==='yes';}catch{return false;}
+}
+export async function resumeRemembered(){
+  if(session||config.mode!=='production'||!remembered())return;
+  const next=await device('renew').catch(()=>null);
+  if(next)storeSession(next);
+}
 function readStoredSession(): AuthSession | null {
-  for (const store of [sessionStorage, localStorage]) {
-    try {
-      const raw = store.getItem(SESSION_KEY);
-      if (!raw) continue;
-      const parsed = JSON.parse(raw) as AuthSession;
-      if (parsed?.accessToken && parsed.refreshToken && parsed.userId) return parsed;
-    } catch { /* ignore unreadable session */ }
-  }
+  try {localStorage.removeItem(SESSION_KEY);} catch { /* blocked persistent storage */ }
+  try {
+    const parsed=JSON.parse(sessionStorage.getItem(SESSION_KEY)||'null') as AuthSession;
+    if(parsed?.accessToken&&parsed.refreshToken&&parsed.userId)return parsed;
+  } catch { /* unavailable tab storage */ }
   return null;
 }
-
-function storeSession(next: AuthSession | null, remember?: boolean): void {
-  const wasRemembered = (() => { try { return localStorage.getItem(SESSION_KEY) !== null; } catch { return false; } })();
-  try { localStorage.removeItem(SESSION_KEY); } catch { /* ignore */ }
-  try { sessionStorage.removeItem(SESSION_KEY); } catch { /* ignore */ }
-  session = next;
-  if (next) storage(remember ?? wasRemembered).setItem(SESSION_KEY, JSON.stringify(next));
+function storeSession(next:AuthSession|null,_remember?:boolean) {
+  session=next;
+  try {
+    sessionStorage.removeItem(SESSION_KEY);
+    if(next)sessionStorage.setItem(SESSION_KEY,JSON.stringify(next));
+  }catch { /* memory-only when storage is blocked */ }
 }
 
 function authUrl(path: string): string {
@@ -131,24 +141,33 @@ export async function signIn(email: string, password: string, remember: boolean)
     method: 'POST',
     body: JSON.stringify({ email: email.trim().toLowerCase(), password }),
   });
-  const next = sessionFrom(body);
-  storeSession(next, remember);
+  let next=sessionFrom(body);
+  if(remember){
+    const rotated=await device('start',next.refreshToken).catch(()=>null);
+    if(!rotated||rotated.userId!==next.userId)throw new AppError('Could not remember this device. Sign in without Remember me.');
+    next=rotated;
+    localStorage.setItem(rememberedKey,'yes');
+  }else if(remembered()){
+    localStorage.removeItem(rememberedKey);
+    await device('clear').catch(()=>null);
+  }
+  storeSession(next);
   return next;
 }
 
 export async function refreshSession(): Promise<AuthSession | null> {
   if (!session) return null;
+  const initial=session;
   refreshing ||= (async () => {
     try {
-      const body = await authRequest('/token?grant_type=refresh_token', {
-        method: 'POST',
-        body: JSON.stringify({ refresh_token: session!.refreshToken }),
-      });
-      const next = sessionFrom(body);
+      const next=initial.refreshToken===cookieSession?await device('renew'):
+        sessionFrom(await authRequest('/token?grant_type=refresh_token',{method:'POST',body:JSON.stringify({refresh_token:initial.refreshToken})}));
+      if(initial!==session)return null;
+      if(!next||next.userId!==initial.userId)throw Error();
       storeSession(next);
       return next;
-    } catch {
-      storeSession(null);
+    }catch{
+      if(session===initial)storeSession(null);
       return null;
     } finally {
       refreshing = null;
@@ -166,8 +185,12 @@ export async function validAccessToken(): Promise<string | null> {
 export async function signOut(): Promise<void> {
   const token = session?.accessToken;
   storeSession(null);
+  if(remembered()){
+    localStorage.removeItem(rememberedKey);
+    await device('clear').catch(()=>null);
+  }
   if (token) {
-    try { await authRequest('/logout', { method: 'POST', token }); } catch { /* local sign-out already done */ }
+    try { await authRequest('/logout?scope=local', { method: 'POST', token }); } catch { /* local sign-out already done */ }
   }
 }
 

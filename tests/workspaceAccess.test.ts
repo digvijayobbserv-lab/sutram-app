@@ -1,0 +1,73 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { PGlite } from '@electric-sql/pglite';
+import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
+
+test('workspace entitlement and plan changes enforce owner, expiry and tenant boundaries', async (t) => {
+  const db = new PGlite({ extensions: { pgcrypto } });
+  t.after(async () => { await db.close(); });
+  const run = async (sql: string) => {
+    try { await db.exec(sql); } catch (e: any) { throw Error([e.message,e.detail,e.where,e.position].join(' ')); }
+  };
+  await run(`
+    create role anon; create role authenticated; create role service_role bypassrls;
+    create schema auth; create schema storage;
+    grant usage on schema auth,storage to authenticated,anon,service_role;
+    create function auth.uid() returns uuid language sql stable as $$
+      select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;
+    create function auth.role() returns text language sql stable as $$ select current_user::text $$;
+    create table auth.users(id uuid primary key,email text,email_confirmed_at timestamptz,raw_user_meta_data jsonb);
+    create table storage.buckets(id text primary key,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]);
+    create table storage.objects(bucket_id text,name text,unique(bucket_id,name));
+    alter table storage.objects enable row level security;
+    grant all on storage.objects to authenticated,anon;
+    create policy unrelated_legacy_policy on storage.objects for all using(true) with check(true);
+  `);
+  const dir='supabase/production_migrations';
+  for (const file of readdirSync(dir).filter(f => f.endsWith('.sql')&&!f.startsWith('008_')).sort()) {
+    await run(readFileSync(dir+'/'+file,'utf8'));
+  }
+  const id=(n:number)=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
+  const [a,b,,,c3,admin,other,staff,client,qa,finance,viewer]=Array.from({length:12},(_,i)=>id(i+1));
+  const as=async (user:string)=>run(`reset role; set role authenticated; set request.jwt.claim.sub='${user}'`);
+  const scalar=async (sql:string,params:unknown[]=[])=>Object.values((await db.query(sql,params)).rows[0] as object)[0];
+
+  const command=async (cmd:string,p:string|null,d:object,agency=a)=>String(await scalar(
+    'select public.op_command($1,$2,$3,$4)',[agency,p,cmd,JSON.stringify(d)]));
+  for(const u of [admin,other,staff,client,qa,finance,viewer]) await run(`
+    insert into auth.users values('${u}','${u}@example.invalid',now(),'{}');
+    insert into account_profiles(user_id,name,email) values('${u}','Test','${u}@example.invalid');`);
+  for(const [agency,owner] of [[a,admin],[b,other]]) await run(`
+    insert into agencies(id,name,legal_name,website,country,time_zone,currency,owner_user_id)
+    values('${agency}','${agency}','Synthetic','https://${agency}.invalid','IN','Asia/Kolkata','INR','${owner}');
+    insert into agency_memberships(agency_id,user_id,role) values('${agency}','${owner}','super_admin');`);
+
+  await run(`insert into platform_owners(user_id) values('${other}');`);
+  const configure=(d:any)=>scalar('select public.set_agency_subscription($1,$2)',[a,JSON.stringify(d)]);
+  const access=()=>scalar('select public.my_workspaces()');
+  const settings={plan:'Trial',status:'Active',enabled:true,modules:['projects','finance'],projects:2,pilot:false};
+  await as(admin);
+  await assert.rejects(configure(settings),/Product Owner/);
+  assert.deepEqual(await access(),{});
+  await as(other);
+  await configure(settings);
+  assert.deepEqual(await access(),{});
+  await as(admin);
+  assert.deepEqual(Object.keys(await access() as object),[a]);
+  const c=await scalar("insert into clients(agency_id,name) values($1,'Test') returning id",[a]);
+  await command('project',null,{client_id:c,name:'My project'});
+  assert.equal(await scalar('select count(*)::int from op_projects'),1);
+  await as(other);
+  await configure({...settings,until:'2000-01-01'});
+  await as(admin);
+  assert.deepEqual(await access(),{});
+  assert.equal(await scalar('select count(*)::int from op_projects'),0);
+  await as(other);
+  await assert.rejects(configure({...settings,plan:'Growth'}));
+  await configure({...settings,plan:'Growth',paid:5});
+  await run('reset role');
+  assert.equal(await scalar('select plan from platform_subscriptions where agency_id=$1',[a]),'Growth');
+  await as(admin);
+  assert.equal(await scalar('select count(*)::int from op_projects'),1);
+});

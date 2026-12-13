@@ -1,0 +1,58 @@
+import {chromium} from 'playwright-core';
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+
+const origin='http://127.0.0.1:5243';
+const proc=spawn(process.execPath,['scripts/serve.mjs','5243','--rehearsal'],{windowsHide:true,stdio:'ignore'});
+const instance=await chromium.launch({executablePath:process.env.EDGE_PATH||'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',headless:true});
+const user={id:crypto.randomUUID(),email:'synthetic@example.invalid'};
+const id=crypto.randomUUID(),cid=crypto.randomUUID();
+const membership={agencyId:id,status:'active',agencyStatus:'Active',agencyName:'Studio',department:'SEO'};
+const client={...membership,clientId:cid,clientName:'Sample',clientStatus:'Active',role:'client_admin'};
+const entry=origin+'/tool.html#/';
+const errors=[];
+try{
+  for(const [role,route] of Object.entries({super_admin:'overview',seo_tl:'department',account_manager:'client-management',
+    finance_exec:'finance',seo_exec:'my-tasks',client_admin:cid,multi:'account',owner:'agencies',suspended:'login'})){
+    const page=await instance.newPage();
+    page.setDefaultTimeout(7000);
+    page.on('pageerror',e=>errors.push(e.name));
+    const agencies=['owner','client_admin'].includes(role)?[]:[{...membership,role:role==='multi'?'super_admin':role}];
+    const clients=['multi','client_admin'].includes(role)?[client]:[];
+    const payload={user,profile:{name:'Example',active:role!=='suspended'},platformOwner:role==='owner',agencies,clients,pilot:true,pendingInvitations:[]};
+    await page.route(origin+'/**',async r=>{
+      const path=new URL(r.request().url()).pathname;
+      const send=json=>r.fulfill({json});
+      if(path==='/api/accounts/config')return send({mode:'production',supabaseUrl:origin,anonKey:'anon',operations:true});
+      if(path==='/auth/v1/token')return send({user,access_token:'synthetic',refresh_token:'synthetic'});
+      if(path==='/auth/v1/logout')return send({});
+      if(path==='/api/accounts/me')return send(payload);
+      if(path==='/api/accounts/agencies')return send({registrations:[],agencies:[]});
+      if(path.startsWith('/api/accounts/'))return send({result:[],employees:[]});
+      return r.continue();
+    });
+    await page.goto(entry+(role==='owner'?'product-owner/login':'client/login'));
+    await page.locator('[name=email]').fill(user.email);
+    await page.locator('[name=password]').fill('synthetic-session');
+    await page.click('[data-act="acct.reveal"]');
+    assert.equal(await page.locator('[name=password]').getAttribute('type'),'text');
+    await page.click('[data-act="acct.reveal"]');
+    await page.click('form[data-submit="acct.login"] button[type=submit]');
+    if(role==='suspended'){
+      await page.getByText(/account is suspended/).first().waitFor();
+      assert.equal(await page.locator('[data-act="acct.signout"]').count(),0);
+    }else{
+      await page.waitForURL('**/'+route);
+      if(role==='multi')await page.getByText('Choose a workspace').waitFor();
+      await page.reload();
+      await page.locator('[data-act="acct.signout"]').waitFor();
+      if(role!=='owner')assert.equal(await page.locator('a[href="#/platform/agencies"]').count(),0);
+      await page.click('[data-act="acct.signout"]');
+      await page.waitForURL('**/login');
+      assert.equal(await page.evaluate(()=>!!sessionStorage.getItem('sutram.auth.session.v1')),false);
+    }
+    console.log('PASS synthetic membership',role);
+    await page.close();
+  }
+  assert.deepEqual(errors,[]);
+}finally{await instance.close();proc.kill()}

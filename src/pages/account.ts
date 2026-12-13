@@ -1,3 +1,5 @@
+import {managedProjects} from './managedProjects.ts';
+import {agencyPath,destinations,landing,legacySignIn} from '../core/workspaces.ts';
 // Production account mode (Supabase Auth + /api/accounts). Active only when the server reports
 // SUTRAM_AUTH_MODE=production. The local rehearsal app is untouched and used otherwise.
 //
@@ -33,6 +35,8 @@ export interface AccountMe {
   taskAssignment?:boolean;
   user: { id: string; email: string };
   profile: { name: string; phone: string; active: boolean } | null;
+  rights?:Record<string,{modules:string[],designation:string|null}>;
+  subscriptionControls?:boolean;
   platformOwner: boolean;
   agencies: AgencyAccess[];
   clients: ClientAccess[];
@@ -43,7 +47,7 @@ interface AgencyRow { id: string; name: string; legal_name: string; website: str
 interface EmployeeRow { id: string; name: string; department: string; designation: string; work_email: string | null; employee_code: string | null; user_id: string | null; source_key: string }
 interface InvitationRow { id: string; client_id: string | null; employee_id: string | null; invite_type: string; email: string; name: string; role: string; department: string; status: string; sent_at: string | null; expires_at: string | null; accepted_at: string | null; created_at: string }
 interface ClientRow { id: string; name: string; legal_name: string; website: string; industry: string; country: string; status: string }
-type Portal = 'agency' | 'client' | 'owner';
+type Portal = 'public' | 'owner';
 
 const EMPLOYEE_ROLES = [
   'super_admin', 'account_manager', 'project_manager', 'seo_tl', 'content_tl', 'tech_tl', 'outreach_tl',
@@ -167,26 +171,23 @@ function brandPanel(title: string, body: string): Raw {
 }
 
 function loginPage(portal: Portal): Raw {
-  const s = viewState('acct-login', { portal: (portal === 'owner' ? 'owner' : 'agency') as Portal, email: '' });
-  if (portal === 'owner') s.portal = 'owner';
-  else if (s.portal === 'owner') s.portal = 'agency';
-  const entries: [Portal, string, string][] = [['agency', 'Agency Login', 'building'], ['client', 'Client Login', 'user']];
+  const s = viewState('acct-login', {email:''});
   return html`<div class="login">
-    ${brandPanel(s.portal === 'owner' ? 'Sutram Product Owner' : 'The operating system for SEO & digital growth agencies', 'Secure sign-in for agencies, their employees and their clients.')}
+    ${brandPanel(portal === 'owner' ? 'Sutram Product Owner' : 'Your work, in one place', 'Sign in to open your authorized workspace.')}
     <section class="login-panel">
       <form class="login-card" data-submit="acct.login" novalidate>
         <a class="link small" href="/">← Back to website</a>
-        <h2>${s.portal === 'owner' ? 'Product Owner sign-in' : 'Sign in to Sutram'}</h2>
+        <h2>${portal === 'owner' ? 'Product Owner sign-in' : 'Sign in to Sutram'}</h2>
         ${continueState.message ? alertBox('info', continueState.message) : ''}
-        ${s.portal === 'owner' ? '' : html`<div class="login-entry-points" role="group" aria-label="Sign-in type">
-          ${entries.map(([id, label, ic]) => html`<button type="button" class="${cx('login-entry', s.portal === id && 'active')}" aria-pressed="${String(s.portal === id)}" data-act="acct.portal" data-value="${id}">${icon(ic, 16)}<span>${label}</span></button>`)}
-        </div>`}
-        ${field({ label: 'Official work email', name: 'email', type: 'email', value: s.email, required: true, placeholder: 'you@company.com', autofocus: true })}
-        ${field({ label: 'Password', name: 'password', type: 'password', required: true })}
-        <div class="row-between"><label class="check"><input type="checkbox" name="remember"><span>Keep me signed in on this device</span></label><a class="link small" role="button" tabindex="0" data-act="acct.forgot">Forgot password?</a></div>
+        <div class="field"><label for="signin-email">Email address</label><input id="signin-email" name="email" type="email" autocomplete="username" value="${s.email}" required autofocus></div>
+        <div class="field"><label for="signin-password">Password</label><div class="password-control">
+          <input id="signin-password" name="password" type="password" autocomplete="current-password" required>
+          <button class="btn btn-sm" type="button" data-act="acct.reveal" aria-controls="signin-password" aria-pressed="false">Show</button>
+        </div></div>
+        <div class="row-between"><label class="check"><input type="checkbox" name="remember"><span>Remember me</span></label><a class="link small" role="button" tabindex="0" data-act="acct.forgot">Forgot password?</a></div>
         ${formError()}<button class="btn btn-primary btn-block" type="submit">Sign in</button>
-        ${s.portal === 'agency' ? html`<p class="muted small">New agency? <a class="link" href="#/register">Register your agency for a Free Trial</a>. Employees and clients join by invitation from their agency.</p>` : ''}
-        ${s.portal === 'owner' ? html`<p class="muted small"><a class="link" href="#/login">← Agency and client sign-in</a></p>` : ''}
+        ${portal === 'public' ? html`<p class="muted small">New to Sutram? <a class="link" href="#/register">Start Free Trial</a></p>` : ''}
+        ${portal === 'owner' ? html`<p class="muted small"><a class="link" href="#/login">← Sign in</a></p>` : ''}
       </form>
     </section>
   </div>`;
@@ -294,6 +295,10 @@ function unavailablePage(message: string): Raw {
 // ---------------------------------------------------------------- signed-in shell
 
 function accountShell(me: AccountMe, route: Route, content: Raw): Raw {
+  const personal=destinations(me).filter(w=>{
+    const allowed=me.rights?.[w.path.split('/')[1]]?.modules;
+    return w.role!=='super_admin'&&(!me.rights||allowed?.includes(w.path.endsWith('/finance')?'finance':'projects'));
+  });
   const adminAgencies = me.agencies.filter((a) => a.role === 'super_admin' && a.status === 'active' && a.agencyStatus === 'Active');
   const link = (label: string, href: string, ic: string, active: boolean) =>
     html`<a class="${cx('nav-link', active && 'active')}" href="${href}" ${active ? raw('aria-current="page"') : ''}>${icon(ic, 18)}<span class="nav-label">${label}</span></a>`;
@@ -302,10 +307,15 @@ function accountShell(me: AccountMe, route: Route, content: Raw): Raw {
     <aside class="${cx('sidebar', ui.mobileNav && 'open')}" aria-label="Main navigation">
       <div class="brand"><a href="#/account" class="brand-link">${logoMark(30)}<span class="brand-text"><span class="brand-name">Sutram</span><span class="brand-tag">Secure accounts</span></span></a></div>
       <nav class="nav">
-        ${!adminAgencies.length ? html`<div class="nav-section">${link('My access', '#/account', 'user', path === 'account')}</div>` : ''}
+        ${personal.map(w=>html`<div class="nav-section"><div class="nav-heading">${w.label}</div>
+          ${link(w.path.startsWith('portal/')?'Client portal':w.path.endsWith('finance')?'Finance':w.path.endsWith('department')?'Department dashboard':w.path.endsWith('client-management')?'Client management':'My Tasks','#/'+w.path,'folder',path===w.path)}
+          ${w.path.startsWith('agency/')&&!w.path.endsWith('/my-tasks')?link('My Tasks','#/'+w.path.split('/').slice(0,2).join('/')+'/my-tasks','checkSquare',path===w.path.replace(/[^/]+$/,'my-tasks')):''}
+          </div>`)}
+        ${!adminAgencies.length||destinations(me).length>1 ? html`<div class="nav-section">${link('My access', '#/account', 'user', path === 'account')}</div>` : ''}
         ${me.platformOwner ? html`<div class="nav-section"><div class="nav-heading">Platform</div>${link('Agency Master', '#/platform/agencies', 'building', path.startsWith('platform'))}</div>` : ''}
         ${adminAgencies.map((a) => html`<div class="nav-section"><div class="nav-heading">${a.agencyName}</div>
-          ${adminSections.map(([label, ic, , tab]) => link(label, `#/agency/${a.agencyId}/${tab}`, ic,
+          ${adminSections.filter(([, , ,tab])=>!me.rights||['overview','settings','employees','integrations'].includes(tab)||
+            me.rights[a.agencyId]?.modules.includes(tab==='my-tasks'?'projects':tab)).map(([label, ic, , tab]) => link(label, `#/agency/${a.agencyId}/${tab}`, ic,
             route.parts[1] === a.agencyId && (route.parts[2] === tab || (tab === 'employees' && ['clients', 'invitations'].includes(route.parts[2])))))}</div>`)}
       </nav>
     </aside>${ui.mobileNav ? html`<div class="scrim" data-act="shell.mobile"></div>` : ''}
@@ -321,12 +331,12 @@ function accountShell(me: AccountMe, route: Route, content: Raw): Raw {
 }
 
 function homePage(me: AccountMe): Raw {
-  const activeAgencies = me.agencies.filter((a) => a.status === 'active');
-  const activeClients = me.clients.filter((c) => c.status === 'active');
+  const activeAgencies = me.agencies.filter((a) => a.status === 'active' && a.agencyStatus==='Active');
+  const activeClients = me.clients.filter((c) => c.status === 'active' && c.agencyStatus==='Active'&&c.clientStatus==='Active');
   const nothing = !me.platformOwner && !activeAgencies.length && !activeClients.length && !me.pendingInvitations.length;
   return html`<div class="page">
     ${pageHeader(`Welcome${me.profile?.name ? `, ${me.profile.name.split(' ')[0]}` : ''}`, me.user.email)}
-    ${alertBox('info', me.pilot ? 'Staging workspace. Use synthetic records only.' : 'Your sign-in and access are verified by the Sutram database. Projects, tasks, QA and billing move to this secured workspace in the next phase; until then they remain in the separate local rehearsal environment.')}
+    ${destinations(me).length>1?card('Choose a workspace',html`<div class="list">${destinations(me).map(w=>html`<a class="list-row" href="#/${w.path}">${w.label} - ${roleLabel(w.role)}</a>`)} </div>`):''}
     ${me.pendingInvitations.length ? card('Invitations waiting for you', html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Agency</th><th>Access</th><th>Expires</th><th></th></tr></thead><tbody>
       ${me.pendingInvitations.map((i) => html`<tr><td class="strong">${i.agencyName}</td><td>${roleLabel(i.role)}${i.clientName ? html`<span class="muted small block">${i.clientName}</span>` : ''}</td><td>${dateText(i.expiresAt)}</td>
         <td><button class="btn btn-primary btn-sm" data-act="acct.accept" data-id="${i.id}">Accept</button></td></tr>`)}
@@ -347,7 +357,7 @@ function homePage(me: AccountMe): Raw {
 
 // ---------------------------------------------------------------- Product Owner
 
-function agencyMasterPage(pilot=false): Raw {
+function agencyMasterPage(pilot=false,subscriptions=false): Raw {
   const res = resource('owner:agencies', () => accountApi<{ agencies: AgencyRow[]; registrations: Registration[] }>('/agencies'));
   if (res.status === 'loading') return loading();
   if (res.status === 'error') return html`<div class="page">${alertBox('error', res.error || '')}</div>`;
@@ -365,7 +375,7 @@ function agencyMasterPage(pilot=false): Raw {
           <button class="btn btn-sm" data-act="acct.reject" data-id="${r.id}" data-name="${r.name}">Reject</button></div></td></tr>`)}
     </tbody></table></div>` : empty('No pending registrations', 'Agencies register at /tool.html#/register and verify their administrator email.', '', 'building'))}
     ${card('Agencies', agencies.length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Agency</th><th>Country</th><th>Plan</th><th>Status</th><th>Created</th></tr></thead><tbody>
-      ${agencies.map((a) => html`<tr><td><span class="strong">${a.name}</span><span class="muted small block">${a.legal_name} · ${a.website}</span></td><td>${a.country}</td><td>${a.plan}</td><td>${statusBadge(a.status)}</td><td>${dateText(a.created_at)}${pilot?panel(a.id,'owner',resource,invalidate):''}</td></tr>`)}
+      ${agencies.map((a) => html`<tr><td><span class="strong">${a.name}</span><span class="muted small block">${a.legal_name} · ${a.website}</span></td><td>${a.country}</td><td>${a.plan}</td><td>${statusBadge(a.status)}</td><td>${dateText(a.created_at)}${pilot?panel(a.id,'owner',resource,invalidate,subscriptions):''}</td></tr>`)}
     </tbody></table></div>` : empty('No agencies yet', 'Activated registrations appear here.', '', 'building'))}
     ${history.length ? card('Closed registrations', html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Agency</th><th>Administrator</th><th>Status</th><th>Note</th></tr></thead><tbody>
       ${history.map((r) => html`<tr><td>${r.name}<span class="muted small block">${r.website}</span></td><td>${r.administrator_email}</td><td>${statusBadge(r.status)}</td><td class="muted small">${r.rejection_reason || '—'}</td></tr>`)}
@@ -425,13 +435,14 @@ function agencyAdminPage(me: AccountMe, agency: AgencyAccess, tab: string): Raw 
     return html`<div class="page">${pageHeader(title, agency.agencyName)}
       ${tab === 'overview' ? card('Agency workspace', html`<p>Manage your team, invitations and client access here.</p>
         <a class="btn" href="${base}/employees">Team</a> <a class="btn" href="${base}/clients">Clients</a>`) : ''}
-      ${me.pilot&&tab==='overview'?liveReport(agency.agencyId,resource):''}
+      ${me.pilot&&(!me.rights||me.rights[agency.agencyId])&&tab==='overview'?liveReport(agency.agencyId,resource):''}
       ${tab === 'settings' ? card('Account access', html`<p>${me.user.email}</p><a class="btn" href="#/account">My access</a>`)
         : tab === 'integrations' ? alertBox('info', 'GA4 and Google Search Console are planned after the core pilot.')
         : me.pilot && tab==='finance' ? liveFinance(agency.agencyId,resource)
         : me.pilot && tab==='projects' ? html`${panel(agency.agencyId,tab,resource,invalidate)}${reviewing(agency.agencyId)?'':operationsTab(agency.agencyId,tab,true)}`
+        : me.rights&&!me.rights[agency.agencyId] ? alertBox('info','Operational access needs activation or a trial extension.')
         : accountConfig().operations ? operationsTab(agency.agencyId, tab)
-        : alertBox('info', 'Secure project, task, billing and reporting storage is pending migration approval. Local preview data stays separate.')}
+        : alertBox('info', 'Operational access is disabled for this workspace. Contact the administrator to enable access.')}
       ${tab === 'projects' ? html`<a class="btn" href="${base}/clients">Manage client access</a>` : ''}
     </div>`;
   }
@@ -545,7 +556,7 @@ export function accountView(route: Route): { page: Raw; title: string } {
     if (path === 'register') return { page: registerPage(), title: 'Register your agency' };
     if (path === 'product-owner/login') return { page: loginPage('owner'), title: 'Product Owner sign-in' };
     if (path !== 'login') history.replaceState(null, '', '#/login');
-    return { page: loginPage('agency'), title: 'Sign in' };
+    return { page: loginPage('public'), title: 'Sign in' };
   }
   if (path === 'auth/set-password') return { page: setPasswordPage(), title: 'Set password' };
   const meRes = resource('me', () => accountApi<AccountMe>('/me'));
@@ -557,22 +568,37 @@ export function accountView(route: Route): { page: Raw; title: string } {
   if (me.profile && !me.profile.active) {
     return { page: html`<div class="page">${alertBox('error', 'This account has been deactivated. Contact your agency administrator.')}<button class="btn" data-act="acct.signout">Sign out</button></div>`, title: 'Account deactivated' };
   }
-  if (['', 'login', 'register', 'product-owner/login'].includes(path)) {
-    history.replaceState(null, '', me.platformOwner ? '#/platform/agencies' : '#/account');
-    return accountView({ ...route, path: me.platformOwner ? 'platform/agencies' : 'account', parts: me.platformOwner ? ['platform', 'agencies'] : ['account'] });
+  if (['','login','register','product-owner/login',...legacySignIn].includes(path)) {
+    const target=path==='product-owner/login'&&me.platformOwner?'platform/agencies':landing(me);
+    history.replaceState(null,'','#/'+target);
+    return accountView({...route,path:target,parts:target.split('/')});
   }
   const [section, id, tab] = route.parts;
   let page: Raw;
   let title = 'My access';
-  if (section === 'platform' && me.platformOwner) {
-    page = agencyMasterPage(me.pilot);
+  const modules=me.rights?.[id]?.modules;
+  const deniedModule=me.rights&&section==='agency'&&['finance','reports','projects','department','client-management','my-tasks'].includes(tab)
+    &&!modules?.includes(['finance','reports'].includes(tab)?tab:'projects');
+  if(deniedModule||(me.rights&&section==='portal'&&!modules)){
+    page=html`<div class="page">${alertBox('info','This workspace or module is inactive. Contact your administrator.')} <a href="#/account">My access</a></div>`;
+  } else if (section === 'platform' && me.platformOwner) {
+    page = agencyMasterPage(me.pilot,me.subscriptionControls);
     title = 'Agency Master';
+  } else if(destinations(me).some(w=>w.path===path&&w.role!=='super_admin')&&(!cfg.operations||!me.pilot)){
+    title='Workspace access';
+    page=html`<div class="page">${pageHeader(title,'Your membership is verified. Operational access is pending activation.')}<a href="#/account">My access</a></div>`;
+  } else if(section==='agency'&&id&&['department','client-management'].includes(tab)&&cfg.operations&&
+    taskAccess(me,id)&&agencyPath(taskAccess(me,id)!.role)===tab){
+    const access=taskAccess(me,id)!;
+    title=tab==='department'?'Department dashboard':'Client management';
+    page=html`<div class="page">${pageHeader(title,access.agencyName)}
+      ${managedProjects(id,access.department||title,resource)}</div>`;
   } else if(section==='portal'&&cfg.operations&&me.pilot&&id&&tab&&me.clients.some(c=>c.agencyId===id&&c.clientId===tab&&c.status==='active'&&c.clientStatus==='Active'&&c.agencyStatus==='Active')){
     title='Client portal';
     page=html`<div class="page">${liveReport(id,resource,tab)}</div>`;
-  } else if(section==='agency'&&id&&tab==='finance'&&cfg.operations&&taskAccess(me,id)?.role==='finance_exec'){
-    title='Finance';
-    page=html`<div class="page">${liveFinance(id,resource)}</div>`;
+  } else if(section==='agency'&&id&&tab==='finance'&&cfg.operations&&['finance_exec','finance_lead'].includes(taskAccess(me,id)?.role||'')){
+    title=taskAccess(me,id)?.role==='finance_exec'&&me.rights?.[id]?.designation?.trim().toLowerCase()!=='finance lead'?'Billing and reconciliation':'Finance dashboard';
+    page=html`<div class="page">${pageHeader(title,taskAccess(me,id)!.agencyName)}${liveFinance(id,resource)}</div>`;
   } else if (section==='agency' && id && tab==='my-tasks' && cfg.operations && taskAccess(me,id)) {
     const prefix='agency:'+id+':operations:live:';
     const result=resource(prefix+me.user.id,()=>taskRows(me,id,async()=>
@@ -653,34 +679,34 @@ async function workAction(el:HTMLElement,download=false){
 actions({
   'acct.live':el=>workAction(el),
   'acct.evidence':el=>workAction(el,true),
-  'acct.portal': (el) => {
-    const s = viewState('acct-login', { portal: 'agency' as Portal, email: '' });
-    s.portal = el.dataset.value as Portal;
-    continueState.message = '';
-    rerender();
+  'acct.reveal':el=>{
+    const input=document.getElementById('signin-password') as HTMLInputElement;
+    const reveal=input.type==='password';
+    input.type=reveal?'text':'password';
+    el.textContent=reveal?'Hide':'Show';
+    el.setAttribute('aria-pressed',String(reveal));
   },
   'acct.login': async (el) => {
     const form = el as HTMLFormElement;
     const v = formValues(form);
-    const s = viewState('acct-login', { portal: 'agency' as Portal, email: '' });
+    const ownerRoute=location.hash.split('?')[0]==='#/product-owner/login';
+    const s=viewState('acct-login',{email:''});
     s.email = v.email || '';
     const email = requireText(v.email, 'Enter your work email.', 'email');
-    const password = requireText(v.password, 'Enter your password.', 'password');
+    const password=v.password;
+    if(!password)throw new AppError('Enter your password.','validation','password');
     await submitting(form, async () => {
       await signIn(email, password, !!v.remember);
       invalidate();
-      const me = await accountApi<AccountMe>('/me');
-      const hasAgency = me.agencies.some((a) => a.status === 'active' && a.agencyStatus === 'Active');
-      const hasClient = me.clients.some((c) => c.status === 'active' && c.agencyStatus === 'Active');
-      const pendingAgency = me.pendingInvitations.some((i) => i.inviteType === 'employee');
-      const pendingClient = me.pendingInvitations.some((i) => i.inviteType === 'client');
-      const pendingRegistration = sessionStorage.getItem(PENDING_REGISTRATION_KEY);
-      let refusal = '';
-      if (s.portal === 'owner' && !me.platformOwner) refusal = 'This is not a Sutram Product Owner account.';
-      if (s.portal === 'agency' && !hasAgency && !pendingAgency && !pendingRegistration) {
-        refusal = me.platformOwner ? 'Use the Sutram Product Owner sign-in.' : hasClient ? 'This is a client account. Use Client Login.' : 'This account has no active agency access yet.';
-      }
-      if (s.portal === 'client' && !hasClient && !pendingClient) refusal = hasAgency ? 'This is an agency account. Use Agency Login.' : 'This account has no active client access yet.';
+      let me:AccountMe;
+      try{me=await accountApi<AccountMe>('/me');}
+      catch(error){await signOut();resetAccountResources();throw error;}
+      const pendingRegistration=sessionStorage.getItem(PENDING_REGISTRATION_KEY);
+      let refusal='';
+      if(me.profile?.active===false)refusal='This account is suspended. Contact your administrator.';
+      else if(ownerRoute&&!me.platformOwner)refusal='This account does not have platform access.';
+      else if(!ownerRoute&&!destinations(me).length&&!me.pendingInvitations.length&&!pendingRegistration)
+        refusal='No active workspace is available. Check email verification and agency approval.';
       if (refusal) {
         await signOut();
         resetAccountResources();
@@ -697,7 +723,7 @@ actions({
       }
       resources.set('me', { status: 'ready', data: me });
       continueState.message = '';
-      navigate(me.platformOwner && s.portal === 'owner' ? '#/platform/agencies' : '#/account');
+      navigate(ownerRoute?'#/platform/agencies':'#/'+landing(me));
     });
   },
   'acct.forgot': () => {
