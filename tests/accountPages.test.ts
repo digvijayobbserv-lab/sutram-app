@@ -72,7 +72,8 @@ test('public screens: unified sign-in, a separate Product Owner sign-in, and age
   const owner = render('product-owner/login');
   assert.match(owner, /Product Owner sign-in/);
   assert.doesNotMatch(owner, /Client Login/);
-  assert.match(render('register'), /Research my website/);
+  assert.match(render('register'), /Create your account/);
+  assert.doesNotMatch(render('register'), /Research my website/);
 });
 
 test('a misconfigured production server shows sign-in as unavailable', () => {

@@ -25,26 +25,20 @@ async function fresh(owner=false){
      return route.continue();
    }
    if(path==='/api/accounts/config')return send({mode:'production',environment:'staging',supabaseUrl:origin,anonKey:'test-only',operations:true});
-   if(path==='/api/accounts/registrations'){
-     registration=req.postDataJSON();assert.ok(!('password' in registration));
-     return send({registrationId});
+   if(path==='/api/accounts/trial'){
+     registration=req.postDataJSON();assert.ok(verified&&req.headers().authorization&&!('password' in registration));
+     approved=true;return send({agencyId});
    }
    if(path==='/auth/v1/signup'){
-     const body=req.postDataJSON();assert.equal(body.data.registration_id,registrationId);
+     const body=req.postDataJSON();assert.equal(body.data.trial_admin,'Applicant');
      assert.equal(body.email,email);signup=true;redirect=url.searchParams.get('redirect_to');
      return send({identities:[{id}]});
    }
-   if(path==='/api/accounts/registrations/'+registrationId+'/claim'){
-     assert.ok(signup&&req.headers().authorization);verified=true;return send({ok:true});
-   }
    if(path==='/auth/v1/token')return send({access_token:'test-only',refresh_token:'fake',user:{id,email:owner?'owner@example.invalid':email}});
    if(path==='/auth/v1/logout')return send({});
-   if(path==='/api/accounts/me')return send({user:{id,email},profile:{active:true,name:'Applicant'},platformOwner:owner,
+   if(path==='/api/accounts/me')return send({user:{id,email,trialAdmin:approved?undefined:'Applicant'},pilot:true,rights:approved?{[agencyId]:{modules:['projects','reports','finance','research','catalogue']}}:{},profile:{active:true,name:'Applicant'},platformOwner:owner,
      clients:[],pendingInvitations:[],agencies:!owner&&approved?[{agencyId,agencyName:registration.name,role:'super_admin',status:'active',agencyStatus:'Active'}]:[]});
-   if(owner&&path==='/api/accounts/agencies')return send({agencies:[],registrations:approved?[]:[{id:registrationId,name:registration.name,status:verified?'email_verified':'awaiting_email',created_at:new Date().toISOString()}]});
-   if(owner&&path==='/api/accounts/activate-registration'){
-     assert.ok(verified);assert.equal(req.postDataJSON().registrationId,registrationId);approved=true;return send({ok:true});
-   }
+   if(path==='/api/accounts/employees')return send({employees:[]});
    if(path==='/api/accounts/operations'&&req.method()==='GET')return send({result:[]});
    if(path==='/api/accounts/clients'&&req.method()==='GET')return send({clients:[]});
    if(path.startsWith('/api/')||path.startsWith('/auth/')||req.method()!=='GET'){
@@ -63,51 +57,41 @@ async function login(owner=false){
  return page;
 }
 try{
+ const start=await fresh();
+ await start.goto(app+'register');
+ await start.fill('[name=administratorName]','Applicant');
+ await start.fill('[name=administratorEmail]',email);
+ await start.fill('[name=password]',password);
+ await start.click('[data-submit="acct.newTrial"] button');
+ await start.getByText('Check your email',{exact:true}).waitFor();
+ assert.ok(signup);verified=true;
  const page=await fresh();
- assert.equal(proc.exitCode,null);
- await page.goto(app+'register');
- await page.getByText(/one active client/).first().waitFor();
- await page.fill('[name=website]','www.techmagnate.com');
- const response=page.waitForResponse(r=>r.url().endsWith('/registration/research'));
- await page.click('form[data-submit="acct.registerResearch"] button[type=submit]');
- assert.equal((await response).status(),200);
- await page.waitForSelector('[data-act="acct.profileContinue"]');
- assert.equal(await page.locator('.bi-title h2').innerText(),'Techmagnate');
- assert.ok((await page.locator('.bi-proof a').first().getAttribute('href')).startsWith('https://www.techmagnate.com/'));
- await page.click('[data-act="acct.profileContinue"]');
- const form=page.locator('form[data-submit="acct.register"]');
- assert.equal(await form.locator('[name=name]').inputValue(),'Techmagnate');
- for(const [name,value] of Object.entries({name:'Edited Agency',legalName:'Synthetic LLC',country:'India',timeZone:'Asia/Kolkata',currency:'INR',administratorName:'Applicant',administratorEmail:email,password,confirmPassword:password}))
-    await form.locator('[name='+name+']').fill(value);
- await form.locator('[name=consent]').check();
- await form.locator('button[type=submit]').click();
- await page.getByText('Check your email',{exact:true}).waitFor();
- assert.equal(registration.name,'Edited Agency');
- assert.equal(registration.reviewedWebsite,'https://www.techmagnate.com/');
- console.log('PASS anonymous HTTPS research, editable source-backed suggestions and intercepted signup');
- const verify=await fresh();
  const payload=Buffer.from(JSON.stringify({sub:id,email})).toString('base64url');
- await verify.goto(redirect+'#access_token=x.'+payload+'.x&refresh_token=fake&type=signup');
- await verify.waitForURL('**/account');
- assert.ok(verified&&!approved);
- const pending=await login();await pending.getByText(/No active workspace/).first().waitFor();
- const owner=await login(true);
- await owner.click('[data-act="acct.activate"]');
- await owner.click('button[form="confirm-form"]');
- await owner.getByText('No pending registrations',{exact:true}).waitFor();
+ await page.goto(redirect+'#access_token=x.'+payload+'.x&refresh_token=fake&type=signup');
+ await page.fill('[name=website]','localhost');
+ await page.click('[data-act="acct.registerManual"]');
+ await page.locator('.bi-note').waitFor();
+ await page.fill('[name=website]','www.shopify.com');
+ await page.click('[data-act="acct.registerManual"]');
+ await page.locator('[name=brandName]').waitFor();
+ assert.equal(await page.inputValue('[name=brandName]'),'');
+ await page.click('[data-act="acct.registerRestart"]');
+ await page.fill('[name=website]','www.techmagnate.com');
+ await page.click('[data-submit="acct.registerResearch"] button[type=submit]');
+ await page.locator('[name=brandName]').waitFor();
+ assert.equal(await page.inputValue('[name=brandName]'),'Techmagnate');
+ assert.ok(await page.locator('.bi-proof a').count());
+ await page.fill('[name=brandName]','Edited Agency');
+ await page.click('[data-submit="acct.profileContinue"] button');
+ await page.fill('[name=other]','SEO');
+ await page.click('[data-submit="acct.register"] button[type=submit]');
+ await page.waitForURL('**/overview');
+ assert.equal(registration.name,'Edited Agency');
  assert.ok(approved);
+ await page.reload();await page.locator('.cx-metrics').waitFor();
  const admin=await login();await admin.waitForURL('**/agency/'+agencyId+'/overview');
- await admin.getByText('Agency workspace',{exact:true}).waitFor();
- console.log('PASS simulated email callback, pending denial, private owner approval and unified Super Admin login');
- const manual=await fresh();await manual.goto(app+'register');
- await manual.fill('[name=website]','localhost');
- await manual.click('[data-act="acct.registerManual"]');
- await manual.locator('.bi-note').waitFor();
- await manual.fill('[name=website]','www.shopify.com');
- await manual.click('[data-act="acct.registerManual"]');
- await manual.click('[data-act="acct.profileContinue"]');
- assert.equal(await manual.locator('form[data-submit="acct.register"] [name=website]').inputValue(),'https://www.shopify.com/');
- assert.equal(await manual.locator('[name=name]').inputValue(),'');
+ await admin.locator('.cx-metrics').waitFor();
+ console.log('PASS public website checks, simulated signup, callback, trial activation, refresh and independent login');
  const post=async (path,url)=>fetch(origin+path,{method:'POST',headers:{origin,'content-type':'application/json','x-sutram-registration':'1',...(path.startsWith('/api/ai/')?{'x-sutram-agency':'platform'}:{})},body:JSON.stringify({url})});
  assert.equal((await post('/api/ai/website-research','example.com')).status,401);
  for(const expected of [400,429])assert.equal((await post('/api/registration/research','https://localhost/')).status,expected);

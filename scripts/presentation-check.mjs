@@ -36,7 +36,9 @@ try{
   await see('Start Free Trial');
   await page.getByText('Start Free Trial').first().click();
   await page.waitForURL(/#\/register/);
-  await page.waitForSelector('[data-act="acct.registerManual"]');
+  await page.locator('[name=administratorName]').waitFor();
+  await page.locator('[name=administratorEmail]').waitFor();
+  await page.locator('[data-submit="acct.newTrial"] button[type=submit]').waitFor();
   await page.goto(site+'/tool.html#/login');
   assert.equal(await page.locator('[data-act="acct.portal"]').count(),0);
   await hit('[data-act="acct.reveal"]');

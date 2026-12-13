@@ -33,6 +33,40 @@ test('workspace entitlement and plan changes enforce owner, expiry and tenant bo
   const as=async (user:string)=>run(`reset role; set role authenticated; set request.jwt.claim.sub='${user}'`);
   const scalar=async (sql:string,params:unknown[]=[])=>Object.values((await db.query(sql,params)).rows[0] as object)[0];
 
+  const applicant=id(70), apply=()=>scalar("select public.complete_trial($1,$2)",[applicant,JSON.stringify({
+    name:'Synthetic',website:'https://trial.example.com',administrator_name:'Synthetic',
+    administrator_email:'self@example.invalid',country:'IN',industry:'Marketing',services:['SEO'],
+    currency:'INR',time_zone:'Asia/Kolkata',research_evidence:{manualReviewRequired:false}
+  })]);
+  await run(`insert into auth.users values('${applicant}','self@example.invalid',null,'{}');
+    create or replace function auth.role() returns text language sql stable as $$ select current_setting('role') $$;
+    set role service_role;`);
+  await assert.rejects(apply());
+  await run("reset role; update auth.users set email_confirmed_at=now(); set role authenticated;");
+  await assert.rejects(apply());
+  await run("set role service_role");
+  const results=await Promise.allSettled([apply(),apply()]);
+  const first=results.find(r=>r.status==='fulfilled');
+  if(!first)throw Error(String((results[0] as any).reason));
+  assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
+  const trial=(first.value as any).agencyId;
+  await as(applicant);
+  assert.ok((await scalar('select public.my_workspaces()') as any)[trial].modules.includes('finance'));
+  await run('reset role');
+  assert.equal(await scalar("select count(*)::int from clients where agency_id=$1",[trial]),0);
+  const period=await db.query(`select s.current_period_start,s.current_period_end,o.until_date,
+      (s.current_period_end=((o.until_date+1)::timestamp at time zone g.time_zone)) as valid_end
+    from public.platform_subscriptions s join app.onboarding_access o using(agency_id)
+    join public.agencies g on g.id=s.agency_id where s.agency_id=$1`,[trial]);
+  assert.ok(period.rows[0].current_period_start);
+  assert.ok(period.rows[0].valid_end);
+  assert.equal(await scalar('select app.capacity($1,true)',[trial]),1);
+  assert.equal(await scalar('select app.capacity($1,false)',[trial]),3);
+  await assert.rejects(scalar("select app.enrol_standard_trial($1,now())",[trial]));
+  await run(`update app.onboarding_access set until_date=current_date-2 where agency_id='${trial}'`);
+  await as(applicant);
+  assert.deepEqual(await scalar('select public.my_workspaces()'),{});
+  await run("reset role");
   const command=async (cmd:string,p:string|null,d:object,agency=a)=>String(await scalar(
     'select public.op_command($1,$2,$3,$4)',[agency,p,cmd,JSON.stringify(d)]));
   for(const u of [admin,other,staff,client,qa,finance,viewer]) await run(`

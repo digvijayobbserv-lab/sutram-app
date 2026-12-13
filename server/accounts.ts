@@ -10,7 +10,7 @@ import { operations } from './operations.ts';
 
 type AccountEnv = Record<string, string | undefined>;
 type Fetcher = typeof fetch;
-type SessionUser = { id: string; email: string; token: string };
+type SessionUser = { verified:boolean; applicant:string; id: string; email: string; token: string };
 
 export const employeeRoles = new Set([
   'super_admin', 'cod', 'finance_lead', 'account_manager', 'project_manager', 'seo_tl', 'content_tl', 'tech_tl', 'outreach_tl',
@@ -154,7 +154,7 @@ export function createAccountHandler(
     const res = await supabase('/auth/v1/user', { method: 'GET' }, token);
     if (!res.ok) return null;
     const user = await jsonFrom(res);
-    return user?.id && user?.email ? { id: String(user.id), email: String(user.email).toLowerCase(), token } : null;
+    return user?.id && user?.email ? { verified:!!user.email_confirmed_at,applicant:text(user.user_metadata?.trial_admin,160),id: String(user.id), email: String(user.email).toLowerCase(), token } : null;
   }
 
   async function rows(path: string): Promise<any[]> {
@@ -304,7 +304,7 @@ export function createAccountHandler(
     const agency = (agencyId: string) => agencies.find((row) => row.id === agencyId);
     const client = (clientId: string) => clients.find((row) => row.id === clientId);
     return response(200, {
-      user: { id: user.id, email: user.email },
+      user: { id: user.id, email: user.email, ...(user.verified&&user.applicant&&!agencyRows.length&&!clientRows.length&&!owner?{trialAdmin:user.applicant}:{}) },
       profile: profiles[0] ? { name: profiles[0].name, phone: profiles[0].phone, active: profiles[0].active !== false } : null,
       platformOwner: owner && profiles[0]?.active!==false, ...(enabled?{pilot:true}:{}),
       ...(enrolledMode?{rights,subscriptionControls:owner}:{}),
@@ -325,7 +325,7 @@ export function createAccountHandler(
     });
   }
 
-  async function createRegistration(req: Request): Promise<Response> {
+  async function createRegistration(req: Request,applicant?:SessionUser): Promise<Response> {
     if (rateLimited('registration', req, 5)) return getError(429, 'Too many registration requests. Wait and try again.');
     const body = await readBody(req);
     if (body instanceof Response) return body;
@@ -341,9 +341,9 @@ export function createAccountHandler(
     const timeZone = text(body.timeZone, 80);
     const currency = text(body.currency, 3).toUpperCase();
     const administratorName = text(body.administratorName, 160);
-    const administratorEmail = text(body.administratorEmail, 254).toLowerCase();
+    const administratorEmail = applicant?.email||text(body.administratorEmail, 254).toLowerCase();
     const administratorPhone = text(body.administratorPhone, 40);
-    if (!name || !legalName || !validWebsite(website) || !country || !timeZone ||
+    if (!name || (!applicant&&!legalName) || !validWebsite(website) || !country || !timeZone ||
         !/^[A-Z]{3}$/.test(currency) || !administratorName || !EMAIL.test(administratorEmail)) {
       return getError(400, 'Provide a valid agency website, company details, administrator work email, country, time zone and currency.');
     }
@@ -366,14 +366,21 @@ export function createAccountHandler(
       const existing=await rows(`agencies?website=${domains}&select=id&limit=1`);
       const pending=existing.length?[]:await rows(`agency_registration_requests?website=${domains}&status=in.(awaiting_email,email_verified)&select=id&limit=1`);
       if(existing.length||pending.length)return getError(409,'An agency or registration already uses these details.');
-      const created = await write('agency_registration_requests', 'POST', {
+      const payload = {
         name, legal_name: legalName, website, industry: text(body.industry, 120), services:normalizeServices(services),
         public_contact: confirmed, country, time_zone: timeZone, currency,
         logo_url: text(body.logoUrl, 1000), administrator_name: administratorName,
         administrator_email: administratorEmail, administrator_phone: administratorPhone,
         research_evidence: {...evidence,sourceUrl:site.href,checkedAt:new Date().toISOString(),applicant:{status:'User confirmed',values:confirmed}}, status: 'awaiting_email',
         expires_at: new Date(Date.now() + REGISTRATION_TTL_MS).toISOString(),
-      });
+      };
+      if(applicant){
+        if(!payload.industry||!payload.services.length)return getError(400,'Select an industry and at least one service.');
+        const activation=await supabase('/rest/v1/rpc/complete_trial',{method:'POST',body:JSON.stringify({principal:applicant.id,payload})});
+        if(!activation.ok)return activation.status===409?getError(409,'A trial already exists for this account or domain.'):getError(503,'Automatic activation is unavailable. Your existing access is unchanged.');
+        return response(201,await activation.json());
+      }
+      const created=await write('agency_registration_requests','POST',payload);
       if (!created[0]?.id) return getError(503, 'Registration could not be saved.');
       await audit(null, null, 'registration.requested', 'registration', String(created[0].id), { website });
       return response(201, { registrationId: created[0].id, email: administratorEmail });
@@ -661,6 +668,19 @@ export function createAccountHandler(
       try { return await me(req); } catch { return getError(503, 'Your account could not be loaded.'); }
     }
 
+    if(pathname==='/api/accounts/trial'&&req.method==='POST'){
+      const user=await requireUser(req);
+      if(user instanceof Response)return user;
+      if(!enrolledMode||!user.verified||!user.applicant)return getError(403,'Verify your administrator account before continuing.');
+      return createRegistration(req,user);
+    }
+    if(pathname==='/api/accounts/agency-profile'&&req.method==='GET'){
+      const id=new URL(req.url).searchParams.get('agencyId')||'';
+      const admin=await requireAgencyAdmin(req,id);if(admin instanceof Response)return admin;
+      const [profile]=await rows('agencies?id=eq.'+encodeURIComponent(id)+'&select=name,website,industry,services,public_contact');
+      const [request]=await rows('agency_registration_requests?agency_id=eq.'+encodeURIComponent(id)+'&select=research_evidence');
+      return response(200,{profile,business:request?.research_evidence?.business});
+    }
     if (pathname === '/api/accounts/registrations' && req.method === 'POST') return createRegistration(req);
 
     const registrationMatch = pathname.match(/^\/api\/accounts\/registrations\/([0-9a-f-]{36})\/(claim|reject)$/i);
@@ -754,6 +774,7 @@ export function createAccountHandler(
         } catch { return getError(503, 'Client records could not be loaded.'); }
       }
       if (role !== 'super_admin' && !owner) return getError(403, 'Agency Super Admin access is required to create clients.');
+      if(enrolledMode&&!await approved(user,agencyId))return getError(403,'Client creation requires an active subscription.');
       const body = await readBody(req, 5_000);
       if (body instanceof Response) return body;
       const name = text(body.name, 160);
@@ -812,6 +833,7 @@ export function createAccountHandler(
           return getError(422, `This is a staging workspace for testing. ${nonTest} row(s) look like real employee records and were not imported. Use test records only: an email on a test domain (such as example.com) or listed exactly in SUTRAM_INVITE_ALLOWLIST, or no email with an employee ID starting "TEST-". Nothing was saved.`);
         }
       }
+      if(body.individual===true&&body.employees.length!==1)return getError(400,'Submit one employee profile.');
       const importRows: Record<string, unknown>[] = [];
       const seenKeys = new Set<string>();
       const seenEmails = new Set<string>();
@@ -823,7 +845,7 @@ export function createAccountHandler(
         const workEmail = text(employee.workEmail, 254).toLowerCase();
         const employeeCode = text(employee.employeeCode, 80);
         const sourceKey = (text(employee.sourceKey, 160) || employeeCode || workEmail).toLowerCase();
-        if (!name || !department || !designation || !sourceKey ||
+        if (!name || !department || !designation || !sourceKey || (body.individual===true&&(!employeeRoles.has(designation)||!workEmail||!employeeCode)) ||
             (workEmail && !EMAIL.test(workEmail)) ||
             seenKeys.has(sourceKey) ||
             (workEmail && seenEmails.has(workEmail))) {
@@ -841,7 +863,7 @@ export function createAccountHandler(
           'employee_directory?on_conflict=agency_id%2Csource_key',
           'POST',
           importRows,
-          'resolution=merge-duplicates,return=representation',
+          body.individual===true?'return=representation':'resolution=merge-duplicates,return=representation',
         );
         await audit(agencyId, actor.id, 'employees.imported', 'employee_directory', '', { rows: imported.length });
         return response(200, { imported: imported.length, employees: imported });

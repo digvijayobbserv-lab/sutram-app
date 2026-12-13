@@ -805,3 +805,56 @@ input:disabled, select:disabled, textarea:disabled { background: var(--gray-50);
  .bi-facts {grid-template-columns:1fr 1fr}
  .join .field input,.account-login .field input {font-size:16px}
 }
+
+/* Compact account onboarding and tenant portfolio */
+.join.trial-flow{padding-bottom:0;min-height:100dvh;background:white}
+.trial-flow header{padding:9px max(4vw,20px)}
+.trial-grid{display:grid;grid-template-columns:1fr 1fr;min-height:calc(100dvh - 64px);align-items:center}
+.trial-grid .join-card{max-width:510px;border:0;box-shadow:none;padding:24px 28px}
+.trial-flow progress{display:block;height:5px;accent-color:var(--red);width:100%;margin-bottom:20px;border:0}
+.trial-flow progress::-webkit-progress-bar{background:#ececef}
+.trial-flow progress::-webkit-progress-value{background:#c8102e}
+.trial-flow .field{margin-bottom:11px}
+.trial-flow h1{margin-bottom:8px}
+.trial-flow p{margin-bottom:14px}
+.trial-flow .join-plan{margin:15px 0 0;padding-top:12px;font-size:13px}
+.trial-grid aside{background:#f4f4f5;display:flex;align-self:stretch;flex-direction:column;justify-content:center;padding:4vw 7vw}
+.trial-grid h2{font-size:clamp(23px,2.1vw,34px);line-height:1.15;letter-spacing:-.04em}
+.flow-preview{background:#fff;border:1px solid #ddd;border-radius:16px;box-shadow:0 16px 40px #14141409;margin:24px 0 16px;padding:6px 22px}
+.flow-preview>div{display:flex;align-items:center;gap:16px;padding:15px 0}
+.flow-preview>div+div{border-top:1px solid #eaeaed}
+.flow-preview svg{color:#c8102e;flex-shrink:0}
+.service-pick,.cx-filter,.cx-line{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:12px 0}
+.service-pick .check{padding:6px 10px;background:#f6f6f7;border-radius:8px;margin:0}
+.compact-proof summary,.cx-portfolio summary,.account-app .card details>summary{cursor:pointer;font-weight:600;padding:8px 0}
+.compact-proof summary{color:#ad102b;font-size:14px}
+.cx-filter{align-items:end}
+.cx-filter .field{margin:0;max-width:100%}
+.cx-filter .btn{min-height:42px}
+.cx-line{justify-content:space-between;border-bottom:1px solid #eee;padding:10px 0}
+.cx-metrics,.cx-portfolio{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,174px),1fr));gap:12px;margin:14px 0}
+.cx-portfolio{grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr))}
+.cx-metrics>div,.cx-portfolio>details{background:white;border:1px solid var(--border);border-radius:12px;padding:14px}
+.cx-metrics strong{font-size:20px;display:block;font-variant-numeric:tabular-nums}
+.cx-metrics small{color:var(--muted);font-size:13px}
+.cx-source{white-space:pre-wrap;overflow-wrap:anywhere}
+.account-app :is(.page,.card,.field,.workspace-form label,.main,.content,.cx-portfolio>*){min-width:0;overflow-wrap:anywhere}
+.account-app :is(input,select,textarea){max-width:100%}
+.account-app .sidebar nav{overflow-y:auto}
+.account-app .topbar{position:sticky;top:0}
+.account-app .page+.page{padding-top:0}
+@media(max-height:790px) and (min-width:860px){
+ .trial-flow .join-card{padding-block:14px}
+ .trial-flow .field input,.trial-flow .btn-block{min-height:38px}
+ .trial-flow .btn-block{margin-block:10px}
+ .account-app .nav-link{min-height:34px;padding-block:7px}
+}
+@media(max-width:860px){
+ .trial-grid{grid-template-columns:1fr}
+ .trial-grid aside{display:none}
+ .trial-grid .join-card{padding:20px 6px}
+ .cx-filter .field{flex:1 1 135px}
+ .cx-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .cx-metrics strong{font-size:17px}
+ .account-app .page-actions{flex-wrap:wrap}
+}

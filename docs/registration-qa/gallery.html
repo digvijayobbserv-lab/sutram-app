@@ -12,4 +12,13 @@ section.innerHTML+='<a href="'+src+'">'+size+' · '+version+'<img alt="'+name+'"
 }
 document.body.append(section)
 }}
+document.body.insertAdjacentHTML('beforeend','<h2>Current responsive acceptance</h2>')
+for(const name of ['login','signup','verification','website','loading','profile','agency','dashboard']){
+const section=document.createElement('section')
+for(const size of ['desktop-1366','desktop-1920','tablet','mobile']){
+const src='fast-track/'+size+'-'+name+'.png'
+section.innerHTML+='<a href="'+src+'">'+size.replace('desktop-','')+' · '+name+'<img alt="'+size+' '+name+'" src="'+src+'"></a>'
+}
+document.body.append(section)
+}
 </script></html>

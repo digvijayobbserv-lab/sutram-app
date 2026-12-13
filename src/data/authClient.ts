@@ -195,10 +195,10 @@ export async function signOut(): Promise<void> {
 }
 
 /** Creates the administrator login for an agency registration and sends Supabase's verification email. */
-export async function signUpForRegistration(email: string, password: string, registrationId: string, redirectTo: string): Promise<{ existingAccount: boolean }> {
+export async function signUpForRegistration(email: string, password: string, registrationId: string, redirectTo: string, administrator=''): Promise<{ existingAccount: boolean }> {
   const body = await authRequest(`/signup?redirect_to=${encodeURIComponent(redirectTo)}`, {
     method: 'POST',
-    body: JSON.stringify({ email: email.trim().toLowerCase(), password, data: { registration_id: registrationId } }),
+    body: JSON.stringify({ email: email.trim().toLowerCase(), password, data: administrator?{trial_admin:administrator}:{ registration_id: registrationId } }),
   });
   // With email confirmation enabled, an already-registered address returns a user with no identities.
   const identities = body?.identities ?? body?.user?.identities;

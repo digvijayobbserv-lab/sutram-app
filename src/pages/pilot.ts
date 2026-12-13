@@ -3,7 +3,7 @@ import {approvedScope} from './approvedScope.ts';
 import {AppError} from '../data/store.ts';
 import {html} from '../ui/html.ts';
 import {card,field,select,formError} from '../ui/components.ts';
-import {actions,rerender,toast} from '../app/core.ts';
+import {actions,rerender,toast,navigate} from '../app/core.ts';
 import {accountApi} from '../data/authClient.ts';
 import {operationalRepository} from '../data/operations.ts';
 import {generate,services,template} from '../core/pilot.ts';
@@ -68,6 +68,22 @@ export function panel(a:string,tab:string,resource:any,invalidate:any,subscripti
     })}`):''}`;
 }
 
+export function openScope(a:string,p:string){
+ selected=a+'/'+p;navigate('#/agency/'+a+'/projects');
+}
+export async function seedScope(a:string,p:string,url:string,profile:any,file?:File){
+ const draft:any={url,services:[],tasks:[],terms:{},...profile,verified:false};
+ if(file?.size){
+   draft.file=await operationalRepository(a).upload(p,'contract',file);
+   await call(a,'save',{revision:0,draft},p);
+   draft.analysis=await call(a,'extract',{file:draft.file},p);
+   if(!draft.analysis.conflict){
+     draft.terms.start=draft.analysis.facts.startDate?.value;
+     draft.terms.end=draft.analysis.facts.endDate?.value;
+   }
+ }
+ await call(a,'save',{revision:draft.file?1:0,draft},p);
+}
 export function reviewButton(a:string,id:string){
   return html`<button class="btn" data-act="pilot.open" data-id="${a}/${id}">Review scope</button>`;
 }
@@ -140,9 +156,10 @@ function wizard(a:string,p:string,s:any,r:any,resource:any){
       <input name="pdf" type="file" accept="application/pdf,image/png,image/jpeg">
       ${button('upload',d.file?'Replace signed file':'Upload privately')}
       ${d.file?button('extract','Read contract locally'):''}
-      ${d.analysis?html`<details open><summary>Source pages and missing clauses</summary>
+      ${d.analysis&&d.profile?.companyName?.value&&d.analysis.facts?.clientName?.value&&d.profile.companyName.value.toLowerCase()!==d.analysis.facts.clientName.value.toLowerCase()?html`<p class="bi-note">Website and signed client names differ. Verify legal identity before approval.</p>`:''}
+      ${d.analysis?html`<details><summary>Source pages and missing clauses</summary>
         ${d.analysis.conflict?'Conflicting dates. Reconcile before approval.':''}${display(d.analysis)}</details>`:''}
-      <h3>2 · Purchased services</h3>
+      <h3>2 · Purchased services</h3><p>Confirm the signed scope here. Website offerings describe the client’s business only.</p>
       ${choices.length?html`${menu('choice','Published package',choices,choices[0])}${button('add','Add package')}`:'Publish a package in Projects first.'}
       ${list.map((v:any,i:number)=>html`<h4>${v.service} · ${v.package} v${v.version}</h4>
         ${v.items.map((item:any,j:number)=>html`<div class="form-grid">${input('item'+i+'_'+j,'Monthly deliverable',item.name)}
@@ -186,6 +203,10 @@ async function run(el:HTMLElement){
   const key='agency:'+a+':pilot:projects';
   const s=state.get(key), r=state.get(key+p);
   const d=structuredClone(r.draft||{services:[],tasks:[],terms:{}});
+  if(d.url!==(v.url||'')){
+    for(const k of ['profile','category','observed','finding','source','verified'])delete d[k];
+    v.verified='';v.finding='';v.source='';
+  }
   for(const k of ['url','requirements','strategy','finding','source']) d[k]=v[k]||'';
   d.verified=!!v.verified;
   d.confirmed=!!v.confirmed;
@@ -266,6 +287,7 @@ actions({
     await call(agency!,'amend',{revision},project);
     reload(agency!);
   },
+  'portfolio.scope':el=>{const [a,p]=el.dataset.id!.split('/');openScope(a,p);},
   'pilot.open':el=>{selected=el.dataset.id!;rerender();},
   'pilot.close':()=>{selected='';rerender();},
   'pilot.run':run,'pilot.save':run,

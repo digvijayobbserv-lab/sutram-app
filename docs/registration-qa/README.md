@@ -4,6 +4,8 @@ Baseline `0faf047` on `feature/agency-pilot`. The local checkpoint containing th
 
 [Open the local registration page](http://127.0.0.1:5220/tool.html#/register) or run `npm.cmd run workspace` from the repository root if the server has stopped. [Compare all 24 screenshots](gallery.html) by opening the gallery locally.
 
+The current responsive browser acceptance captures login, signup, simulated email verification, website research, profile, agency details, and dashboard at 1366×768, 1920×1080, 768×1024, and 390×844. It writes only to `docs/registration-qa/fast-track/`; the earlier before/after captures are preserved. Run it with `SUTRAM_REGISTRATION_QA_DIR=docs/registration-qa/fast-track node scripts/registration-visual.mjs`, then reopen the gallery to review the new captures. Signup, authentication, trial activation, account data, and research responses are synthetic and intercepted locally.
+
 ## Findings and changes
 
 The public trial handler previously read homepage metadata and a short text fragment. It assigned one confidence label to regex matches, searched for the first industry keyword, and deduplicated literal strings. The administrator form could skip website checks. The replacement validates on the server even at submission. Website changes discard the draft. A restricted site enters a separate manual domain review handled by the Product Owner. Email verification and owner approval remain required. Neither an HTTPS response nor a website claim proves legal identity or agency ownership.

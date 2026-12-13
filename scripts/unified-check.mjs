@@ -16,7 +16,7 @@ try{
     cod:'department',finance_lead:'finance',finance_exec:'finance',seo_exec:'my-tasks',client_admin:cid,multi:'account',owner:'agencies',suspended:'login'})){
     const page=await instance.newPage();
     page.setDefaultTimeout(7000);
-    page.on('pageerror',e=>errors.push(e.name));
+    page.on('pageerror',e=>errors.push(`${role}: ${e.stack||e.message}`));
     const agencies=['owner','client_admin'].includes(role)?[]:[{...membership,role:role==='multi'?'super_admin':role}];
     const clients=['multi','client_admin'].includes(role)?[client]:[];
     const payload={user,profile:{name:'Example',active:role!=='suspended'},platformOwner:role==='owner',agencies,clients,pilot:true,rights:{[id]:{modules:['projects','finance','reports']}},pendingInvitations:[]};
@@ -29,6 +29,8 @@ try{
       if(path==='/api/accounts/me')return send(payload);
       if(path==='/api/accounts/operations'&&r.request().url().includes('collection=projects'))
         return send({result:[{id,agency_id:id,client_id:cid,status:'active',name:'Synthetic project'}]});
+      if(path==='/api/accounts/clients')return send({clients:[]});
+      if(path==='/api/accounts/employees')return send({employees:[]});
       if(path==='/api/accounts/workspace')return send({result:{today:'2026-12-13',role,staff:[],work:[],delivery:[],invoices:[],finance:role==='finance_lead'}});
       if(path==='/api/accounts/agencies')return send({registrations:[],agencies:[]});
       if(path.startsWith('/api/accounts/'))return send({result:[],employees:[]});
@@ -50,6 +52,10 @@ try{
       await page.reload();
       await page.locator('[data-act="acct.signout"]').waitFor();
       if(!['owner','multi'].includes(role)){
+        if(role==='super_admin'){
+          await page.locator(`a[href="#/agency/${id}/ask"]`).click();
+          await page.waitForURL('**/ask');
+        }
         await page.locator('.workspace-form [name=question]').fill('What is outstanding?');
         await page.locator('.workspace-form[data-command=ask] button').click();
         await page.getByText('No authorized records for this question.').waitFor();
@@ -62,5 +68,6 @@ try{
     console.log('PASS synthetic membership',role);
     await page.close();
   }
+  if(errors.length)console.error(errors.join('\n'));
   assert.deepEqual(errors,[]);
 }finally{await instance.close();proc.kill()}
