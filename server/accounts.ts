@@ -302,7 +302,7 @@ export function createAccountHandler(
     return response(200, {
       user: { id: user.id, email: user.email },
       profile: profiles[0] ? { name: profiles[0].name, phone: profiles[0].phone, active: profiles[0].active !== false } : null,
-      platformOwner: owner,
+      platformOwner: owner, ...(pilot(user.id)?{pilot:true}:{}),
       agencies: agencyRows.map((row) => ({
         agencyId: row.agency_id, agencyName: agency(row.agency_id)?.name || '', agencyStatus: agency(row.agency_id)?.status || '',
         logoUrl: agency(row.agency_id)?.logo_url || '', role: row.role, department: row.department, status: row.status,
@@ -342,7 +342,7 @@ export function createAccountHandler(
       : [];
     try {
       // Release unverified requests that have expired, so they no longer reserve a website or email.
-      await write(
+      if (!(env.SUTRAM_ENVIRONMENT==='staging' && env.SUTRAM_SYNTHETIC_RUN==='1')) await write(
         `agency_registration_requests?status=eq.awaiting_email&expires_at=lt.${encodeURIComponent(new Date().toISOString())}`,
         'PATCH', { status: 'expired', updated_at: new Date().toISOString() }, 'return=minimal',
       );
@@ -506,6 +506,11 @@ export function createAccountHandler(
     }
   }
 
+  function pilot(id:string) {
+    return mode==='production' && env.SUTRAM_ENVIRONMENT==='staging' && env.SUTRAM_OPERATIONS==='enabled'
+      && !!env.SUTRAM_PILOT_USERS?.split(',').map(v=>v.trim()).includes(id);
+  }
+
   async function handle(req: Request): Promise<Response> {
     const url = new URL(req.url);
     const pathname = url.pathname.replace(/\/+$/, '');
@@ -518,11 +523,38 @@ export function createAccountHandler(
     }
     if (!configured()) return getError(503, 'Supabase account services are not configured on this server.');
 
+    if (pathname === '/api/accounts/pilot' && req.method==='POST') {
+      try {
+        const user=await requireUser(req);
+        if(user instanceof Response) return user;
+        if(!pilot(user.id)) return getError(403,'Staging access required.');
+        const body=await readBody(req,500000);
+        if(body instanceof Response) return body;
+        const {a,p=null,cmd,d={}}=body as any;
+        if(!UUID.test(a)||(p!==null&&!UUID.test(p))) return getError(400,'Invalid reference.');
+        if(!['extract','research','recommend'].includes(cmd)) return rpcAsUser(user,'pilot_request',{a,p,cmd,d});
+        const check=await rpcAsUser(user,'pilot_request',{a,p:null,cmd:'snapshot',d:{}});
+        if(!check.ok) return check;
+        const {result}=await check.json();
+        if(cmd!=='extract'&&!result.modules.includes('research')) return getError(403,'Research disabled.');
+        if(rateLimited('pilot-'+user.id,req,15)) return getError(429,'Try later.');
+        const api=await import('./pilot.ts');
+        if(cmd==='extract') {
+          if(!p||!UUID.test(d.file)) return getError(400,'Choose a contract.');
+          const file=await supabase('/storage/v1/object/authenticated/sutram-operations/'+[a,p,'contract',d.file].join('/'),{},user.token);
+          if(!file.ok) return getError(403,'Private contract unavailable.');
+          return response(200,{result:await api.extract(Buffer.from(await file.arrayBuffer()))});
+        }
+        return response(200,{result:cmd==='research'?await api.research(d.url):await api.recommend(d.services,env,d.category)});
+      } catch { return getError(422,'Analysis unavailable. Review the source manually.'); }
+    }
+
     if (pathname === '/api/accounts/operations') {
       if (mode !== 'production' || env.SUTRAM_OPERATIONS !== 'enabled') return getError(503, 'Operational storage is disabled.');
       try {
         const user = await requireUser(req);
         if (user instanceof Response) return user;
+        if (env.SUTRAM_ENVIRONMENT==='staging'&&!pilot(user.id)) return getError(403,'Staging access required.');
         const body = req.method === 'POST' ? await readBody(req, 131072) : {};
         if (body instanceof Response) return body;
         return await operations(req, body, (path, init) => supabase(path, init, user.token), user.id);

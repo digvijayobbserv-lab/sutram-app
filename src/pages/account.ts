@@ -1,9 +1,8 @@
 // Production account mode (Supabase Auth + /api/accounts). Active only when the server reports
 // SUTRAM_AUTH_MODE=production. The local rehearsal app is untouched and used otherwise.
 //
-// Scope (Phase A): sign-in, agency registration, Product Owner review, Employee Master,
-// invitations and client access. Operational modules (projects, tasks, finance …) still use
-// browser storage and are deliberately NOT available here until they move to the database.
+// The staging pilot uses authenticated repositories.
+import {panel,clearPilot,reviewButton,reviewing} from './pilot.ts';
 import { html, raw, cx } from '../ui/html.ts';
 import type { Raw } from '../ui/html.ts';
 import { icon, logoMark, logoFull } from '../ui/icons.ts';
@@ -28,6 +27,7 @@ interface AgencyAccess { agencyId: string; agencyName: string; agencyStatus: str
 interface ClientAccess { agencyId: string; agencyName: string; agencyStatus: string; clientId: string; clientName: string; clientStatus: string; role: string; status: string }
 interface PendingInvitation { id: string; agencyId: string; agencyName: string; inviteType: string; clientName: string; role: string; expiresAt: string }
 export interface AccountMe {
+  pilot?:boolean;
   user: { id: string; email: string };
   profile: { name: string; phone: string; active: boolean } | null;
   platformOwner: boolean;
@@ -95,6 +95,7 @@ function invalidate(prefix = ''): void {
 
 /** Clears cached account data (used on sign-out and by tests). */
 export function resetAccountResources(): void {
+  clearPilot();
   invalidate();
 }
 
@@ -340,7 +341,7 @@ function homePage(me: AccountMe): Raw {
 
 // ---------------------------------------------------------------- Product Owner
 
-function agencyMasterPage(): Raw {
+function agencyMasterPage(pilot=false): Raw {
   const res = resource('owner:agencies', () => accountApi<{ agencies: AgencyRow[]; registrations: Registration[] }>('/agencies'));
   if (res.status === 'loading') return loading();
   if (res.status === 'error') return html`<div class="page">${alertBox('error', res.error || '')}</div>`;
@@ -358,7 +359,7 @@ function agencyMasterPage(): Raw {
           <button class="btn btn-sm" data-act="acct.reject" data-id="${r.id}" data-name="${r.name}">Reject</button></div></td></tr>`)}
     </tbody></table></div>` : empty('No pending registrations', 'Agencies register at /tool.html#/register and verify their administrator email.', '', 'building'))}
     ${card('Agencies', agencies.length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Agency</th><th>Country</th><th>Plan</th><th>Status</th><th>Created</th></tr></thead><tbody>
-      ${agencies.map((a) => html`<tr><td><span class="strong">${a.name}</span><span class="muted small block">${a.legal_name} · ${a.website}</span></td><td>${a.country}</td><td>${a.plan}</td><td>${statusBadge(a.status)}</td><td>${dateText(a.created_at)}</td></tr>`)}
+      ${agencies.map((a) => html`<tr><td><span class="strong">${a.name}</span><span class="muted small block">${a.legal_name} · ${a.website}</span></td><td>${a.country}</td><td>${a.plan}</td><td>${statusBadge(a.status)}</td><td>${dateText(a.created_at)}${pilot?panel(a.id,'owner',resource,invalidate):''}</td></tr>`)}
     </tbody></table></div>` : empty('No agencies yet', 'Activated registrations appear here.', '', 'building'))}
     ${history.length ? card('Closed registrations', html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Agency</th><th>Administrator</th><th>Status</th><th>Note</th></tr></thead><tbody>
       ${history.map((r) => html`<tr><td>${r.name}<span class="muted small block">${r.website}</span></td><td>${r.administrator_email}</td><td>${statusBadge(r.status)}</td><td class="muted small">${r.rejection_reason || '—'}</td></tr>`)}
@@ -370,7 +371,7 @@ function agencyMasterPage(): Raw {
 
 interface ImportPreview { fileName: string; rows: { name: string; department: string; designation: string; workEmail: string; employeeCode: string; sourceKey: string }[]; problems: string[] }
 
-function operationsTab(agencyId: string, tab: string): Raw {
+function operationsTab(agencyId: string, tab: string,pilot=false): Raw {
   const repo = operationalRepository(agencyId);
   const prefix = `agency:${agencyId}:operations:`;
   const res = resource(prefix + tab, () => {
@@ -403,7 +404,8 @@ function operationsTab(agencyId: string, tab: string): Raw {
         <span class="muted small block">${row.period_start || row.service_on || ''}
         ${row.gross_minor != null ? (row.currency + ' ' + (row.gross_minor / 100).toFixed(2)) : ''}</span></span>
       ${statusBadge(row.state || row.status || 'draft')}
-      ${projects && row.status !== 'archived' ? html`<button class="btn btn-sm" data-act="acct.projectStatus"
+      ${projects&&pilot?reviewButton(agencyId,row.id):''}
+      ${projects && !(pilot&&row.status==='draft') && row.status !== 'archived' ? html`<button class="btn btn-sm" data-act="acct.projectStatus"
         data-agency="${agencyId}" data-id="${row.id}" data-active="${row.status === 'active' ? 'yes' : 'no'}">
         ${row.status === 'active' ? 'Put on hold' : 'Activate'}</button>` : ''}
     </div>`)}</div>` : html`<p>No records yet.</p>`}`, {actions: reload})}`;
@@ -419,6 +421,7 @@ function agencyAdminPage(me: AccountMe, agency: AgencyAccess, tab: string): Raw 
         <a class="btn" href="${base}/employees">Team</a> <a class="btn" href="${base}/clients">Clients</a>`) : ''}
       ${tab === 'settings' ? card('Account access', html`<p>${me.user.email}</p><a class="btn" href="#/account">My access</a>`)
         : tab === 'integrations' ? alertBox('info', 'GA4 and Google Search Console are planned after the core pilot.')
+        : me.pilot && tab==='projects' ? html`${panel(agency.agencyId,tab,resource,invalidate)}${reviewing(agency.agencyId)?'':operationsTab(agency.agencyId,tab,true)}`
         : accountConfig().operations ? operationsTab(agency.agencyId, tab)
         : alertBox('info', 'Secure project, task, billing and reporting storage is pending migration approval. Local preview data stays separate.')}
       ${tab === 'projects' ? html`<a class="btn" href="${base}/clients">Manage client access</a>` : ''}
@@ -429,7 +432,7 @@ function agencyAdminPage(me: AccountMe, agency: AgencyAccess, tab: string): Raw 
     { id: 'invitations', label: 'Invitations', href: `${base}/invitations` },
     { id: 'clients', label: 'Clients', href: `${base}/clients` },
   ], tab);
-  const body = tab === 'invitations' ? invitationsTab(agency) : tab === 'clients' ? clientsTab(agency) : employeesTab(agency);
+  const body = tab === 'invitations' ? invitationsTab(agency) : tab === 'clients' ? html`${me.pilot?panel(agency.agencyId,tab,resource,invalidate):''}${clientsTab(agency)}` : employeesTab(agency);
   return html`<div class="page">
     ${pageHeader(agency.agencyName, 'Agency Super Admin · team and client access', html`<button class="btn" data-act="acct.refresh" data-prefix="agency:${agency.agencyId}">${icon('refresh', 15)} Refresh</button>`)}
     ${nav}${body}
@@ -554,7 +557,7 @@ export function accountView(route: Route): { page: Raw; title: string } {
   let page: Raw;
   let title = 'My access';
   if (section === 'platform' && me.platformOwner) {
-    page = agencyMasterPage();
+    page = agencyMasterPage(me.pilot);
     title = 'Agency Master';
   } else if (section === 'agency' && id) {
     const agency = me.agencies.find((a) => a.agencyId === id && a.role === 'super_admin' && a.status === 'active' && a.agencyStatus === 'Active');
@@ -634,7 +637,7 @@ actions({
       if (s.portal === 'client' && !hasClient && !pendingClient) refusal = hasAgency ? 'This is an agency account. Use Agency Login.' : 'This account has no active client access yet.';
       if (refusal) {
         await signOut();
-        invalidate();
+        resetAccountResources();
         throw new AppError(refusal, 'validation', 'email');
       }
       if (pendingRegistration) {
@@ -666,7 +669,7 @@ actions({
   },
   'acct.signout': async () => {
     await signOut();
-    invalidate();
+    resetAccountResources();
     ui.view = {};
     navigate('#/login');
   },
@@ -959,6 +962,7 @@ actions({
       });
       form.reset();
       invalidate(`agency:${agencyId}:clients`);
+      invalidate(`agency:${agencyId}:pilot:`);
       toast('Client added.', 'success');
       rerender();
     });

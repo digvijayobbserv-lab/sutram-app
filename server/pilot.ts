@@ -1,0 +1,89 @@
+import { analyzeContractText, reviewItems } from '../src/core/contractIntel.ts';
+import { services } from '../src/core/pilot.ts';
+import { pageProfile } from './onboardAnalyze.ts';
+import { fetchPublicResource } from './websiteResearch.ts';
+import { getLlm } from './aiProvider.ts';
+
+const clauses={
+  entity:/legal|client|between/i,dates:/commenc|effective|expir|term|start date|end date/i,
+  scope:/monthly|thread|comment|article|deliverable|seo|geo|aeo|reddit/i,
+  metrics:/kpi|target/i,fees:/retainer|fee|setup|set.up|inr|charge/i,
+  taxes:/gst|tds/i,terms:/credit|payment|invoic|advance|milestone/i,
+  responsibilities:/agency|client|approval|dependenc|responsib/i,contacts:/poc|contact|@/i
+};
+export function inspectPages(pages:string[]) {
+  const lines=pages.flatMap((page,i)=>page.split(/\r?\n/).map(line=>({page:i+1,line:line.trim().slice(0,400)})));
+  const evidence=Object.fromEntries(Object.entries(clauses).map(([k,re])=>[k,lines.filter(x=>re.test(x.line)).slice(0,16)]));
+  const dates=new Set(evidence.dates.filter(x=>/commenc|effective|start date/i.test(x.line)).map(x=>x.line.match(/\d[\d ./-]{5,}\d/)?.[0]).filter(Boolean));
+  const facts=analyzeContractText(pages.join('\n'));
+  return {facts,review:reviewItems(facts),evidence,missing:Object.keys(evidence).filter(k=>!evidence[k].length),
+    conflict:dates.size>1,pages:pages.length};
+}
+
+export async function extract(bytes:Buffer) {
+  if(!bytes.length || bytes.length>26214400) throw Error('File size');
+  let worker:any, loading:any;
+  const pages:string[]=[];
+  async function scan(image:Buffer) {
+    if(!worker) {
+      const {createWorker}=await import('tesseract.js');
+      const {default:eng}=await import('@tesseract.js-data/eng');
+      worker=await createWorker('eng',1,{langPath:eng.langPath,cacheMethod:'none',gzip:true});
+    }
+    return (await worker.recognize(image)).data.text;
+  }
+  try {
+    if(bytes.subarray(0,5).toString()!=='%PDF-') return inspectPages([await scan(bytes)]);
+    const {getDocument}=await import('pdfjs-dist/legacy/build/pdf.mjs');
+    loading=getDocument({data:new Uint8Array(bytes),verbosity:0,isEvalSupported:false,maxImageSize:16000000});
+    const pdf=await loading.promise;
+    if(pdf.numPages>40) throw Error('Page limit');
+    for(let i=1;i<=pdf.numPages;i++){
+      const page=await pdf.getPage(i);
+      let text=(await page.getTextContent()).items.map((v:any)=>(v.str||'')+(v.hasEOL?'\n':' ')).join('');
+      if(text.trim().length<45) {
+        const {createCanvas}=await import('@napi-rs/canvas');
+        const viewport=page.getViewport({scale:2});
+        if(viewport.width*viewport.height>16000000) throw Error('Page size');
+        const canvas=createCanvas(Math.ceil(viewport.width),Math.ceil(viewport.height));
+        await page.render({canvasContext:canvas.getContext('2d'),viewport} as any).promise;
+        text=await scan(canvas.toBuffer('image/png'));
+      }
+      pages.push(text);
+      page.cleanup();
+    }
+    return inspectPages(pages);
+  } finally {await worker?.terminate(); await loading?.destroy();}
+}
+
+export async function research(url:string) {
+  const target=new URL(url);
+  if(target.protocol!=='https:'||target.search||target.username||target.password||target.hash) throw Error('Public website required');
+  const page=await fetchPublicResource(target,800000);
+  const {overview,productsServices,socialLinks,industry,companyName}=pageProfile(page.body.toString('utf8'),page.url);
+  const text=[overview.value,...(productsServices.value||[])].join(' ');
+  const category=industries.find(i=>new RegExp(i,'i').test(text))||'Unclassified';
+  return {source:page.url,observed:new Date().toISOString(),category,
+    profile:{companyName,overview,productsServices,socialLinks,industry,
+      suggestedIndustry:category,audience:/students?|learners?/i.test(text)?'Learners (unverified)':/businesses|enterprises/i.test(text)?'Organizations (unverified)':'Unavailable',
+      competitors:'Unavailable without reviewed sources',sentiment:'Unavailable without reviewed sources'}};
+}
+
+const industries=['Education','Retail','Healthcare','Software','Publishing','Marketing','Finance','Travel','Unclassified'];
+export async function recommend(names:string[],env=process.env,category='Unclassified') {
+  const industry=industries.find(x=>x===category)||'Unclassified';
+  const selected=services.filter(s=>names.includes(s));
+  const choices=['Audit public competitor pages','Review audience questions and sentiment','Map search intent and gaps',
+    'Check community rules and disclosure','Check indexing and structured data','Evaluate citation accuracy'];
+  const allowed=choices.filter((_,i)=>i<3 || (i===3?selected.includes(services[0]):selected.some(s=>s!==services[0])));
+  try {
+    const {client,provider}=await getLlm(env);
+    if(client && provider==='gemini' && selected.length) {
+      const {data}=await client.json<any>('Prioritize three distinct research tasks. Return only their zero-based indices.',[],
+        JSON.stringify({services:selected,industry,options:allowed}),{type:'object',properties:{order:{type:'array',items:{type:'integer'}}},required:['order']},{fast:true});
+      if(Array.isArray(data.order)&&data.order.length===3&&new Set(data.order).size===3&&data.order.every((i:number)=>Number.isInteger(i)&&allowed[i]))
+        return {method:'Gemini recommendation',priorities:data.order.map((i:number)=>allowed[i]),strategy:data.order.map((i:number)=>allowed[i]).join('. ')};
+    }
+  } catch { /* No provider diagnostics or uploaded content in logs. */ }
+  return {method:'Template fallback',strategy:allowed.join('. ')};
+}
