@@ -68,6 +68,24 @@ test('workspace entitlement and plan changes enforce owner, expiry and tenant bo
   await configure({...settings,plan:'Growth',paid:5});
   await run('reset role');
   assert.equal(await scalar('select plan from platform_subscriptions where agency_id=$1',[a]),'Growth');
+  await t.test('verified registration starts with one client slot and zero operational rows',async()=>{
+    const reg=id(501),user=id(502);
+    await run(`insert into agency_registration_requests(id,name,legal_name,website,country,time_zone,currency,administrator_name,administrator_email)
+      values('${reg}','Trial Studio','Synthetic LLC','https://trial.example.invalid','India','Asia/Kolkata','INR','Test','trial@example.invalid');
+      insert into auth.users values('${user}','trial@example.invalid',null,'{"registration_id":"${reg}"}');
+      create or replace function auth.role() returns text language sql stable as $$ select current_setting('request.jwt.claim.role',true) $$;
+      set request.jwt.claim.role='service_role';`);
+    const activate=()=>scalar('select public.activate_agency_registration($1)',[reg]);
+    await assert.rejects(activate(),/verified/);
+    await run(`update auth.users set email_confirmed_at=now() where id='${user}'`);
+    const trial=await activate();
+    assert.equal(await scalar("select role from agency_memberships where agency_id=$1 and user_id=$2",[trial,user]),'super_admin');
+    for(const table of ['clients','op_projects','op_work','op_contracts','op_invoices','op_payments'])
+      assert.equal(await scalar('select count(*)::int from '+table+' where agency_id=$1',[trial]),0);
+    assert.equal(await scalar('select app.capacity($1,true)',[trial]),1);
+    assert.equal(await scalar('select app.capacity($1,false)',[trial]),3);
+    await run('reset request.jwt.claim.role');
+  });
   await as(admin);
   assert.equal(await scalar('select count(*)::int from op_projects'),1);
 });

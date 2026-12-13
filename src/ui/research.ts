@@ -14,11 +14,12 @@ function row<T>(label: string, field: ResearchField<T>): Raw {
     ${field.sourceQuote ? html`<details class="small"><summary class="muted">Source quote</summary><blockquote class="muted">“${field.sourceQuote}”</blockquote></details>` : ''}</dd></div>`;
 }
 
-export function websiteResearchSummary(research: WebsiteResearch, logoDataUrl?: string): Raw {
+export function websiteResearchSummary(research: WebsiteResearch, logoDataUrl?: string, registration = false): Raw {
   return html`<div class="research-summary">
     <p class="small muted">Source: <a class="link" href="${research.sourceUrl}" target="_blank" rel="noopener noreferrer">${research.sourceUrl}</a> · researched ${research.fetchedAt}. Suggestions are editable and unverified; missing values were left blank.</p>
     ${logoDataUrl ? html`<div class="research-logo"><img src="${logoDataUrl}" alt="Unverified logo from the website"><span class="small muted">Unverified website logo suggestion</span></div>` : ''}
     <dl class="research-fields">
+      ${registration ? html`${row('Brand name',research.brandName)}${row('Legal company name',research.legalName)}${row('Industry',research.industry)}${row('Services',research.services)}${row('Country',research.country)}` : html`
       ${row('Brand name', research.brandName)}
       ${row('Legal company name', research.legalName)}
       ${row('Industry', research.industry)}
@@ -32,7 +33,7 @@ export function websiteResearchSummary(research: WebsiteResearch, logoDataUrl?: 
       ${row('State / region', research.state)}
       ${row('Country', research.country)}
       ${row('Competitors', research.competitors)}
-      ${row('Logo URL', research.logoUrl)}
+      ${row('Logo URL', research.logoUrl)}` }
     </dl>
   </div>`;
 }

@@ -83,6 +83,15 @@ async function handleApi(req, res, url) {
     }catch{return send(422,{});}
     finally{gate.release();}
   }
+  if(url.pathname==='/api/registration/research'){
+    if(req.method!=='POST'||![`127.0.0.1:${port}`,`localhost:${port}`].includes(req.headers.host))return send(403,{error:'Invalid registration request.'});
+    const {handleRegistrationResearch}=await import('../server/registrationResearch.ts');
+    const request=new Request('http://'+req.headers.host+url.pathname,{
+      method:'POST',headers:req.headers,body:Readable.toWeb(req),duplex:'half'
+    });
+    const result=await handleRegistrationResearch(request,req.socket.remoteAddress);
+    return send(result.status,await result.json());
+  }
   const isSow = url.pathname === '/api/ai/sow-extract';
   const isResearch = url.pathname === '/api/ai/website-research';
   const isOnboard = url.pathname === '/api/ai/onboard-analyze';

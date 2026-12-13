@@ -22,7 +22,7 @@ import {
 } from '../data/authClient.ts';
 import type { AuthRedirect } from '../data/authClient.ts';
 import { readRosterFile } from '../data/rosterFile.ts';
-import { researchWebsite } from '../data/websiteResearch.ts';
+import { registrationResearch } from '../data/websiteResearch.ts';
 import { websiteResearchSummary } from '../ui/research.ts';
 import type { WebsiteResearch } from '../core/research.ts';
 
@@ -219,8 +219,8 @@ function registerPage(): Raw {
     return html`<div class="login">${brandPanel('Register your agency', 'Start with your website. Sutram can suggest your agency details for you to review.')}
       <section class="login-panel"><form class="login-card" data-submit="acct.registerResearch" novalidate>${header}
         <h2>Start Free Trial</h2>
-        <p>After verification and approval, start with an empty agency and up to ${projectLimit('Trial')} active projects. No sample data is added.</p>
-        <p class="muted">Enter your agency website. AI research reads public pages only and suggests details with source quotes; every value stays editable.</p>
+        <p>The Free Trial includes <strong>one active client</strong>. Project capacity is configured separately and defaults to ${projectLimit('Trial')} active projects. Your workspace starts empty.</p>
+        <p class="muted">Enter your public homepage. Review and edit the suggested agency details before registering.</p>
         ${field({ label: 'Agency website', name: 'website', type: 'url', value: s.website, placeholder: 'https://youragency.com', required: true })}
         ${s.researchError ? alertBox('warning', s.researchError) : ''}
         ${formError()}
@@ -232,8 +232,9 @@ function registerPage(): Raw {
   const timeZone = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { return ''; } })();
   return html`<div class="page register-page">
     ${pageHeader('Register your agency', 'Review the details, then create the administrator login. Nothing is activated until the email is verified and Sutram approves the registration.', html`<a class="btn" href="#/login">Cancel</a>`)}
-    ${r ? card('AI website research — review before submitting', websiteResearchSummary(r, r.logoDataUrl || '')) : ''}
+    ${r ? card('Public website research — review before submitting', websiteResearchSummary(r, '', true)) : ''}
     <form class="card" data-submit="acct.register" novalidate><div class="card-body">
+      <p class="muted small">Free Trial includes one active client. Project capacity is set independently (default ${projectLimit('Trial')}). No sample clients or projects are added.</p>
       <h2 class="section-title">Agency</h2>
       <div class="form-grid">
         ${field({ label: 'Agency name', name: 'name', value: researchValue(r, 'brandName'), required: true })}
@@ -790,18 +791,22 @@ actions({
     s.researchError = '';
     rerender();
     try {
-      const result = await researchWebsite(s.website);
+      const result = await registrationResearch(s.website);
+      if(s.step!=='website'||s!==ui.view['acct-register'])return;
+      s.website=result.research.sourceUrl;
       s.research = { ...result.research, logoDataUrl: result.logoDataUrl };
       s.step = 'details';
     } catch (error) {
       s.researchError = `${error instanceof Error ? error.message : 'Website research failed.'} You can enter the details manually.`;
     } finally {
       s.researching = false;
-      rerender();
+      if(s===ui.view['acct-register']&&(s.step==='website'||s.research))rerender();
     }
   },
-  'acct.registerManual': () => {
+  'acct.registerManual': (el) => {
     const s = registrationState();
+    const website=String(new FormData(el.closest('form')!).get('website')||'').trim();
+    s.website=website&&!website.includes('://')?'https://'+website:website;
     s.step = 'details';
     s.research = null;
     rerender();

@@ -99,7 +99,7 @@ async function resolvePublic(hostname: string): Promise<ResolveAddress[]> {
   return addresses;
 }
 
-function requestOnce(url: URL, addresses: ResolveAddress[], maxBytes: number): Promise<{ status: number; location: string; contentType: string; body: Buffer }> {
+function requestOnce(url: URL, addresses: ResolveAddress[], maxBytes: number, signal?: AbortSignal): Promise<{ status: number; location: string; contentType: string; body: Buffer }> {
   return new Promise((resolve, reject) => {
     const requestFn = url.protocol === 'https:' ? httpsRequest : httpRequest;
     const pinnedLookup = (_hostname: string, options: { all?: boolean }, callback: (...args: unknown[]) => void) => {
@@ -110,6 +110,7 @@ function requestOnce(url: URL, addresses: ResolveAddress[], maxBytes: number): P
       method: 'GET',
       headers: { 'User-Agent': 'Sutram-Website-Research/1.0', Accept: 'text/html,application/xhtml+xml,image/png,image/jpeg,image/webp;q=0.8', 'Accept-Encoding': 'identity' },
       lookup: pinnedLookup as never,
+      signal,
       servername: isIP(url.hostname) ? undefined : url.hostname,
       agent: false,
       timeout: PAGE_TIMEOUT_MS,
@@ -119,12 +120,12 @@ function requestOnce(url: URL, addresses: ResolveAddress[], maxBytes: number): P
       const contentType = String(res.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
       const sizeHeader = Number(res.headers['content-length'] || 0);
       if (sizeHeader > maxBytes) {
-        res.resume();
+        if(signal)res.destroy();else res.resume();
         reject(new ResearchError('The public page or logo is larger than the allowed size.', 413));
         return;
       }
       if (status >= 300 && status < 400 && location) {
-        res.resume();
+        if(signal)res.destroy();else res.resume();
         resolve({ status, location, contentType, body: Buffer.alloc(0) });
         return;
       }
@@ -147,12 +148,17 @@ function requestOnce(url: URL, addresses: ResolveAddress[], maxBytes: number): P
   });
 }
 
-export async function fetchPublicResource(input: string | URL, maxBytes: number): Promise<{ url: string; contentType: string; body: Buffer }> {
+export async function fetchPublicResource(input: string | URL, maxBytes: number,
+  policy?: { check: (url: URL) => void; signal: AbortSignal }): Promise<{ url: string; contentType: string; body: Buffer }> {
   let url = validateResearchUrl(String(input));
   for (let redirects = 0; redirects <= 3; redirects++) {
+    policy?.check(url);
+    policy?.signal.throwIfAborted();
     const hostname = url.hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '');
     const addresses = await resolvePublic(hostname);
-    const result = await requestOnce(url, addresses, maxBytes);
+    if (policy && addresses.some(x => x.family === 6 && /^(?:2002:|2001:(?:0{0,4}|[0-9a-f]{1,2}|1[0-9a-f]{2}):|3fff:)/i.test(x.address)))
+      throw new ResearchError('Unsupported network address.');
+    const result = await requestOnce(url, addresses, maxBytes, policy?.signal);
     if (result.status >= 300 && result.status < 400 && result.location) {
       if (redirects === 3) throw new ResearchError('The website redirected too many times.', 422);
       url = validateResearchUrl(new URL(result.location, url).toString());
