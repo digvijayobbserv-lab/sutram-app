@@ -702,3 +702,106 @@ input:disabled, select:disabled, textarea:disabled { background: var(--gray-50);
 .workspace-form:has(textarea) label { flex-basis:100%; }
 .card-body details:has(.workspace-form) { padding:.85rem 0; border-top:1px solid #94a3b840; overflow-wrap:anywhere; }
 .card-body details:has(.workspace-form) summary { font-weight:600; cursor:pointer; }
+
+/* Account surfaces share these tokens. Showcase and presentation routes retain their themes. */
+:is(.join,.account-login,.account-app,body:has(.account-app) .modal) {
+  --red:#c8102e; --red-600:#aa0d27; --red-50:#fff3f5; --navy:#141414; --navy-700:#303033;
+  --silver:#c0c0c0; --bg:#f5f5f6; --border:#e2e2e5; --border-strong:#c0c0c0;
+  --text:#141414; --muted:#595962; --text-2:#45454d; --radius:14px; --radius-sm:9px;
+  --shadow:0 2px 5px #14141405,0 12px 30px #14141406;
+  color:var(--text);background:var(--bg);font-family:Inter,"Segoe UI",system-ui,sans-serif;
+}
+:is(.join,.account-login,.account-app) .link {color:#ad102b;font-weight:600}
+:is(.join,.account-login,.account-app) :focus-visible,body:has(.account-app) .modal :focus-visible {outline:3px solid #2860bc;outline-offset:3px}
+:is(.join,.account-login,.account-app) .btn {border-radius:9px;transition:background .16s,border-color .16s;min-height:36px}
+:is(.join,.account-login,.account-app) .btn-primary {background:var(--red);border-color:var(--red);color:white}
+:is(.join,.account-login,.account-app) .btn-primary:hover {background:var(--red-600)}
+:is(.join,.account-login,.account-app) .field :is(input,textarea,select) {border-radius:9px;min-height:42px;max-width:100%}
+:is(.join,.account-login) .btn-block {min-height:46px;font-size:15px}
+:is(.join,.account-login) .field label {font-weight:600;font-size:14px}
+.account-app .sidebar {background:var(--navy)}
+.account-app .nav-link {border-radius:9px;color:#ddd;min-height:40px}
+.account-app .nav-link.active {background:#343436;color:white}
+.account-app .card,.account-login .login-card,.join-card {background:white;box-shadow:var(--shadow);border:1px solid var(--border);border-radius:var(--radius)}
+.account-app .data-table th {background:#f8f8f9;color:#48484e;letter-spacing:.035em}
+.account-app .data-table td {padding-block:14px}
+.account-app :is(.alert,.empty,.skeleton),body:has(.account-app) .modal {border-radius:14px}
+.account-app .badge {font-weight:600;padding:4px 9px}
+.account-app .empty {padding:38px 20px;background:#fafafa;border:1px dashed var(--silver)}
+.account-login .login-brand {background:#141414;justify-content:center}
+.account-login .login-brand::after {display:none}
+.account-login .login-logo img,.join header img {mix-blend-mode:screen;display:block;height:auto}
+.account-login .login-logo img {width:244px}
+.account-login .login-logo {margin-bottom:60px;mix-blend-mode:screen}
+.account-login .login-points {border-top:1px solid #444;padding-top:28px}
+.account-login .login-points svg {color:#ff637d}
+.account-login .login-card {padding:clamp(22px,3vw,40px);gap:10px;max-width:470px}
+.account-login .login-card h2 {font-size:28px;margin:12px 0;letter-spacing:-.035em}
+.account-login .login-card p:last-child {text-align:center;margin-top:10px}
+.join {min-height:100vh;padding-bottom:60px;font-size:15px;line-height:1.55}
+.join header,.join-address {display:flex;align-items:center;justify-content:space-between;gap:12px}
+.join header {background:#141414;padding:14px max(5vw,20px)}
+.join header .link {color:white;font-size:14px}
+.join-steps {display:flex;max-width:770px;margin:44px auto 32px;list-style:none;padding:0 18px;gap:10px}
+.join-steps li {display:flex;align-items:center;gap:9px;font-size:14px;font-weight:600;color:var(--muted)}
+.join-steps li:not(:last-child) {flex:1}
+.join-steps li:not(:last-child)::after {content:"";height:1px;background:var(--silver);flex:1;margin-left:4px}
+.join-steps b {display:grid;place-items:center;border:1px solid var(--silver);border-radius:100%;width:30px;height:30px;background:white}
+.join-steps .current {color:var(--text)}
+.join-steps .current b {background:#141414;border-color:#141414;color:white}
+.join-steps [aria-current=step] b {background:var(--red);border-color:var(--red);box-shadow:0 0 0 4px #c8102e14}
+.join-card {width:min(580px,calc(100% - 32px));margin:auto;padding:clamp(24px,4vw,44px);overflow-wrap:anywhere}
+.join-wide {max-width:840px;width:calc(100% - 32px)}
+.join-kicker {text-transform:uppercase;color:var(--red);font-size:12px;letter-spacing:.13em;font-weight:700;margin-bottom:10px}
+.join h1 {font-size:clamp(25px,3vw,32px);line-height:1.18;letter-spacing:-.04em;margin:0 0 14px}
+.join p {color:var(--text-2);margin-bottom:22px}
+.join small,.join .hint {display:block;color:var(--muted);font-size:13px}
+.join .btn-block {margin:14px 0}
+.join .join-plan {margin:22px 0 0;border-top:1px solid var(--border);padding-top:18px;font-size:14px}
+.join-input {position:relative}
+.join-input span {position:absolute;left:16px;top:50%;transform:translateY(-50%);font-size:24px}
+#join-url {height:54px;padding-left:48px;font-size:17px}
+.join-address {background:#f6f6f7;border-radius:10px;padding:10px 14px;margin:20px 0}
+.join-address strong,.join .field {min-width:0}
+.join .section-title {margin:24px 0 16px}
+.join .form-grid {align-items:start}
+.join .bi-wide textarea {width:100%;resize:vertical}
+.bi-summary {overflow-wrap:anywhere}
+.bi-title {display:flex;align-items:center;gap:14px;margin:20px 0 10px}
+.bi-title img {max-width:96px;max-height:56px;object-fit:contain}
+.bi-title h2 {font-size:24px;letter-spacing:-.035em}
+.bi-facts {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin:20px 0}
+.bi-wide {grid-column:1/-1}
+.bi-facts dt {font-size:13px;color:#595962;margin-bottom:4px}
+.bi-facts dd {font-weight:600;margin:0}
+.bi-facts small {color:#875209}
+.bi-chip {display:inline-block;padding:4px 10px;background:#f2f3f5;border-radius:8px;margin:0 5px 5px 0;font-size:13px}
+.bi-proof {border-top:1px solid var(--border);margin:14px 0}
+.bi-proof summary {padding:14px 0;cursor:pointer;font-weight:600}
+.bi-proof section {font-size:13px;padding:10px 0}
+.bi-proof section p {margin:6px 0 12px}
+.join .bi-note,.bi-note {background:#fff6e5;border-radius:9px;padding:12px;color:#784813}
+.join-spin {width:34px;height:34px;border:3px solid #eee;border-top-color:var(--red);border-radius:50%;animation:join-spin 1s linear infinite;margin-bottom:20px}
+.join-skel i {display:block;height:16px;background:#ececef;border-radius:6px;margin:14px 0;animation:join-pulse 1.3s alternate infinite}
+.join-skel i:nth-child(2){width:82%}.join-skel i:last-child{width:60%;margin-bottom:28px}
+@keyframes join-spin {to{transform:rotate(360deg)}} @keyframes join-pulse {to{opacity:.45}}
+@media(prefers-reduced-motion:reduce){.join *{animation:none!important;transition:none!important}}
+@media(max-width:860px){
+ .account-login {display:block}
+ .account-login .login-brand {padding:20px}
+ .account-login .login-logo {margin:0}
+ .account-login .login-logo img {width:180px}
+ .account-login .login-brand :is(h1,p,ul) {display:none}
+ .account-login .login-panel {padding:28px 16px}
+}
+@media(max-width:640px){
+ .join header img {width:135px}
+ .join-steps {margin:26px auto 22px;gap:4px;padding:0 8px}
+ .join-steps li {font-size:12px;flex:1;flex-direction:column;text-align:center;line-height:1.25}
+ .join-steps li::after {display:none}
+ .join .form-grid {grid-template-columns:minmax(0,1fr)}
+ .join-address {align-items:flex-start;flex-direction:column}
+ .join-card {padding:22px 18px}
+ .bi-facts {grid-template-columns:1fr 1fr}
+ .join .field input,.account-login .field input {font-size:16px}
+}

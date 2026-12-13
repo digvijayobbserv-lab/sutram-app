@@ -13,7 +13,7 @@ const browser=await chromium.launch({executablePath:process.env.EDGE_PATH||'C:/P
 const errors=[];
 async function fresh(owner=false){
  const page=await browser.newPage({serviceWorkers:'block'});
- page.setDefaultTimeout(14000);
+ page.setDefaultTimeout(82000);
  page.on('pageerror',e=>errors.push(e.name));
  await page.route('**/*',async route=>{
    const req=route.request(),url=new URL(req.url()),path=url.pathname;
@@ -21,7 +21,7 @@ async function fresh(owner=false){
    const send=json=>route.fulfill({json});
    if(path==='/api/registration/research'){
      assert.equal(req.headers().authorization,undefined);
-     assert.deepEqual(Object.keys(req.postDataJSON()),['url']);
+     assert.deepEqual(Object.keys(req.postDataJSON()),['url','manual']);
      return route.continue();
    }
    if(path==='/api/accounts/config')return send({mode:'production',environment:'staging',supabaseUrl:origin,anonKey:'test-only',operations:true});
@@ -67,20 +67,23 @@ try{
  assert.equal(proc.exitCode,null);
  await page.goto(app+'register');
  await page.getByText(/one active client/).first().waitFor();
- await page.fill('[name=website]','example.com');
+ await page.fill('[name=website]','www.techmagnate.com');
  const response=page.waitForResponse(r=>r.url().endsWith('/registration/research'));
  await page.click('form[data-submit="acct.registerResearch"] button[type=submit]');
  assert.equal((await response).status(),200);
+ await page.waitForSelector('[data-act="acct.profileContinue"]');
+ assert.equal(await page.locator('.bi-title h2').innerText(),'Techmagnate');
+ assert.ok((await page.locator('.bi-proof a').first().getAttribute('href')).startsWith('https://www.techmagnate.com/'));
+ await page.click('[data-act="acct.profileContinue"]');
  const form=page.locator('form[data-submit="acct.register"]');
- assert.equal(await form.locator('[name=name]').inputValue(),'Example Domain');
- assert.equal(await page.locator('.research-summary a').getAttribute('href'),'https://example.com/');
+ assert.equal(await form.locator('[name=name]').inputValue(),'Techmagnate');
  for(const [name,value] of Object.entries({name:'Edited Agency',legalName:'Synthetic LLC',country:'India',timeZone:'Asia/Kolkata',currency:'INR',administratorName:'Applicant',administratorEmail:email,password,confirmPassword:password}))
     await form.locator('[name='+name+']').fill(value);
  await form.locator('[name=consent]').check();
  await form.locator('button[type=submit]').click();
  await page.getByText('Check your email',{exact:true}).waitFor();
  assert.equal(registration.name,'Edited Agency');
- assert.equal(registration.researchEvidence.sourceUrl,'https://example.com/');
+ assert.equal(registration.reviewedWebsite,'https://www.techmagnate.com/');
  console.log('PASS anonymous HTTPS research, editable source-backed suggestions and intercepted signup');
  const verify=await fresh();
  const payload=Buffer.from(JSON.stringify({sub:id,email})).toString('base64url');
@@ -97,12 +100,17 @@ try{
  await admin.getByText('Agency workspace',{exact:true}).waitFor();
  console.log('PASS simulated email callback, pending denial, private owner approval and unified Super Admin login');
  const manual=await fresh();await manual.goto(app+'register');
- await manual.fill('[name=website]','example.com');
+ await manual.fill('[name=website]','localhost');
  await manual.click('[data-act="acct.registerManual"]');
- assert.equal(await manual.locator('form[data-submit="acct.register"] [name=website]').inputValue(),'https://example.com');
+ await manual.locator('.bi-note').waitFor();
+ await manual.fill('[name=website]','www.shopify.com');
+ await manual.click('[data-act="acct.registerManual"]');
+ await manual.click('[data-act="acct.profileContinue"]');
+ assert.equal(await manual.locator('form[data-submit="acct.register"] [name=website]').inputValue(),'https://www.shopify.com/');
+ assert.equal(await manual.locator('[name=name]').inputValue(),'');
  const post=async (path,url)=>fetch(origin+path,{method:'POST',headers:{origin,'content-type':'application/json','x-sutram-registration':'1',...(path.startsWith('/api/ai/')?{'x-sutram-agency':'platform'}:{})},body:JSON.stringify({url})});
  assert.equal((await post('/api/ai/website-research','example.com')).status,401);
- for(const expected of [400,400,429])assert.equal((await post('/api/registration/research','https://localhost/')).status,expected);
+ for(const expected of [400,429])assert.equal((await post('/api/registration/research','https://localhost/')).status,expected);
  assert.deepEqual(errors,[]);
  console.log('PASS manual alternative, private endpoint protection, localhost rejection and quota');
 }finally{await browser.close();proc.kill()}

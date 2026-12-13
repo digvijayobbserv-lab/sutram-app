@@ -1,7 +1,8 @@
 import { analyzeContractText, reviewItems } from '../src/core/contractIntel.ts';
 import { services } from '../src/core/pilot.ts';
-import { pageProfile } from './onboardAnalyze.ts';
-import { fetchPublicResource } from './websiteResearch.ts';
+
+import {businessResearch} from './registrationResearch.ts';
+import {homepage} from './businessCrawl.ts';
 import { getLlm } from './aiProvider.ts';
 
 const clauses={
@@ -57,14 +58,13 @@ export async function extract(bytes:Buffer) {
 }
 
 export async function research(url:string) {
-  const target=new URL(url);
-  if(target.protocol!=='https:'||target.search||target.username||target.password||target.hash) throw Error('Public website required');
-  const page=await fetchPublicResource(target,800000);
-  const {overview,productsServices,socialLinks,industry,companyName}=pageProfile(page.body.toString('utf8'),page.url);
-  const text=[overview.value,...(productsServices.value||[])].join(' ');
-  const category=industries.find(i=>new RegExp(i,'i').test(text))||'Unclassified';
-  return {source:page.url,observed:new Date().toISOString(),category,
-    profile:{companyName,overview,productsServices,socialLinks,industry,
+  const r=await businessResearch(homepage(url));
+  const {brandName:companyName,description:overview,services:productsServices,industry}=r;
+  const socialLinks={value:r.business?.facts.social.values||[]};
+  const text=r.business?.facts.customers.values.join(' ')||'';
+  const category=industries.find(i=>new RegExp(i,'i').test(industry.value||''))||'Unclassified';
+  return {source:r.sourceUrl,observed:r.fetchedAt,category,
+    profile:{companyName,overview,productsServices,socialLinks,industry,business:r.business,
       suggestedIndustry:category,audience:/students?|learners?/i.test(text)?'Learners (unverified)':/businesses|enterprises/i.test(text)?'Organizations (unverified)':'Unavailable',
       competitors:'Unavailable without reviewed sources',sentiment:'Unavailable without reviewed sources'}};
 }

@@ -90,6 +90,11 @@ async function handleApi(req, res, url) {
       method:'POST',headers:req.headers,body:Readable.toWeb(req),duplex:'half'
     });
     const result=await handleRegistrationResearch(request,req.socket.remoteAddress);
+    if(result.headers.get('content-type')==='application/x-ndjson'){
+      res.writeHead(result.status,{...securityHeaders,...Object.fromEntries(result.headers)});
+      Readable.fromWeb(result.body).pipe(res);
+      return;
+    }
     return send(result.status,await result.json());
   }
   const isSow = url.pathname === '/api/ai/sow-extract';
@@ -107,6 +112,7 @@ async function handleApi(req, res, url) {
       if (Array.isArray(value)) headers.set(key, value.join(', '));
       else if (value) headers.set(key, value);
     }
+    headers.delete('x-nf-client-connection-ip');
     if (req.socket.remoteAddress) headers.set('x-forwarded-for', req.socket.remoteAddress);
     let request;
     try {

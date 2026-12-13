@@ -20,8 +20,11 @@
     "@anthropic-ai/sdk": "^1.17.0",
     "@napi-rs/canvas": "1.2.1",
     "@tesseract.js-data/eng": "1.0.0",
+    "cheerio": "^1.1.2",
     "pdfjs-dist": "6.5.438",
-    "tesseract.js": "7.0.0"
+    "robots-parser": "^3.0.1",
+    "tesseract.js": "7.0.0",
+    "tldts": "^7.6.8"
   },
   "devDependencies": {
     "@electric-sql/pglite": "0.6.3",

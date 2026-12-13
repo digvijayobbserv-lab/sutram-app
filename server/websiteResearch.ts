@@ -17,6 +17,7 @@ const MAX_PAGE_TEXT = 100_000;
 const PAGE_TIMEOUT_MS = 10_000;
 
 export class ResearchError extends Error {
+  httpStatus?: number;
   status: number;
   constructor(message: string, status = 400) {
     super(message);
@@ -67,7 +68,7 @@ export function isPublicIp(address: string): boolean {
   if (normalized.startsWith('::') || normalized.startsWith('::ffff:')) return false;
   const first = Number.parseInt(normalized.split(':')[0] || '0', 16);
   if (first < 0x2000 || first > 0x3fff) return false;
-  if (normalized.startsWith('2001:db8:')) return false;
+  if (/^(?:2001:0*db8:|2001:(?:0{0,4}|[0-9a-f]{1,2}|1[0-9a-f]{2}):|2002:|3fff:)/.test(normalized)) return false;
   return true;
 }
 
@@ -88,10 +89,13 @@ export function validateResearchUrl(input: unknown): URL {
   return url;
 }
 
-async function resolvePublic(hostname: string): Promise<ResolveAddress[]> {
-  if (isIP(hostname)) return [{ address: hostname, family: isIP(hostname) }];
+export async function resolvePublic(hostname: string, resolve=lookup): Promise<ResolveAddress[]> {
+  if (isIP(hostname)) {
+    if(!isPublicIp(hostname))throw new ResearchError('Private address blocked.',422);
+    return [{ address: hostname, family: isIP(hostname) }];
+  }
   let addresses: ResolveAddress[];
-  try { addresses = await lookup(hostname, { all: true, verbatim: true }); }
+  try { addresses = await resolve(hostname, { all: true, verbatim: true }); }
   catch { throw new ResearchError('Could not resolve the public website hostname.', 422); }
   if (!addresses.length || addresses.length > 16 || addresses.some((entry) => !isPublicIp(entry.address))) {
     throw new ResearchError('The website resolves to a private, reserved or unsupported network address.');
@@ -155,16 +159,25 @@ export async function fetchPublicResource(input: string | URL, maxBytes: number,
     policy?.check(url);
     policy?.signal.throwIfAborted();
     const hostname = url.hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '');
-    const addresses = await resolvePublic(hostname);
-    if (policy && addresses.some(x => x.family === 6 && /^(?:2002:|2001:(?:0{0,4}|[0-9a-f]{1,2}|1[0-9a-f]{2}):|3fff:)/i.test(x.address)))
-      throw new ResearchError('Unsupported network address.');
+    const signal=policy?.signal||AbortSignal.timeout(10000);
+    signal.throwIfAborted();
+    const addresses=await new Promise<ResolveAddress[]>((accept,reject)=>{
+      const stop=()=>reject(new ResearchError('Website lookup timed out.',504));
+      signal.addEventListener('abort',stop,{once:true});
+      resolvePublic(hostname).then(accept,reject).finally(()=>signal.removeEventListener('abort',stop));
+    });
+    policy?.signal.throwIfAborted();
     const result = await requestOnce(url, addresses, maxBytes, policy?.signal);
     if (result.status >= 300 && result.status < 400 && result.location) {
       if (redirects === 3) throw new ResearchError('The website redirected too many times.', 422);
       url = validateResearchUrl(new URL(result.location, url).toString());
       continue;
     }
-    if (result.status < 200 || result.status >= 300) throw new ResearchError(`The website returned HTTP ${result.status}.`, 422);
+    if (result.status < 200 || result.status >= 300) {
+      const error=new ResearchError(`The website returned HTTP ${result.status}.`,422);
+      error.httpStatus=result.status;
+      throw error;
+    }
     return { url: url.toString(), contentType: result.contentType, body: result.body };
   }
   throw new ResearchError('The website could not be fetched.', 422);
@@ -387,6 +400,14 @@ export async function researchWebsite(
 export async function handleWebsiteResearch(body: unknown, anthropic?: Anthropic): Promise<[number, unknown]> {
   try {
     if (!body || typeof body !== 'object' || typeof (body as { url?: unknown }).url !== 'string') throw new ResearchError('Send a JSON body with a public website URL.');
+    const target=validateResearchUrl((body as {url:string}).url);
+    if(!anthropic&&target.pathname==='/'&&!target.search){
+      const {homepage,businessResearch}=await import('./registrationResearch.ts');
+      try{
+        const research=await businessResearch(homepage(target.href));
+        return [200,{research,model:research.business?.ai,logoDataUrl:research.logoDataUrl}];
+      }catch{return [422,{error:'Check the official homepage and its public access.'}];}
+    }
     const result = await researchWebsite((body as { url: string }).url, anthropic);
     return [200, result];
   } catch (error) {

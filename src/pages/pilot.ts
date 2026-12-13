@@ -1,3 +1,4 @@
+import {businessSummary} from '../ui/research.ts';
 import {approvedScope} from './approvedScope.ts';
 import {AppError} from '../data/store.ts';
 import {html} from '../ui/html.ts';
@@ -160,7 +161,7 @@ function wizard(a:string,p:string,s:any,r:any,resource:any){
       ${area('requirements','Responsibilities, contacts, date resolutions and SOPs',d.requirements)}
       <h3>4 · Research and strategy</h3>
       ${research?html`${button('research','Fetch authorized public website')}${button('recommend','Recommend research priorities')}
-      ${d.profile?display(d.profile):'No website evidence available.'}
+      ${d.profile?.business?businessSummary(d.profile.business):d.profile?display(d.profile):'No website evidence available.'}
       ${input('source','Evidence URL',d.source)}${area('finding','Reviewed finding',d.finding)}
       ${check('verified','I verified this finding against the source',d.verified)}`:''}
       ${area('strategy',(d.method||'Manual')+' · Suggestions require review',d.strategy)}

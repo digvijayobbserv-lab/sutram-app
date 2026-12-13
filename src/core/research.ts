@@ -7,6 +7,7 @@ export interface ResearchField<T = string> {
 }
 
 export interface WebsiteResearch {
+  business?: import('./businessWebsite.ts').Profile;
   sourceUrl: string;
   fetchedAt: string;
   brandName: ResearchField;

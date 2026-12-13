@@ -317,6 +317,29 @@ async function aiCompetitorsVerified(c: LlmClient, p: ClientProfile): Promise<Fa
 }
 
 async function buildProfile(url: string, ai: LlmClient | null): Promise<{ profile: ClientProfile; aiNote: string }> {
+  // Official domains share the evidence pipeline. Keep explicit deep-link analysis separate.
+  if(/^(?:https?:\/\/)?[^/?#]+\/?$/i.test(url)){
+    const {businessResearch,homepage}=await import('./registrationResearch.ts');
+    const r=await businessResearch(homepage(url));
+    const b=r.business!,facts=b.facts;
+    const selected=(k:string):Fact<string>=>{
+      const f=facts[k];
+      if(!f.values.length||f.status==='Review required'&&f.values.length>1)return emptyFact();
+      return {value:f.values.join(', '),confidence:f.status==='Official source'?'high':'low',sourceQuote:f.evidence[0].excerpt};
+    };
+    const profile:ClientProfile={
+      sourceUrl:r.sourceUrl,fetchedAt:r.fetchedAt,method:b.ai.startsWith('Gemini')?'ai':'page',
+      companyName:r.brandName,logoUrl:r.logoUrl,logoDataUrl:r.logoDataUrl,overview:r.description,
+      industry:r.industry,productsServices:r.services,targetAudience:selected('customers'),email:r.officialEmail,
+      phone:r.phone,address:selected('headquarters'),socialLinks:facts.social.values,
+      competitors:emptyFact(),notes:[b.ai,...b.limited,...b.sources],business:b
+    };
+    if(ai&&profile.companyName.value){
+      try{profile.competitors=ai.raw?await aiCompetitorsClaude(ai.raw,profile):await aiCompetitorsVerified(ai,profile);}
+      catch(e){profile.notes.push('Competitor research did not complete: '+aiErrorNote(e));}
+    }
+    return {profile,aiNote:''};
+  }
   const resource = await fetchPublicResource(url, MAX_HTML_BYTES);
   if (!['text/html', 'application/xhtml+xml'].includes(resource.contentType)) throw new ResearchError('The URL did not return an HTML page.', 422);
   const html = resource.body.toString('utf8');

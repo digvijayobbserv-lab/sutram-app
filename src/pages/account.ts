@@ -15,7 +15,7 @@ import { actions, viewState, rerender, navigate, toast, openModal, closeModal, m
 import type { Route } from '../app/core.ts';
 import { AppError } from '../data/store.ts';
 import { ROLE_LABELS } from '../core/permissions.ts';
-import { field, select, formError, alertBox, pageHeader, card, badge, empty, tabs } from '../ui/components.ts';
+import { field, textarea, select, formError, alertBox, pageHeader, card, badge, empty, tabs } from '../ui/components.ts';
 import {
   accountApi, accountConfig, appUrl, currentSession, requestPasswordRecovery, signIn, signOut,
   signUpForRegistration, updatePassword,
@@ -23,7 +23,8 @@ import {
 import type { AuthRedirect } from '../data/authClient.ts';
 import { readRosterFile } from '../data/rosterFile.ts';
 import { registrationResearch } from '../data/websiteResearch.ts';
-import { websiteResearchSummary } from '../ui/research.ts';
+import {businessWebsite,stages,factLabels} from '../core/businessWebsite.ts';
+import { businessSummary } from '../ui/research.ts';
 import type { WebsiteResearch } from '../core/research.ts';
 
 // ---------------------------------------------------------------- types
@@ -43,7 +44,7 @@ export interface AccountMe {
   clients: ClientAccess[];
   pendingInvitations: PendingInvitation[];
 }
-interface Registration { id: string; name: string; legal_name: string; website: string; industry: string; country: string; time_zone: string; currency: string; administrator_name: string; administrator_email: string; status: string; rejection_reason: string; expires_at: string; created_at: string }
+interface Registration { manual_review?:boolean; id: string; name: string; legal_name: string; website: string; industry: string; country: string; time_zone: string; currency: string; administrator_name: string; administrator_email: string; status: string; rejection_reason: string; expires_at: string; created_at: string }
 interface AgencyRow { id: string; name: string; legal_name: string; website: string; country: string; currency: string; plan: string; status: string; created_at: string }
 interface EmployeeRow { id: string; name: string; department: string; designation: string; work_email: string | null; employee_code: string | null; user_id: string | null; source_key: string }
 interface InvitationRow { id: string; client_id: string | null; employee_id: string | null; invite_type: string; email: string; name: string; role: string; department: string; status: string; sent_at: string | null; expires_at: string | null; accepted_at: string | null; created_at: string }
@@ -164,16 +165,16 @@ function brandPanel(title: string, body: string): Raw {
     <div class="login-logo">${logoFull()}</div>
     <h1>${title}</h1><p>${body}</p>
     <ul class="login-points">
-      <li>${icon('check', 16)} Every agency's records are isolated by the database, not the browser</li>
-      <li>${icon('check', 16)} Employees and clients join only by invitation to a verified email</li>
-      <li>${icon('check', 16)} Clients see only their own company's approved information</li>
+      <li>${icon('check', 16)} Separate workspaces for every agency</li>
+      <li>${icon('check', 16)} Verified access for teams and clients</li>
+      <li>${icon('check', 16)} Private client approvals and reporting</li>
     </ul>
   </div></section>`;
 }
 
 function loginPage(portal: Portal): Raw {
   const s = viewState('acct-login', {email:''});
-  return html`<div class="login">
+  return html`<div class="login account-login">
     ${brandPanel(portal === 'owner' ? 'Sutram Product Owner' : 'Your work, in one place', 'Sign in to open your authorized workspace.')}
     <section class="login-panel">
       <form class="login-card" data-submit="acct.login" novalidate>
@@ -194,72 +195,88 @@ function loginPage(portal: Portal): Raw {
   </div>`;
 }
 
-interface RegistrationState { step: 'website' | 'details' | 'done'; website: string; research: WebsiteResearch | null; researching: boolean; researchError: string; email: string; existingAccount: boolean }
-const registrationState = () => viewState<RegistrationState>('acct-register', { step: 'website', website: '', research: null, researching: false, researchError: '', email: '', existingAccount: false });
+interface RegistrationState { step:'website'|'profile'|'details'|'done'; website:string; research:WebsiteResearch|null; researching:boolean; stage:number; researchError:string; email:string; existingAccount:boolean; values:Record<string,string> }
+const registrationState=()=>viewState<RegistrationState>('acct-register',{step:'website',website:'',research:null,researching:false,stage:0,researchError:'',email:'',existingAccount:false,values:{}});
 
-function researchValue(research: WebsiteResearch | null, key: keyof WebsiteResearch): string {
-  const item = research?.[key];
-  return item && typeof item === 'object' && 'value' in item && typeof item.value === 'string' ? item.value : '';
-}
-
-function registerPage(): Raw {
-  const s = registrationState();
-  const header = html`<a class="link small" href="#/login">← Back to sign in</a>`;
-  if (s.step === 'done') {
-    return html`<div class="login">${brandPanel('Register your agency', 'Your agency workspace is created after email verification and Sutram review.')}
-      <section class="login-panel"><div class="login-card">${header}
-        <h2>${s.existingAccount ? 'Sign in to link this registration' : 'Check your email'}</h2>
-        ${s.existingAccount
-          ? html`<p>${s.email} already has a Sutram login. Sign in with it, and this registration is linked and verified automatically.</p><a class="btn btn-primary btn-block" href="#/login">Sign in</a>`
-          : html`<p>We sent a verification link to <strong>${s.email}</strong>. Open it on this device to verify the address. The link expires; unverified registrations are released after 48 hours.</p>`}
-        <p class="muted small">After verification, Sutram reviews the registration and activates your empty agency workspace with you as its Super Admin.</p>
-      </div></section></div>`;
-  }
-  if (s.step === 'website') {
-    return html`<div class="login">${brandPanel('Register your agency', 'Start with your website. Sutram can suggest your agency details for you to review.')}
-      <section class="login-panel"><form class="login-card" data-submit="acct.registerResearch" novalidate>${header}
-        <h2>Start Free Trial</h2>
-        <p>The Free Trial includes <strong>one active client</strong>. Project capacity is configured separately and defaults to ${projectLimit('Trial')} active projects. Your workspace starts empty.</p>
-        <p class="muted">Enter your public homepage. Review and edit the suggested agency details before registering.</p>
-        ${field({ label: 'Agency website', name: 'website', type: 'url', value: s.website, placeholder: 'https://youragency.com', required: true })}
-        ${s.researchError ? alertBox('warning', s.researchError) : ''}
-        ${formError()}
-        <button class="btn btn-primary btn-block" type="submit" ${s.researching ? raw('disabled') : ''}>${icon('sparkles', 15)} ${s.researching ? 'Researching website…' : 'Research my website'}</button>
-        <button class="btn btn-block" type="button" data-act="acct.registerManual">Enter details manually</button>
-      </form></section></div>`;
-  }
-  const r = s.research;
-  const timeZone = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { return ''; } })();
-  return html`<div class="page register-page">
-    ${pageHeader('Register your agency', 'Review the details, then create the administrator login. Nothing is activated until the email is verified and Sutram approves the registration.', html`<a class="btn" href="#/login">Cancel</a>`)}
-    ${r ? card('Public website research — review before submitting', websiteResearchSummary(r, '', true)) : ''}
-    <form class="card" data-submit="acct.register" novalidate><div class="card-body">
-      <p class="muted small">Free Trial includes one active client. Project capacity is set independently (default ${projectLimit('Trial')}). No sample clients or projects are added.</p>
-      <h2 class="section-title">Agency</h2>
+function registerPage():Raw{
+  const s=registrationState(),profile=s.research?.business,v=s.values;
+  const step=['website','profile','details','done'].indexOf(s.step);
+  const change=html`<button type="button" class="btn btn-sm" data-act="acct.registerRestart">Change website</button>`;
+  const trial=html`<p class="join-plan">Free Trial includes <b>one active client</b>. Project capacity is set independently (default ${projectLimit('Trial')}). Your workspace starts empty.</p>`;
+  const address=html`<div class="join-address"><strong>${s.website}</strong>${change}</div>`;
+  const content=()=>{
+    if(s.step==='done')return html`<h1>${s.existingAccount?'Sign in to link this registration':'Check your email'}</h1>
+      <p>${s.email}</p><p>${s.existingAccount?'Sign in with this existing account to verify and link your registration.':'Open the verification link on this device within 48 hours.'}</p>
+      <p>Product Owner approval is pending. After approval, sign in to open your agency workspace.</p><a class="btn btn-primary" href="#/login">Sign in</a>`;
+    if(s.step==='website')return s.researching?html`<div role="status" aria-live="polite"><div class="join-spin"></div>
+      <h1>${stages[s.stage]}</h1><p>${s.website}</p>
+      <div class="join-skel" aria-hidden="true"><i></i><i></i><i></i></div>
+      <small>Checking public pages only. You’ll review any suggestions before registration.</small></div>`:
+      html`<form data-submit="acct.registerResearch" novalidate>
+      <div class="join-kicker">Start Free Trial</div><h1>Let’s set up your agency</h1>
+      <p>Enter your website to build an editable profile from public pages. You can also fill it in yourself.</p>
+      <div class="field" data-field="website"><label for="join-url">Agency website</label>
+      <div class="join-input"><span aria-hidden="true">${icon('globe',19)}</span><input id="join-url" inputmode="url" autocomplete="url" name="website" placeholder="youragency.com" value="${s.website}" required aria-describedby="join-help" aria-invalid="${!!s.researchError}"></div>
+      <div id="join-help" class="hint">Use your official homepage, with or without https://</div></div>
+      ${s.researchError?html`<p class="bi-note" role="alert">${s.researchError}</p>`:''}${formError()}
+      <button class="btn btn-primary btn-block" type="submit">Research my website <span aria-hidden="true">→</span></button>
+      <button class="btn btn-block" type="button" data-act="acct.registerManual">Enter details manually</button>
+      <small>Both options check the website. Domain access alone does not establish ownership.</small>${trial}</form>`;
+    if(s.step==='profile'&&profile)return html`<h1>Review your business profile</h1>${address}
+      ${businessSummary(profile)}
+      <p class="small">${profile.manual?'Enter your business details below.':'Review suggestions and add missing details.'} Legal identity and ownership require separate confirmation.</p>
+      <form data-submit="acct.profileContinue"><details class="bi-proof" ${profile.manual?'open':''}><summary>Edit Details</summary><div class="form-grid">
+      ${Object.entries(factLabels).map(([key,label])=>field({label,name:key,value:v[key]||''}))}</div></details>
+      <button type="button" class="btn btn-primary btn-block" data-act="acct.profileContinue">Confirm &amp; Continue</button></form>`;
+    return html`<h1>Agency &amp; administrator</h1>${address}
+    <form data-submit="acct.register" novalidate>
+      <input type="hidden" name="website" value="${s.website}">
+      <h2 class="section-title">Agency details</h2>
       <div class="form-grid">
-        ${field({ label: 'Agency name', name: 'name', value: researchValue(r, 'brandName'), required: true })}
-        ${field({ label: 'Legal company name', name: 'legalName', value: researchValue(r, 'legalName'), required: true })}
-        ${field({ label: 'Agency website (HTTPS)', name: 'website', type: 'url', value: s.website || r?.sourceUrl || '', required: true })}
-        ${field({ label: 'Industry', name: 'industry', value: researchValue(r, 'industry') })}
-        ${field({ label: 'Services (comma-separated)', name: 'services', value: (r?.services?.value || []).join(', ') })}
-        ${field({ label: 'Country', name: 'country', value: researchValue(r, 'country'), required: true })}
-        ${field({ label: 'Time zone', name: 'timeZone', value: timeZone, placeholder: 'Asia/Kolkata', required: true })}
-        ${field({ label: 'Currency (ISO code)', name: 'currency', placeholder: 'INR', required: true })}
+        ${field({ label: 'Agency name', name: 'name', value:v.brandName, required:true })}
+        ${field({ label: 'Legal company name', name: 'legalName', value:v.legalName, required:true })}
+        ${field({ label: 'Industry', name: 'industry', value:v.industry })}
+        ${textarea({ label: 'Services (comma-separated)', cls:'bi-wide', rows:3, name: 'services', value:[v.services,v.specialties].filter(Boolean).join(', ') })}
+        ${field({ label: 'Country', name: 'country', value:v.country, required:true })}
+        ${field({ label: 'Time zone', name: 'timeZone', value:Intl.DateTimeFormat().resolvedOptions().timeZone, required:true })}
+        ${field({ label: 'Currency (ISO code)', name: 'currency', placeholder:'INR', required:true })}
       </div>
       <h2 class="section-title">Agency Super Admin</h2>
       <div class="form-grid">
-        ${field({ label: 'Administrator name', name: 'administratorName', value: researchValue(r, 'administratorName'), required: true })}
+        ${field({ label: 'Administrator name', name: 'administratorName', required: true })}
         ${field({ label: 'Official work email', name: 'administratorEmail', type: 'email', required: true, hint: 'A verification link is sent to this address.' })}
-        ${field({ label: 'Phone', name: 'administratorPhone', type: 'tel', value: researchValue(r, 'phone') })}
+        ${field({ label: 'Phone', name: 'administratorPhone', type: 'tel' })}
         <div></div>
         ${field({ label: 'Password (10+ characters)', name: 'password', type: 'password', required: true, minLength: 10 })}
         ${field({ label: 'Confirm password', name: 'confirmPassword', type: 'password', required: true, minLength: 10 })}
       </div>
       <label class="check"><input type="checkbox" name="consent" required><span>I am authorized to register this agency, and I understand the details are reviewed by Sutram before activation.</span></label>
       ${formError()}
-      <div class="page-actions"><button class="btn" type="button" data-act="acct.registerRestart">Use a different website</button><button class="btn btn-primary" type="submit">Create administrator login</button></div>
-    </div></form>
-  </div>`;
+      ${trial}<button class="btn btn-primary btn-block" type="submit">Create administrator login</button>
+    </form>`;
+  };
+  return html`<main class="join"><header><a href="/">${logoFull(168)}</a><a class="link" href="#/login">Sign in →</a></header>
+    <ol class="join-steps">${['Website','Profile','Agency & admin','Verification'].map((label,i)=>html`<li aria-current="${step===i?'step':'false'}" class="${step>=i?'current':''}"><b>${step>i?'✓':i+1}</b>${label}</li>`)}</ol>
+    <section class="join-card ${step===1||step===2?'join-wide':''}">${content()}</section></main>`;
+}
+
+async function beginResearch(el:HTMLElement,manual=false){
+  const s=registrationState();
+  if(s.researching)return;
+  s.website=String(new FormData(el.closest('form')!).get('website')||'').trim();
+  s.research=null;s.values={};s.researchError='';s.stage=0;
+  try{
+    s.website=businessWebsite(s.website).href;
+    s.researching=true;rerender();
+    const {research}=await registrationResearch(s.website,manual,n=>{
+      if(s===ui.view['acct-register']&&s.stage!==n){s.stage=n;rerender();}
+    });
+    if(!research.business)throw Error('Incomplete profile. Retry the website check.');
+    s.research=research;
+    s.values=Object.fromEntries(Object.entries(research.business.facts).map(([k,f])=>[k,f.status==='Review required'&&f.values.length>1?'':f.values.join(', ')]));
+    s.step='profile';
+  }catch(e){s.researchError=e instanceof Error&&e.name!=='TimeoutError'?e.message:'Website check timed out. Try again or use manual entry.';}
+  finally{s.researching=false;if(s===ui.view['acct-register'])rerender();}
 }
 
 function continuePage(): Raw {
@@ -305,7 +322,7 @@ function accountShell(me: AccountMe, route: Route, content: Raw): Raw {
   const link = (label: string, href: string, ic: string, active: boolean) =>
     html`<a class="${cx('nav-link', active && 'active')}" href="${href}" ${active ? raw('aria-current="page"') : ''}>${icon(ic, 18)}<span class="nav-label">${label}</span></a>`;
   const path = route.path;
-  return html`<div class="app">
+  return html`<div class="app account-app">
     <aside class="${cx('sidebar', ui.mobileNav && 'open')}" aria-label="Main navigation">
       <div class="brand"><a href="#/account" class="brand-link">${logoMark(30)}<span class="brand-text"><span class="brand-name">Sutram</span><span class="brand-tag">Secure accounts</span></span></a></div>
       <nav class="nav">
@@ -373,7 +390,7 @@ function agencyMasterPage(pilot=false,subscriptions=false): Raw {
         <td>${r.administrator_name}<span class="muted small block">${r.administrator_email}</span></td>
         <td>${r.country}<span class="muted small block">${r.time_zone} · ${r.currency}</span></td>
         <td>${statusBadge(r.status)}<span class="muted small block">${r.status === 'awaiting_email' ? `Expires ${dateText(r.expires_at)}` : `Requested ${dateText(r.created_at)}`}</span></td>
-        <td><div class="page-actions">${r.status === 'email_verified' ? html`<button class="btn btn-primary btn-sm" data-act="acct.activate" data-id="${r.id}" data-name="${r.name}">Activate</button>` : ''}
+        <td><div class="page-actions">${r.status === 'email_verified' ? html`<button class="btn btn-primary btn-sm" data-act="acct.activate" data-review="${!!r.manual_review}" data-id="${r.id}" data-name="${r.name}">${r.manual_review?'Review domain & activate':'Activate'}</button>` : ''}
           <button class="btn btn-sm" data-act="acct.reject" data-id="${r.id}" data-name="${r.name}">Reject</button></div></td></tr>`)}
     </tbody></table></div>` : empty('No pending registrations', 'Agencies register at /tool.html#/register and verify their administrator email.', '', 'building'))}
     ${card('Agencies', agencies.length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Agency</th><th>Country</th><th>Plan</th><th>Status</th><th>Created</th></tr></thead><tbody>
@@ -426,7 +443,7 @@ function operationsTab(agencyId: string, tab: string,pilot=false): Raw {
       ${projects && !(pilot&&row.status==='draft') && row.status !== 'archived' ? html`<button class="btn btn-sm" data-act="acct.projectStatus"
         data-agency="${agencyId}" data-id="${row.id}" data-active="${row.status === 'active' ? 'yes' : 'no'}">
         ${row.status === 'active' ? 'Put on hold' : 'Activate'}</button>` : ''}
-    </div>`)}</div>` : html`<p>No records yet.</p>`}`, {actions: reload})}`;
+    </div>`)}</div>` : empty('No records yet.',projects?'Projects will appear here after you add a client and define the scope.':'Records will appear here as your team starts work.')}`, {actions: reload})}`;
 }
 
 function agencyAdminPage(me: AccountMe, agency: AgencyAccess, tab: string): Raw {
@@ -435,8 +452,8 @@ function agencyAdminPage(me: AccountMe, agency: AgencyAccess, tab: string): Raw 
   if (section && tab !== 'employees') {
     const title = section[0];
     return html`<div class="page">${pageHeader(title, agency.agencyName)}
-      ${tab === 'overview' ? card('Agency workspace', html`<p>Manage your team, invitations and client access here.</p>
-        <a class="btn" href="${base}/employees">Team</a> <a class="btn" href="${base}/clients">Clients</a>`) : ''}
+      ${tab === 'overview' ? card('Agency workspace', html`<p>Invite your team and manage access for each client.</p>
+        <a class="btn btn-primary" href="${base}/employees">Team</a> <a class="btn" href="${base}/clients">Clients</a>`) : ''}
       ${me.pilot&&(!me.rights||me.rights[agency.agencyId])&&tab==='overview'?liveReport(agency.agencyId,resource):''}
       ${tab === 'settings' ? card('Account access', html`<p>${me.user.email}</p><a class="btn" href="#/account">My access</a>`)
         : tab === 'integrations' ? alertBox('info', 'GA4 and Google Search Console are planned after the core pilot.')
@@ -784,32 +801,13 @@ actions({
     invalidate();
     rerender();
   },
-  'acct.registerResearch': async (el) => {
-    const s = registrationState();
-    s.website = requireText(formValues(el as HTMLFormElement).website, 'Enter your agency website.', 'website');
-    s.researching = true;
-    s.researchError = '';
-    rerender();
-    try {
-      const result = await registrationResearch(s.website);
-      if(s.step!=='website'||s!==ui.view['acct-register'])return;
-      s.website=result.research.sourceUrl;
-      s.research = { ...result.research, logoDataUrl: result.logoDataUrl };
-      s.step = 'details';
-    } catch (error) {
-      s.researchError = `${error instanceof Error ? error.message : 'Website research failed.'} You can enter the details manually.`;
-    } finally {
-      s.researching = false;
-      if(s===ui.view['acct-register']&&(s.step==='website'||s.research))rerender();
-    }
-  },
-  'acct.registerManual': (el) => {
-    const s = registrationState();
-    const website=String(new FormData(el.closest('form')!).get('website')||'').trim();
-    s.website=website&&!website.includes('://')?'https://'+website:website;
-    s.step = 'details';
-    s.research = null;
-    rerender();
+  'acct.registerResearch': el=>beginResearch(el),
+  'acct.registerManual': el=>beginResearch(el,true),
+  'acct.profileContinue': el=>{
+    const s=registrationState();
+    if(s.step!=='profile')return;
+    s.values=Object.fromEntries(new FormData(el.closest('form')!)) as Record<string,string>;
+    s.step='details';rerender();window.scrollTo(0,0);
   },
   'acct.registerRestart': () => {
     ui.view['acct-register'] = undefined;
@@ -821,7 +819,7 @@ actions({
     const v = formValues(form);
     const s = registrationState();
     const administratorEmail = requireText(v.administratorEmail, 'Enter the administrator work email.', 'administratorEmail').toLowerCase();
-    if (!/^https:\/\//i.test(v.website || '')) throw new AppError('Enter the agency website with https://', 'validation', 'website');
+    if(!s.research||v.website!==s.website)throw new AppError('Check the new website before continuing.','validation','website');
     if (!/^[A-Za-z]{3}$/.test((v.currency || '').trim())) throw new AppError('Enter a three-letter currency code, such as INR.', 'validation', 'currency');
     try { new Intl.DateTimeFormat('en', { timeZone: (v.timeZone || '').trim() }); } catch { throw new AppError('Enter a valid time zone, such as Asia/Kolkata.', 'validation', 'timeZone'); }
     checkPasswords(v.password || '', v.confirmPassword || '');
@@ -835,8 +833,7 @@ actions({
           services: (v.services || '').split(',').map((item) => item.trim()).filter(Boolean),
           country: v.country, timeZone: v.timeZone, currency: v.currency,
           administratorName: v.administratorName, administratorEmail, administratorPhone: v.administratorPhone,
-          logoUrl: research ? researchValue(research, 'logoUrl') : '',
-          researchEvidence: research ? { sourceUrl: research.sourceUrl, fetchedAt: research.fetchedAt, reviewedByApplicant: true } : {},
+          manual:research?.business?.manual,profile:s.values,reviewedWebsite:s.website,
         },
       });
       const outcome = await signUpForRegistration(administratorEmail, v.password || '', created.registrationId, appUrl({ registration: created.registrationId }));
@@ -850,10 +847,10 @@ actions({
   'acct.activate': (el) => {
     confirmDialog({
       title: `Activate ${el.dataset.name}?`,
-      body: 'This creates the agency, its trial subscription record and the administrator’s Super Admin membership. The workspace starts empty.',
+      body: (el.dataset.review==='true'?'Confirm you have manually checked this restricted domain and agency ownership. ':'')+'This creates the agency, its trial subscription record and the administrator’s Super Admin membership. The workspace starts empty.',
       confirmLabel: 'Activate agency',
       onConfirm: () => {
-        accountApi('/activate-registration', { method: 'POST', body: { registrationId: el.dataset.id } })
+        accountApi('/activate-registration', { method: 'POST', body: { registrationId: el.dataset.id,domainReviewed:el.dataset.review==='true' } })
           .then(() => { toast('Agency activated.', 'success'); invalidate('owner:'); rerender(); })
           .catch((error) => toast(error instanceof Error ? error.message : 'Activation failed.', 'error'));
       },

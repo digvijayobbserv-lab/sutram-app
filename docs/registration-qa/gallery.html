@@ -1,0 +1,15 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sutram registration review</title>
+<style>body{font:16px system-ui;margin:3vw;background:#eee;color:#141414}section{display:grid;grid-template-columns:1fr 1fr;gap:16px}img{width:100%;display:block;margin:8px 0 25px}a{color:#141414;text-decoration:none}h2{border-top:2px solid #c8102e;padding-top:16px}</style>
+<h1>Sutram registration review</h1><p>Open any capture at full resolution. Account responses are simulated locally. The old profile and administrator form shared one screen.</p>
+<script>
+for(const name of ['login','website','loading','profile','agency','dashboard']){
+document.body.insertAdjacentHTML('beforeend','<h2>'+name+'</h2>')
+for(const size of ['desktop','mobile']){
+const section=document.createElement('section')
+for(const version of ['before','after']){
+const src=version+'/'+size+'-'+name+'.png'
+section.innerHTML+='<a href="'+src+'">'+size+' · '+version+'<img alt="'+name+'" src="'+src+'"></a>'
+}
+document.body.append(section)
+}}
+</script></html>

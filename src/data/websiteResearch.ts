@@ -13,12 +13,28 @@ export async function researchWebsite(url: string): Promise<WebsiteResearchResul
   return readResult(response);
 }
 
-export async function registrationResearch(url:string):Promise<WebsiteResearchResult>{
+export async function registrationResearch(url:string,manual=false,progress=(stage:number)=>{}):Promise<WebsiteResearchResult>{
   const response=await fetch('/api/registration/research',{
     method:'POST',credentials:'omit',cache:'no-store',redirect:'error',
-    headers:{'Content-Type':'application/json','X-Sutram-Registration':'1'},
-    body:JSON.stringify({url}),signal:AbortSignal.timeout(16000)
+    headers:{'Content-Type':'application/json','X-Sutram-Registration':'1',Accept:'application/x-ndjson'},
+    body:JSON.stringify({url,manual}),signal:AbortSignal.timeout(80000)
   });
+  if(response.headers.get('content-type')?.includes('ndjson')&&response.body){
+    const reader=response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let raw='';
+    for(;;){
+      const {value,done}=await reader.read();
+      if(done)throw Error('Research interrupted. Please retry.');
+      raw+=value;
+      const lines=raw.split('\n');raw=lines.pop()!;
+      for(const line of lines){
+        const item=JSON.parse(line);
+        if(item.error)throw Error(item.error);
+        if(item.research)return readResult(Response.json(item));
+        if(Number.isInteger(item.stage))progress(item.stage);
+      }
+    }
+  }
   return readResult(response);
 }
 

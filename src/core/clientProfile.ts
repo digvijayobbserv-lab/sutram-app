@@ -9,6 +9,7 @@ export interface Competitor {
 }
 
 export interface ClientProfile {
+  business?: import('./businessWebsite.ts').Profile;
   sourceUrl: string;
   fetchedAt: string;
   /** 'ai' when Claude read the page; 'page' when only page metadata and structured data were used. */

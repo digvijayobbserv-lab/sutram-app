@@ -6,7 +6,7 @@ const origin='https://sutram.example';
 const request=(body:any,headers:Record<string,string>={})=>new Request(origin+'/api/registration/research',{
   method:'POST',headers:{origin,'content-type':'application/json','x-sutram-registration':'1',...headers},body:JSON.stringify(body)
 });
-const page={url:'https://example.com/',html:'<meta property="og:site_name" content="Sample Studio"><title>Sample Studio</title><p>Digital marketing agency in India. SEO and branding.</p><script>private content</script><p>Copyright 2026 Sample Studio LLC</p>'};
+const page={url:'https://example.com/',html:'<meta property="og:site_name" content="Sample Studio"><title>Sample Studio</title><p>We are a digital marketing agency headquartered in Mumbai, India. We offer SEO and branding.</p><script>private content</script><p>Copyright 2026 Sample Studio LLC</p>'};
 
 test('registration suggests editable public facts with sources and no contact or credential fields populated',async()=>{
  const handle=registrationResearch(async()=>page);
@@ -15,7 +15,7 @@ test('registration suggests editable public facts with sources and no contact or
  const {research:r}=await res.json();
  assert.equal(r.brandName.value,'Sample Studio');
  assert.equal(r.legalName.value,'Sample Studio LLC');
- assert.equal(r.country.sourceQuote,'India');
+ assert.match(r.country.sourceQuote,/India/);
  assert.deepEqual(r.services.value,['SEO','branding']);
  assert.equal(r.sourceUrl,page.url);
  assert.equal(r.officialEmail.value,null);

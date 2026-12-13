@@ -2,6 +2,10 @@
 // agency/client membership, then uses the service role for account administration.
 // Operational queries and commands always carry the caller's JWT. The service-role
 // key never leaves this module; the browser receives only the public URL and anon key.
+import {homepage,validateForRegistration} from './registrationResearch.ts';
+import {domainKey,factLabels,WebsiteError} from '../src/core/businessWebsite.ts';
+import {normalizeServices} from './businessProfile.ts';
+
 import { operations } from './operations.ts';
 
 type AccountEnv = Record<string, string | undefined>;
@@ -35,10 +39,6 @@ function validWebsite(value: string): boolean {
   } catch {
     return false;
   }
-}
-
-function canonicalWebsite(value: string): string {
-  return new URL(value).origin.toLowerCase();
 }
 
 function objectValue(value: unknown): Record<string, unknown> {
@@ -101,6 +101,7 @@ class DbError extends Error {
 export function createAccountHandler(
   env: AccountEnv = process.env,
   requestFetch: Fetcher = fetch,
+  assess: (site:URL,manual:boolean)=>Promise<{manualReviewRequired:boolean;business:unknown}> = validateForRegistration,
 ) {
   const recent = new Map<string, number[]>();
   const baseUrl = (env.SUPABASE_URL || env.NEXT_PUBLIC_SUPABASE_URL || '').replace(/\/+$/, '');
@@ -330,8 +331,12 @@ export function createAccountHandler(
     if (body instanceof Response) return body;
     const name = text(body.name, 160);
     const legalName = text(body.legalName, 200);
-    const websiteInput = text(body.website, 500);
-    const website = validWebsite(websiteInput) ? canonicalWebsite(websiteInput) : '';
+    let site:URL;
+    try{site=homepage(body.website);}
+    catch(e){return getError(400,e instanceof WebsiteError?e.message:'Check your website.');}
+    const host=domainKey(site.hostname);
+    const website='https://'+host;
+    if(body.reviewedWebsite && body.reviewedWebsite!==site.href)return getError(400,'Website changed. Check the new domain first.');
     const country = text(body.country, 100);
     const timeZone = text(body.timeZone, 80);
     const currency = text(body.currency, 3).toUpperCase();
@@ -346,19 +351,27 @@ export function createAccountHandler(
       ? body.services.filter((item): item is string => typeof item === 'string').map((item) => item.trim().slice(0, 100)).filter(Boolean).slice(0, 30)
       : [];
     try {
+      const evidence=await assess(site,body.manual===true).catch(e=>getError(422,e instanceof WebsiteError?e.message:'Website validation failed. Please retry.'));
+      if(evidence instanceof Response)return evidence;
+      if(evidence.manualReviewRequired&&body.manual!==true)return getError(422,'Automated access is restricted. Restart using manual entry for domain review.');
+      const supplied=objectValue(body.profile);
+      const confirmed=Object.fromEntries(Object.keys(factLabels).map(key=>[key,text(supplied[key],800)]).filter(([,v])=>v));
+      Object.assign(confirmed,{brandName:name,legalName,country,industry:text(body.industry,120),services:normalizeServices(services).join(', ')});
       // Release unverified requests that have expired, so they no longer reserve a website or email.
       if (!(env.SUTRAM_ENVIRONMENT==='staging' && env.SUTRAM_SYNTHETIC_RUN==='1')) await write(
         `agency_registration_requests?status=eq.awaiting_email&expires_at=lt.${encodeURIComponent(new Date().toISOString())}`,
         'PATCH', { status: 'expired', updated_at: new Date().toISOString() }, 'return=minimal',
       );
-      const existing = await rows(`agencies?website=eq.${encodeURIComponent(website)}&select=id&limit=1`);
-      if (existing.length) return getError(409, 'An agency or registration already uses these details.');
+      const domains=inList([website,website+'/', 'https://www.'+host,'https://www.'+host+'/']);
+      const existing=await rows(`agencies?website=${domains}&select=id&limit=1`);
+      const pending=existing.length?[]:await rows(`agency_registration_requests?website=${domains}&status=in.(awaiting_email,email_verified)&select=id&limit=1`);
+      if(existing.length||pending.length)return getError(409,'An agency or registration already uses these details.');
       const created = await write('agency_registration_requests', 'POST', {
-        name, legal_name: legalName, website, industry: text(body.industry, 120), services,
-        public_contact: objectValue(body.publicContact), country, time_zone: timeZone, currency,
+        name, legal_name: legalName, website, industry: text(body.industry, 120), services:normalizeServices(services),
+        public_contact: confirmed, country, time_zone: timeZone, currency,
         logo_url: text(body.logoUrl, 1000), administrator_name: administratorName,
         administrator_email: administratorEmail, administrator_phone: administratorPhone,
-        research_evidence: objectValue(body.researchEvidence), status: 'awaiting_email',
+        research_evidence: {...evidence,sourceUrl:site.href,checkedAt:new Date().toISOString(),applicant:{status:'User confirmed',values:confirmed}}, status: 'awaiting_email',
         expires_at: new Date(Date.now() + REGISTRATION_TTL_MS).toISOString(),
       });
       if (!created[0]?.id) return getError(503, 'Registration could not be saved.');
@@ -682,7 +695,7 @@ export function createAccountHandler(
       if (owner instanceof Response) return owner;
       try {
         const agencies = await rows('agencies?select=*&order=created_at.desc');
-        const registrations = await rows('agency_registration_requests?select=id,name,legal_name,website,industry,country,time_zone,currency,administrator_name,administrator_email,status,rejection_reason,expires_at,created_at&order=created_at.desc');
+        const registrations = await rows('agency_registration_requests?select=id,name,legal_name,website,industry,country,time_zone,currency,manual_review:research_evidence->manualReviewRequired,administrator_name,administrator_email,status,rejection_reason,expires_at,created_at&order=created_at.desc');
         const subscriptions = await rows('platform_subscriptions?select=*&order=updated_at.desc');
         return response(200, { agencies, registrations, subscriptions });
       } catch {
@@ -698,6 +711,8 @@ export function createAccountHandler(
       const registrationId = text(body.registrationId, 50);
       if (!UUID.test(registrationId)) return getError(400, 'A valid registration ID is required.');
       try {
+        const [registration]=await rows(`agency_registration_requests?id=eq.${registrationId}&select=manual_review:research_evidence->manualReviewRequired`);
+        if(registration?.manual_review && body.domainReviewed!==true)return getError(409,'Complete the manual domain review first.');
         const result = await supabase('/rest/v1/rpc/activate_agency_registration', {
           method: 'POST', body: JSON.stringify({ p_registration_id: registrationId }),
         });

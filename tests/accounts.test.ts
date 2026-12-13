@@ -90,7 +90,7 @@ test('local mode reports local and does not require Supabase', async () => {
 
 test('agency registration rejects invalid or non-HTTPS websites before database access', async () => {
   const { fetcher, calls } = fakeSupabase(() => jsonResponse(201, [{ id: 'registration-id' }]));
-  const handler = createAccountHandler(env, fetcher);
+  const handler = createAccountHandler(env, fetcher,async()=>({manualReviewRequired:false,business:{}}));
   const res = await handler.handle(request('/api/accounts/registrations', 'POST', {
     name: 'Acme', legalName: 'Acme Ltd', website: 'http://example.test',
     country: 'IN', timeZone: 'Asia/Kolkata', currency: 'INR',
@@ -107,15 +107,15 @@ test('agency registration releases expired requests, then stores reviewed detail
       assert.equal(JSON.parse(String(init?.body)).status, 'expired');
       return new Response(null, { status: 204 });
     }
-    if (url.includes('/agencies?website=eq.')) return jsonResponse(200, []);
+    if (url.includes('?website=in.')) return jsonResponse(200, []);
     if (method === 'POST' && url.endsWith('/rest/v1/agency_registration_requests')) {
       saved = JSON.parse(String(init?.body));
       return jsonResponse(201, [{ id: 'b98d87c0-7b77-4f2e-a17c-2298098fce64' }]);
     }
   });
-  const handler = createAccountHandler(env, fetcher);
+  const handler = createAccountHandler(env, fetcher,async()=>({manualReviewRequired:false,business:{}}));
   const res = await handler.handle(request('/api/accounts/registrations', 'POST', {
-    name: 'Acme', legalName: 'Acme Ltd', website: 'https://example.test',
+    name: 'Acme', legalName: 'Acme Ltd', website: 'https://acme.com',
     country: 'IN', timeZone: 'Asia/Kolkata', currency: 'inr',
     administratorName: 'Admin', administratorEmail: 'ADMIN@example.test',
     services: ['SEO', 2], researchEvidence: { source: 'reviewed' },
@@ -133,16 +133,42 @@ test('agency registration releases expired requests, then stores reviewed detail
 test('agency registration is refused when an active agency already uses the website', async () => {
   const { fetcher, calls } = fakeSupabase((url, _init, method) => {
     if (method === 'PATCH') return new Response(null, { status: 204 });
-    if (url.includes('/agencies?website=eq.')) return jsonResponse(200, [{ id: AGENCY }]);
+    if (url.includes('/agencies?website=in.')) return jsonResponse(200, [{ id: AGENCY }]);
   });
-  const handler = createAccountHandler(env, fetcher);
+  const handler = createAccountHandler(env, fetcher,async()=>({manualReviewRequired:false,business:{}}));
   const res = await handler.handle(request('/api/accounts/registrations', 'POST', {
-    name: 'Copy', legalName: 'Copy Ltd', website: 'https://example.test/about',
+    name: 'Copy', legalName: 'Copy Ltd', website: 'www.acme.com',
     country: 'IN', timeZone: 'Asia/Kolkata', currency: 'INR',
     administratorName: 'Admin', administratorEmail: 'admin@example.test',
   }, ''));
   assert.equal(res.status, 409);
   assert.equal(calls.some((call) => call.method === 'POST'), false);
+});
+
+test('restricted domains need manual entry and explicit owner review, stale and forged evidence rejected',async()=>{
+ const id='b98d87c0-7b77-4f2e-a17c-2298098fce64';
+ let record:any;
+ const {fetcher,calls}=fakeSupabase((url,init,method)=>{
+   if(method==='PATCH')return new Response(null,{status:204});
+   if(url.includes('?website=in.'))return jsonResponse(200,[]);
+   if(url.includes('?id=eq.'+id+'&select=manual_review'))return jsonResponse(200,[{manual_review:true}]);
+   if(url.endsWith('/agency_registration_requests')&&method==='POST'){
+     record=JSON.parse(String(init?.body));return jsonResponse(201,[{id}]);
+   }
+ },{owner:true});
+ const handler=createAccountHandler(env,fetcher,async()=>({manualReviewRequired:true,business:{}}));
+ const data={name:'Acme',legalName:'Acme Inc',website:'www.acme.com',country:'US',timeZone:'UTC',currency:'USD',
+   administratorName:'Manager',administratorEmail:'manager@example.test',researchEvidence:{manualReviewRequired:false}};
+ const send=(extra:object)=>handler.handle(request('/api/accounts/registrations','POST',{...data,...extra},''));
+ assert.equal((await send({reviewedWebsite:'https://other.com/',manual:true})).status,400);
+ assert.equal((await send({})).status,422);
+ assert.equal(calls.length,0);
+ assert.equal((await send({manual:true})).status,201);
+ assert.equal(record.website,'https://acme.com');
+ assert.equal(record.research_evidence.manualReviewRequired,true);
+ assert.equal(record.research_evidence.applicant.status,'User confirmed');
+ assert.equal((await handler.handle(request('/api/accounts/activate-registration','POST',{registrationId:id}))).status,409);
+ assert.equal(calls.some(c=>c.url.includes('/rpc/activate_agency_registration')),false);
 });
 
 test('registration claim and invitation acceptance run as the signed-in user, never with the service key', async () => {

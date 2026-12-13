@@ -15,7 +15,7 @@ export interface LlmClient {
   /** Human label for the UI, e.g. "Google Gemini · gemini-3.5-flash". */
   label: (model: string) => string;
   /** fast: prefer the quickest models (short website tasks); default prefers accuracy. */
-  json<T>(system: string, docs: AiDoc[], prompt: string, schema: object, opts?: { fast?: boolean }): Promise<{ data: T; model: string }>;
+  json<T>(system: string, docs: AiDoc[], prompt: string, schema: object, opts?: { fast?: boolean; bounded?:boolean }): Promise<{ data: T; model: string }>;
   /** Anthropic only: the raw SDK client (used for its web search tool). */
   raw?: Anthropic;
 }
@@ -41,14 +41,14 @@ export function geminiModels(env = process.env): string[] {
 
 function geminiClient(key: string, fetcher: typeof fetch = fetch): LlmClient {
   const models = geminiModels();
-  async function call(model: string, body: unknown) {
+  async function call(model: string, body: unknown, bounded=false) {
     let res: Response;
     try {
       res = await fetcher(`${GEMINI_BASE}/${model}:generateContent`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(120_000),
+        signal: AbortSignal.timeout(bounded?9000:120_000),
       });
     } catch {
       throw new AiProviderError('Gemini could not be reached.', 503, 'network');
@@ -72,7 +72,7 @@ function geminiClient(key: string, fetcher: typeof fetch = fetch): LlmClient {
   return {
     provider: 'gemini',
     label: (model) => `${PROVIDER_LABEL.gemini} · ${model}`,
-    async json<T>(system: string, docs: AiDoc[], prompt: string, schema: object, opts: { fast?: boolean } = {}) {
+    async json<T>(system: string, docs: AiDoc[], prompt: string, schema: object, opts: { fast?: boolean; bounded?:boolean } = {}) {
       const order = opts.fast ? [...new Set([...FAST_GEMINI, ...models])] : models;
       const parts: unknown[] = [];
       for (const d of docs) {
@@ -83,7 +83,7 @@ function geminiClient(key: string, fetcher: typeof fetch = fetch): LlmClient {
       const body = {
         system_instruction: { parts: [{ text: system }] },
         contents: [{ role: 'user', parts }],
-        generationConfig: { responseMimeType: 'application/json', responseJsonSchema: schema, maxOutputTokens: 32_768 },
+        generationConfig: { responseMimeType: 'application/json', responseJsonSchema: schema, maxOutputTokens: opts.bounded?1600:32_768 },
       };
       let last: unknown;
       // Try the preferred model, then the next one when a model is busy, out of quota or retired.
@@ -91,12 +91,12 @@ function geminiClient(key: string, fetcher: typeof fetch = fetch): LlmClient {
       for (const model of order) {
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
-            const text = await call(model, body);
+            const text = await call(model, body,opts.bounded);
             try { return { data: JSON.parse(text) as T, model }; }
             catch { throw new AiProviderError('Gemini returned unreadable output.', 502, 'bad_output'); }
           } catch (e) {
             last = e;
-            if (!(e instanceof AiProviderError) || !['quota', 'busy', 'other', 'bad_output'].includes(e.kind)) throw e;
+            if (opts.bounded || !(e instanceof AiProviderError) || !['quota', 'busy', 'other', 'bad_output'].includes(e.kind)) throw e;
             if (e.kind !== 'busy') break;
             await new Promise((r) => setTimeout(r, 1500));
           }
