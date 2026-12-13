@@ -39,7 +39,7 @@ export function panel(a:string,tab:string,resource:any,invalidate:any) {
     ${input('projects','Project cap (blank uses plan)',s.projects,'number')}
     ${input('paid','Paid client cap',s.paid,'number')}
     ${input('until','Trial end or extension (inclusive)',s.until,'date')}
-    ${modules.map(m=>check(m,m,s.modules?.includes(m)??true))}
+    ${modules.map(m=>check('module_'+m,m,s.modules?.includes(m)??true))}
     ${formError()}<button class="btn">Save access</button></form></details>`;
   const usage=html`<p>${s.used} / ${s.clients??'unlimited'} active clients
     ${s.clients!=null&&s.used>=s.clients?' · Upgrade or request additional capacity to add another client.':''}
@@ -260,7 +260,7 @@ actions({
   'pilot.settings':async el=>{
     const a=el.dataset.agency!,v=Object.fromEntries(new FormData(el as HTMLFormElement));
     await call(a,'configure',{enabled:!!v.enabled,pilot:!!v.pilot,status:v.status,projects:v.projects||null,
-      paid:v.paid||null,until:v.until||null,modules:modules.filter(m=>v[m])});
+      paid:v.paid||null,until:v.until||null,modules:modules.filter(m=>v['module_'+m])});
     toast('Access saved.','success');
     reload(a);
   },
