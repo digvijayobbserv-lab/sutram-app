@@ -2,6 +2,7 @@
 // SUTRAM_AUTH_MODE=production. The local rehearsal app is untouched and used otherwise.
 //
 // The staging pilot uses authenticated repositories.
+import {liveReport} from './liveInsights.ts';
 import {liveFinance} from './liveFinance.ts';
 import {panel,clearPilot,reviewButton,reviewing} from './pilot.ts';
 import { html, raw, cx } from '../ui/html.ts';
@@ -29,6 +30,7 @@ interface ClientAccess { agencyId: string; agencyName: string; agencyStatus: str
 interface PendingInvitation { id: string; agencyId: string; agencyName: string; inviteType: string; clientName: string; role: string; expiresAt: string }
 export interface AccountMe {
   pilot?:boolean;
+  taskAssignment?:boolean;
   user: { id: string; email: string };
   profile: { name: string; phone: string; active: boolean } | null;
   platformOwner: boolean;
@@ -177,7 +179,7 @@ function loginPage(portal: Portal): Raw {
         <h2>${s.portal === 'owner' ? 'Product Owner sign-in' : 'Sign in to Sutram'}</h2>
         ${continueState.message ? alertBox('info', continueState.message) : ''}
         ${s.portal === 'owner' ? '' : html`<div class="login-entry-points" role="group" aria-label="Sign-in type">
-          ${entries.map(([id, label, ic]) => html`<button type="button" class="${cx('login-entry', s.portal === id && 'active')}" aria-pressed="${s.portal === id}" data-act="acct.portal" data-value="${id}">${icon(ic, 16)}<span>${label}</span></button>`)}
+          ${entries.map(([id, label, ic]) => html`<button type="button" class="${cx('login-entry', s.portal === id && 'active')}" aria-pressed="${String(s.portal === id)}" data-act="acct.portal" data-value="${id}">${icon(ic, 16)}<span>${label}</span></button>`)}
         </div>`}
         ${field({ label: 'Official work email', name: 'email', type: 'email', value: s.email, required: true, placeholder: 'you@company.com', autofocus: true })}
         ${field({ label: 'Password', name: 'password', type: 'password', required: true })}
@@ -333,10 +335,11 @@ function homePage(me: AccountMe): Raw {
     ${activeAgencies.length ? card('Agency access', html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Agency</th><th>Role</th><th>Department</th><th>Status</th><th></th></tr></thead><tbody>
       ${activeAgencies.map((a) => html`<tr><td class="strong">${a.agencyName}</td><td>${roleLabel(a.role)}</td><td>${a.department || '—'}</td><td>${statusBadge(a.agencyStatus)}</td>
         <td>${a.role === 'super_admin' && a.agencyStatus === 'Active' ? html`<a class="btn btn-sm" href="#/agency/${a.agencyId}/overview">Open workspace</a> <a class="btn btn-sm" href="#/agency/${a.agencyId}/employees">Manage team</a>` : ''}
+        ${taskAccess(me,a.agencyId)?.role==='finance_exec'?html`<a class="btn" href="#/agency/${a.agencyId}/finance">Finance</a>`:''}
         ${taskAccess(me,a.agencyId)?html`<a class="btn btn-sm" href="#/agency/${a.agencyId}/my-tasks">My Tasks</a>`:''}</td></tr>`)}
     </tbody></table></div>`) : ''}
     ${activeClients.length ? card('Client portal access', html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Company</th><th>Agency</th><th>Role</th><th>Status</th></tr></thead><tbody>
-      ${activeClients.map((c) => html`<tr><td class="strong">${c.clientName}</td><td>${c.agencyName}</td><td>${roleLabel(c.role)}</td><td>${statusBadge(c.clientStatus || c.status)}</td></tr>`)}
+      ${activeClients.map((c) => html`<tr><td class="strong">${c.clientName}</td><td>${c.agencyName}</td><td>${roleLabel(c.role)}</td><td>${statusBadge(c.clientStatus || c.status)}${me.pilot?html`<a class="btn" href="#/portal/${c.agencyId}/${c.clientId}">Client records</a>`:''}</td></tr>`)}
     </tbody></table></div>`) : ''}
     ${nothing ? empty('No workspace access yet', 'If you registered an agency, Sutram activates it after review. Employees and clients receive access when their agency sends an invitation.', '', 'user') : ''}
   </div>`;
@@ -422,6 +425,7 @@ function agencyAdminPage(me: AccountMe, agency: AgencyAccess, tab: string): Raw 
     return html`<div class="page">${pageHeader(title, agency.agencyName)}
       ${tab === 'overview' ? card('Agency workspace', html`<p>Manage your team, invitations and client access here.</p>
         <a class="btn" href="${base}/employees">Team</a> <a class="btn" href="${base}/clients">Clients</a>`) : ''}
+      ${me.pilot&&tab==='overview'?liveReport(agency.agencyId,resource):''}
       ${tab === 'settings' ? card('Account access', html`<p>${me.user.email}</p><a class="btn" href="#/account">My access</a>`)
         : tab === 'integrations' ? alertBox('info', 'GA4 and Google Search Console are planned after the core pilot.')
         : me.pilot && tab==='finance' ? liveFinance(agency.agencyId,resource)
@@ -563,6 +567,12 @@ export function accountView(route: Route): { page: Raw; title: string } {
   if (section === 'platform' && me.platformOwner) {
     page = agencyMasterPage(me.pilot);
     title = 'Agency Master';
+  } else if(section==='portal'&&cfg.operations&&me.pilot&&id&&tab&&me.clients.some(c=>c.agencyId===id&&c.clientId===tab&&c.status==='active'&&c.clientStatus==='Active'&&c.agencyStatus==='Active')){
+    title='Client portal';
+    page=html`<div class="page">${liveReport(id,resource,tab)}</div>`;
+  } else if(section==='agency'&&id&&tab==='finance'&&cfg.operations&&taskAccess(me,id)?.role==='finance_exec'){
+    title='Finance';
+    page=html`<div class="page">${liveFinance(id,resource)}</div>`;
   } else if (section==='agency' && id && tab==='my-tasks' && cfg.operations && taskAccess(me,id)) {
     const prefix='agency:'+id+':operations:live:';
     const result=resource(prefix+me.user.id,()=>taskRows(me,id,async()=>

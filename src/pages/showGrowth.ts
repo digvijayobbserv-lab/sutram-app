@@ -75,7 +75,7 @@ export async function grow(s:any,p:any,btn:HTMLButtonElement){
     const g=p.growth;
     delete g.intro;
     try{
-      const response=await fetch('/api/show-pitch',{method:'POST',headers:{'Content-Type':'application/json'},
+      const response=await fetch('/api/show-pitch',{method:'POST',headers:{'Content-Type':'application/json','X-Sutram-Agency':'show-'+s.scenario,'X-Sutram-Role':s.role==='Owner'?'super_admin':s.role==='Manager'?'account_manager':'project_manager'},
         body:JSON.stringify({service:g.service,type}),signal:AbortSignal.timeout(20000)});
       if(!response.ok)return;
       const {pitch}=await response.json();

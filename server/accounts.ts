@@ -303,6 +303,7 @@ export function createAccountHandler(
       user: { id: user.id, email: user.email },
       profile: profiles[0] ? { name: profiles[0].name, phone: profiles[0].phone, active: profiles[0].active !== false } : null,
       platformOwner: owner, ...(pilot(user.id)?{pilot:true}:{}),
+      ...(taskAssignment(user.id)?{taskAssignment:true}:{}),
       agencies: agencyRows.map((row) => ({
         agencyId: row.agency_id, agencyName: agency(row.agency_id)?.name || '', agencyStatus: agency(row.agency_id)?.status || '',
         logoUrl: agency(row.agency_id)?.logo_url || '', role: row.role, department: row.department, status: row.status,
@@ -511,6 +512,10 @@ export function createAccountHandler(
       && !!env.SUTRAM_PILOT_USERS?.split(',').map(v=>v.trim()).includes(id);
   }
 
+  function taskAssignment(id:string) {
+    return pilot(id) && env.SUTRAM_TASK_ASSIGNMENT==='enabled';
+  }
+
   async function handle(req: Request): Promise<Response> {
     const url = new URL(req.url);
     const pathname = url.pathname.replace(/\/+$/, '');
@@ -522,6 +527,20 @@ export function createAccountHandler(
         ...(env.SUTRAM_OPERATIONS === 'enabled' ? { operations: true } : {}) });
     }
     if (!configured()) return getError(503, 'Supabase account services are not configured on this server.');
+
+    if (pathname === '/api/accounts/task-assignment' && req.method==='POST') {
+      try {
+        const user=await requireUser(req);
+        if(user instanceof Response) return user;
+        if(!taskAssignment(user.id)) return getError(403,'Task assignment unavailable.');
+        const body=await readBody(req,2048);
+        if(body instanceof Response) return body;
+        const {a,p,task,member,previous}=body;
+        if(![a,p,task,member,...(previous===null?[]:[previous])].every(v=>typeof v==='string'&&UUID.test(v))
+          ||member===previous) return getError(400,'Check the task and employee references.');
+        return await rpcAsUser(user,'assign_reviewed_task',{a,p,task,member,previous});
+      } catch { return getError(503,'Task assignment unavailable.'); }
+    }
 
     if (pathname === '/api/accounts/pilot' && req.method==='POST') {
       try {

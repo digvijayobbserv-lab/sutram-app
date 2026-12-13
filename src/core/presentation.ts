@@ -40,15 +40,23 @@ export function activate(s:any,p:any){
 export function performance(p:any,from:string,to:string){
   const entries=[...p.history,...p.tasks.filter((t:any)=>t.deliverable&&t.state==='approved'&&t.verifiedOn)
     .map((t:any)=>({date:t.verifiedOn,item:t.deliverable,qty:t.qty,verified:true}))].filter(r=>r.verified&&r.date>=from&&r.date<=to);
-  const rows=p.services.flatMap((v:any)=>v.items.map((item:any)=>{
+  const scopes=p.amendment?.priorScope?[...p.amendment.priorScope,...p.services]:p.services;
+  const sources=new Map<string,any>();
+  for(const service of scopes)for(const item of service.items)sources.set(service.service+'/'+item.name,{service,item});
+  const rows=[...sources.values()].map(({service,item})=>{
     let expected=0;
     for(let m=monthOf(from);m<=monthOf(to);m=addMonths(m,1)){
       const start=[from,p.start,m+'-01'].sort().at(-1)!,end=[to,p.end,monthEnd(m)].sort()[0];
-      if(start<=end)expected+=item.qty*(1+daysBetween(start,end))/(1+daysBetween(m+'-01',monthEnd(m)));
+      const quantity=(list:any[])=>list.find(v=>v.service===service.service)?.items.find(x=>x.name===item.name)?.qty||0;
+      if(start<=end){
+        const days=1+daysBetween(start,end);
+        const old=p.amendment?.priorScope?Math.min(days,Math.max(0,daysBetween(start,p.amendment.effective))):0;
+        expected+=((old?quantity(p.amendment.priorScope)*old:0)+quantity(p.services)*(days-old))/(1+daysBetween(m+'-01',monthEnd(m)));
+      }
     }
     const matching=entries.filter(e=>e.item===item.name);
     return {item:item.name,expected:Math.floor(expected+1e-8),actual:matching.length?matching.reduce((n,r)=>n+r.qty,0):null};
-  }));
+  });
   const late=p.tasks.filter((t:any)=>t.due<to&&t.due>=from&&(!t.verifiedOn||t.verifiedOn>to));
   const behind=rows.some((r:any)=>r.actual!==null&&r.actual<r.expected);
   const missing=rows.some((r:any)=>r.expected>0&&r.actual===null);
@@ -60,4 +68,17 @@ export function comparisons(s:any,p:any){
   return [['Selected',s.from,s.to],['Last 7 days',week,s.to],['Prior 7 days',addDays(week,-7),addDays(week,-1)],
     ['Month to date',month+'-01',s.to],['Previous month',prev+'-01',monthEnd(prev)]]
     .map(([label,start,end])=>({label,start,end,...performance(p,start,end)}));
+}
+
+export function sample(id:string){
+  if(!Object.hasOwn(scenarios,id)) throw Error('Unknown fixture');
+  const c=scenarios[id as keyof typeof scenarios];
+  return ['SYNTHETIC CONTRACT FOR REHEARSAL ONLY', 'Client '+c.name,
+    'Effective '+(id==='search'?'2026-12-13':'2026-10-01')+'. Ends '+(id==='books'?'2026-12-31':'2027-12-31')+'.',
+    'Services '+c.services.join(', '),
+    'Monthly commitments '+c.qty[0]+' '+(id==='search'?'articles':'threads')+' and '+c.qty[1]+' '+(id==='search'?'GEO briefs':'comments')+'.',
+    'Monthly retainer INR '+c.fee/100+'. Setup INR '+c.setup/100+'. GST 18%. TDS 5%.',
+    'Billing '+c.model+(c.model==='split'?' 50% advance and 50% after report acceptance':'')+'. Payment within 7 days.',
+    'Agency supplies work and evidence. Client approval required before release.',
+    'Synthetic signature for training only.'].join('\n');
 }

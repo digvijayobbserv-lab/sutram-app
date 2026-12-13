@@ -12,6 +12,7 @@ const envFile = join(root, '..', '.env');
 // Environment variables that are already set win over .env, so this override sticks.
 if (process.argv.includes('--rehearsal')) process.env.SUTRAM_AUTH_MODE = 'local';
 if (typeof process.loadEnvFile === 'function' && existsSync(envFile)) process.loadEnvFile(envFile);
+const presentation=process.argv.includes('--presentation');
 const portArg = process.argv.slice(2).find((a) => /^\d+$/.test(a));
 const port = Number(portArg || process.env.PORT || 5173);
 // Production account mode calls Supabase Auth from the browser; allow exactly that origin.
@@ -60,6 +61,20 @@ async function handleApi(req, res, url) {
     res.writeHead(status, { ...securityHeaders, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify(body));
   };
+  if (presentation) {
+    if(!['/api/show-contract','/api/show-advice','/api/show-pitch'].includes(url.pathname)||
+      req.method!=='POST'||req.headers.origin!=='http://127.0.0.1:'+port||
+      !req.headers['content-type']?.startsWith('application/json'))return send(403,{});
+    const gate=await guardAi(req,'onboard');
+    if(!gate.ok)return send(gate.status,{});
+    try {
+      let raw='';
+      for await(const chunk of req){raw+=chunk;if(raw.length>3000)return send(413,{});}
+      const mod=await import('../server/presentation.ts');
+      return send(200,await mod.showcase(url.pathname,JSON.parse(raw)));
+    }catch{return send(422,{});}
+    finally{gate.release();}
+  }
   const isSow = url.pathname === '/api/ai/sow-extract';
   const isResearch = url.pathname === '/api/ai/website-research';
   const isOnboard = url.pathname === '/api/ai/onboard-analyze';
@@ -173,6 +188,16 @@ async function qaGateRun(req, res) {
 createServer(async (req, res) => {
   try {
     const url = new URL(req.url || '/', 'http://localhost');
+    if(presentation){
+      if(!process.argv.includes('--rehearsal')||req.headers.host!=='127.0.0.1:'+port){res.writeHead(403).end();return;}
+      if(url.pathname==='/show'){
+        const page=(await readFile(join(root,'tool.html'),'utf8')).replace('/js/app/main.js','/js/app/presentation.js');
+        res.writeHead(200,{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store',
+          'Content-Security-Policy':"default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; connect-src 'self'"});
+        return res.end(page);
+      }
+      if(!url.pathname.startsWith('/api/show-')&&!/^\/(js\/|assets\/|styles\.css$)/.test(url.pathname)){res.writeHead(404).end();return;}
+    }
     if (url.pathname === '/api/qa-gate') { await qaGateRoute(req, res); return; }
     if (url.pathname.startsWith('/api/')) return await handleApi(req, res, url);
     if (req.method === 'POST') { res.writeHead(503, {'Content-Type':'text/plain; charset=utf-8'}).end('Contact submission is not enabled locally. Deploy to Netlify and enable Forms.'); return; }

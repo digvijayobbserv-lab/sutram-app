@@ -1,0 +1,108 @@
+// Loopback only. No credentials, email delivery, hosted mutations or bank connections.
+import {chromium} from 'playwright-core';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+const browser=await chromium.launch({executablePath:process.env.EDGE_PATH||'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',headless:true});
+const page=await browser.newPage();
+const site='http://127.0.0.1:5210',show='http://127.0.0.1:5211/show';
+page.setDefaultTimeout(8000);
+const errors=[];
+page.on('pageerror',e=>errors.push(e.name));
+const see=async text=>page.getByText(text).first().waitFor();
+const hit=async selector=>page.locator(selector).first().click();
+const press=k=>hit('[data-show="'+k+'"]');
+const tab=name=>press('tab:'+name);
+const role=r=>page.selectOption('#role',r);
+const project=p=>page.selectOption('#project',p);
+const body=()=>page.locator('body').innerText();
+async function download(selector){
+  const wait=page.waitForEvent('download');
+  await hit(selector);
+  const file=await wait;
+  const bytes=await readFile(await file.path());
+  assert.equal(bytes.subarray(0,4).toString(),'%PDF');
+  return {name:file.suggestedFilename(),mimeType:'application/pdf',buffer:bytes};
+}
+async function onboard(){
+  await tab('Onboard');
+  await press('analyze');
+  await page.locator('#confirm').waitFor({timeout:60000});
+  console.log('Contract',/Gemini recommendation/.test(await body())?'live priorities':'fallback');
+  await page.check('#confirm');await press('activate');
+  await see('Approve automatic allocation');
+}
+try{
+  await page.goto(site);
+  await see('Start Free Trial');
+  await page.getByText('Start Free Trial').first().click();
+  await page.waitForURL(/#\/register/);
+  await page.waitForSelector('[data-act="acct.registerManual"]');
+  await page.goto(site+'/tool.html#/login');
+  await hit('[data-act="acct.portal"][data-value=client]');
+  await page.waitForSelector('[data-value=client][aria-pressed="true"]');
+  await page.goto(site+'/tool.html#/product-owner/login');
+  await see('Product Owner sign-in');
+  assert.equal((await page.request.get(site+'/show')).status(),404);
+  assert.equal((await page.request.get('http://127.0.0.1:5211/api/accounts/config')).status(),404);
+  console.log('PASS public registration, login routes and server separation');
+  await page.goto(show+'?trial');await see('Empty workspace');await onboard();
+  await tab('Onboard');await press('analyze');await see('Client limit reached');
+  await press('reset');await see('Empty workspace');
+  console.log('PASS commercial cap and reset');
+  await page.goto(show+'?pilot');await see('2 / 3 active clients');
+  await press('advice');
+  await page.getByText(/Live Gemini recommendation|Rules fallback/).first().waitFor({timeout:60000});
+  console.log('Recovery',/Live Gemini recommendation/.test(await body())?'live':'fallback');
+  await tab('Execution');await hit('[data-d=allocate]');await role('Employee');
+  await hit('[data-d=submit]');await role('COD');
+  await page.locator('form:has([data-d=reject]) [name=note]').first().fill('Synthetic revision');
+  await hit('[data-d=reject]');await role('Employee');await see('Synthetic revision');
+  await hit('[data-d=submit]');await role('COD');await hit('[data-d=verify]');
+  await role('Client');await hit('[data-d=accept]');await see('Verified work');
+  await tab('Report');await see('Published report');
+  console.log('PASS allocation, employee proof, QC, client approval, delivery');
+  await role('Owner');await tab('Delivery');
+  for(const period of ['Selected','Last 7 days','Prior 7 days','Month to date','Previous month'])await see(period);
+  await page.locator('#from').fill('2026-10-01');
+  await page.locator('#to').fill('2026-12-13');
+  await press('dates');
+  await see('2026-10-01 – 2026-12-13');
+  console.log('PASS delivery comparisons and custom historical range');
+  await project('books');await role('Finance');await hit('[data-e=approve]');
+  await role('Client');await download('[data-e=pdf]');
+  await hit('summary:has-text("Submit payment evidence")');
+  const receipt=await download('[data-e=sample]');
+  await page.locator('[name=receipt]').first().setInputFiles(receipt);
+  await hit('[data-e=submit]');await see('Awaiting independent Finance check');
+  await role('Finance');await hit('[data-e=verify]');await see('Matched 2026');
+  console.log('PASS invoice PDF, sample receipt, partial payment and independent reconciliation');
+  await role('Owner');await project('academy');await tab('Growth');
+  await see('5 Threads');await hit('[data-f=pitch]');
+  await page.locator('[data-f=pitch]:enabled').waitFor({timeout:60000});
+  console.log('Pitch',/Live Gemini introduction/.test(await body())?'live':'fallback');
+  await page.selectOption('[name=growthStage]','Won');await hit('[data-f=saveGrowth]');
+  await page.fill('[name=acceptance]','TEST-A');await page.fill('[name=amendmentRef]','TEST-B');
+  await hit('[data-f=confirmGrowth]');await see('signed amendment');
+  await tab('Ask Sutram');await page.fill('#question','Which clients have outstanding payments?');await press('ask');
+  await see('confirmed monthly retainer');
+  await role('Manager');await page.fill('#question','Which invoices are eligible?');await press('ask');await see('Finance access restricted');
+  console.log('PASS growth, amendment and scoped Ask');
+  await role('Owner');await onboard();await see('Technical audit');await see('GEO strategy');
+  await hit('[data-d=allocate]');await role('Employee');await see('Submit evidence');
+  await page.reload();await see('3 / 3 active clients');await press('reset');await see('2 / 3 active clients');
+  for(let n=0;n<3;n++)await press('advance');
+  await tab('Finance');await hit('[data-e=release]');
+  await role('Finance');await see('Eligible draft');
+  await role('Owner');await tab('Execution');await hit('[data-d=repeat]');
+  await press('reset');await see('2 / 3 active clients');
+  console.log('PASS simulated clock and billing dependencies');
+  await page.route('**/api/show-contract',r=>r.fulfill({status:429,json:{}}));
+  await tab('Onboard');await press('analyze');await see('Offline template fallback');
+  console.log('PASS rate-limited contract fallback');
+  assert.deepEqual(errors,[]);
+  console.log('PASS third slot, SEO/GEO, allocation, reload and reset');
+} catch(e){
+  console.error('Failure',e.name,e.stack?.match(/presentation-check.mjs:\d+/)?.[0],errors,
+    await page.locator('[role=status]').first().textContent({timeout:500}).catch(()=>''));
+  process.exitCode=1;
+}finally{await browser.close()}

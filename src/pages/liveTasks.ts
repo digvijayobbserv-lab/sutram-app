@@ -1,6 +1,7 @@
 import { html } from '../ui/html.ts';
 import { AppError } from '../data/store.ts';
 import { operationalRepository } from '../data/operations.ts';
+import { accountApi } from '../data/authClient.ts';
 import type { OperationRow } from '../core/operations.ts';
 import type { AccountMe } from './account.ts';
 
@@ -30,7 +31,9 @@ export async function taskRows(me:AccountMe,a:string,employees:()=>Promise<Staff
   const mine=tasks.filter(t=>t.assignee===me.user.id);
   const pending=review?evidence.filter(e=>e.created_by!==me.user.id&&e.file_id&&
     !decisions.some(d=>d.parent_id===e.id)&&tasks.some(t=>t.id===e.parent_id&&t.project_id===e.project_id&&t.state==='complete')):[];
-  return {a,admin,review,projects,mine,pending,evidence,decisions,team,staff:staff.filter(u=>u.user_id)};
+  const assignable=admin&&me.taskAssignment===true?tasks.filter(t=>['open','rework'].includes(t.state||'')&&
+    projects.some(p=>p.id===t.project_id&&p.status==='active')):[];
+  return {a,admin,review,projects,mine,pending,evidence,decisions,team,assignable,staff:staff.filter(u=>u.user_id)};
 }
 type Rows=Awaited<ReturnType<typeof taskRows>>;
 
@@ -43,7 +46,17 @@ export function taskPanel(data:Rows){
       ${!staff.length?'No linked employees in Employee Master.':''}
       ${projects.filter(p=>p.status==='active').map(p=>{
         const members=team.filter(t=>t.project_id===p.id&&t.active);
+        const available=data.assignable.filter(t=>t.project_id===p.id);
         return html`<h4>${p.name}</h4>
+          ${available.length?html`<details><summary>Assign or reassign existing tasks · ${available.length}</summary>
+            ${available.map(t=>html`<form data-submit="acct.live" data-agency="${a}" data-id="${t.id}" data-command="reassign">
+              <p>${t.title} · ${t.due_on||'No deadline'} · ${t.assignee?(staff.find(u=>u.user_id===t.assignee)?.name||'Assigned'):'Unassigned'}</p>
+              <label>New assignee<select name="member" required><option value="">Choose project member</option>
+                ${members.filter(m=>m.user_id!==t.assignee).map(m=>html`<option value="${m.user_id}">${staff.find(u=>u.user_id===m.user_id)?.name||'Assigned user'} · ${m.assignment}</option>`)}
+              </select></label>
+              <button class="btn" type="submit">Save assignment</button>
+            </form>`)}
+          </details>`:''}
           ${staff.length?html`<form data-submit="acct.live" data-agency="${a}" data-project="${p.id}" data-command="assign">
             <label>Employee<select name="member" required>${staff.map(u=>html`<option value="${u.user_id}">${u.name} · ${u.designation}</option>`)}</select></label>
             <label>Project duty<input required name="duty" maxlength="100"></label>
@@ -80,9 +93,17 @@ export function taskPanel(data:Rows){
     </div></section>`:''}`;
 }
 
-export async function taskAction(rows:Rows,action:string,key:string,values:FormData,repo:Repo=operationalRepository(rows.a)){
+export async function taskAction(rows:Rows,action:string,key:string,values:FormData,repo:Repo=operationalRepository(rows.a),send=accountApi){
   const get=(k:string)=>String(values.get(k)||'').trim();
   const member=get('member'),title=get('title');
+  if(rows.admin&&action==='reassign'){
+    const task=rows.assignable.find(t=>t.id===key);
+    if(!task?.project_id||task.assignee===member||
+      !rows.team.some(t=>t.project_id===task.project_id&&t.user_id===member&&t.active))
+      throw new AppError('Choose another active project member.');
+    await send('/task-assignment',{method:'POST',body:{a:rows.a,p:task.project_id,task:key,member,previous:task.assignee??null}});
+    return;
+  }
   if(rows.admin&&rows.projects.some(p=>p.id===key&&p.status==='active')){
     if(action==='assign'&&get('duty')&&rows.staff.some(u=>u.user_id===member)){
       await repo.write('assign',{user_id:member,assignment:get('duty'),active:true},key);
