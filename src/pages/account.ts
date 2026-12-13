@@ -2,6 +2,7 @@
 // SUTRAM_AUTH_MODE=production. The local rehearsal app is untouched and used otherwise.
 //
 // The staging pilot uses authenticated repositories.
+import {liveFinance} from './liveFinance.ts';
 import {panel,clearPilot,reviewButton,reviewing} from './pilot.ts';
 import { html, raw, cx } from '../ui/html.ts';
 import type { Raw } from '../ui/html.ts';
@@ -50,6 +51,7 @@ const EMPLOYEE_ROLES = [
 const CLIENT_ROLES = ['client_admin', 'client_viewer'] as const;
 const PENDING_REGISTRATION_KEY = 'sutram.pending.registration';
 import { operationalRepository } from '../data/operations.ts';
+import { taskAccess, taskRows, taskPanel, taskAction } from './liveTasks.ts';
 import { adminSections, projectLimit } from '../core/trial.ts';
 
 const roleLabel = (role: string) => (ROLE_LABELS as Record<string, string>)[role] || role;
@@ -322,7 +324,7 @@ function homePage(me: AccountMe): Raw {
   const nothing = !me.platformOwner && !activeAgencies.length && !activeClients.length && !me.pendingInvitations.length;
   return html`<div class="page">
     ${pageHeader(`Welcome${me.profile?.name ? `, ${me.profile.name.split(' ')[0]}` : ''}`, me.user.email)}
-    ${alertBox('info', 'Your sign-in and access are verified by the Sutram database. Projects, tasks, QA and billing move to this secured workspace in the next phase; until then they remain in the separate local rehearsal environment.')}
+    ${alertBox('info', me.pilot ? 'Staging workspace. Use synthetic records only.' : 'Your sign-in and access are verified by the Sutram database. Projects, tasks, QA and billing move to this secured workspace in the next phase; until then they remain in the separate local rehearsal environment.')}
     ${me.pendingInvitations.length ? card('Invitations waiting for you', html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Agency</th><th>Access</th><th>Expires</th><th></th></tr></thead><tbody>
       ${me.pendingInvitations.map((i) => html`<tr><td class="strong">${i.agencyName}</td><td>${roleLabel(i.role)}${i.clientName ? html`<span class="muted small block">${i.clientName}</span>` : ''}</td><td>${dateText(i.expiresAt)}</td>
         <td><button class="btn btn-primary btn-sm" data-act="acct.accept" data-id="${i.id}">Accept</button></td></tr>`)}
@@ -330,7 +332,8 @@ function homePage(me: AccountMe): Raw {
     ${me.platformOwner ? card('Sutram platform', html`<p>You are a Sutram Product Owner.</p><a class="btn btn-primary" href="#/platform/agencies">Open Agency Master</a>`) : ''}
     ${activeAgencies.length ? card('Agency access', html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Agency</th><th>Role</th><th>Department</th><th>Status</th><th></th></tr></thead><tbody>
       ${activeAgencies.map((a) => html`<tr><td class="strong">${a.agencyName}</td><td>${roleLabel(a.role)}</td><td>${a.department || '—'}</td><td>${statusBadge(a.agencyStatus)}</td>
-        <td>${a.role === 'super_admin' && a.agencyStatus === 'Active' ? html`<a class="btn btn-sm" href="#/agency/${a.agencyId}/overview">Open workspace</a> <a class="btn btn-sm" href="#/agency/${a.agencyId}/employees">Manage team</a>` : ''}</td></tr>`)}
+        <td>${a.role === 'super_admin' && a.agencyStatus === 'Active' ? html`<a class="btn btn-sm" href="#/agency/${a.agencyId}/overview">Open workspace</a> <a class="btn btn-sm" href="#/agency/${a.agencyId}/employees">Manage team</a>` : ''}
+        ${taskAccess(me,a.agencyId)?html`<a class="btn btn-sm" href="#/agency/${a.agencyId}/my-tasks">My Tasks</a>`:''}</td></tr>`)}
     </tbody></table></div>`) : ''}
     ${activeClients.length ? card('Client portal access', html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Company</th><th>Agency</th><th>Role</th><th>Status</th></tr></thead><tbody>
       ${activeClients.map((c) => html`<tr><td class="strong">${c.clientName}</td><td>${c.agencyName}</td><td>${roleLabel(c.role)}</td><td>${statusBadge(c.clientStatus || c.status)}</td></tr>`)}
@@ -421,6 +424,7 @@ function agencyAdminPage(me: AccountMe, agency: AgencyAccess, tab: string): Raw 
         <a class="btn" href="${base}/employees">Team</a> <a class="btn" href="${base}/clients">Clients</a>`) : ''}
       ${tab === 'settings' ? card('Account access', html`<p>${me.user.email}</p><a class="btn" href="#/account">My access</a>`)
         : tab === 'integrations' ? alertBox('info', 'GA4 and Google Search Console are planned after the core pilot.')
+        : me.pilot && tab==='finance' ? liveFinance(agency.agencyId,resource)
         : me.pilot && tab==='projects' ? html`${panel(agency.agencyId,tab,resource,invalidate)}${reviewing(agency.agencyId)?'':operationsTab(agency.agencyId,tab,true)}`
         : accountConfig().operations ? operationsTab(agency.agencyId, tab)
         : alertBox('info', 'Secure project, task, billing and reporting storage is pending migration approval. Local preview data stays separate.')}
@@ -559,6 +563,13 @@ export function accountView(route: Route): { page: Raw; title: string } {
   if (section === 'platform' && me.platformOwner) {
     page = agencyMasterPage(me.pilot);
     title = 'Agency Master';
+  } else if (section==='agency' && id && tab==='my-tasks' && cfg.operations && taskAccess(me,id)) {
+    const prefix='agency:'+id+':operations:live:';
+    const result=resource(prefix+me.user.id,()=>taskRows(me,id,async()=>
+      (await accountApi<{employees:EmployeeRow[]}>('/employees?agencyId='+id)).employees));
+    title='My Tasks';
+    page=html`<div class="page">${pageHeader(title,taskAccess(me,id)!.agencyName,html`<button class="btn" data-act="acct.refresh" data-prefix="${prefix}">Refresh</button>`)}
+      ${result.data?taskPanel(result.data):result.error?alertBox('error',result.error):loading()}</div>`;
   } else if (section === 'agency' && id) {
     const agency = me.agencies.find((a) => a.agencyId === id && a.role === 'super_admin' && a.status === 'active' && a.agencyStatus === 'Active');
     if (agency) {
@@ -606,7 +617,32 @@ function employeeInviteModal(agencyId: string, employee: EmployeeRow | null): vo
     html`<button class="btn" data-act="modal.close">Cancel</button><button class="btn btn-primary" type="submit" form="acct-invite-form">Save draft invitation</button>`), 'md');
 }
 
+async function workAction(el:HTMLElement,download=false){
+  const form=el.closest('form')!;
+  const a=form.dataset.agency!;
+  const me=resources.get('me')?.data as AccountMe|undefined;
+  const prefix='agency:'+a+':operations:live:';
+  const rows=resources.get(prefix+me?.user.id)?.data as Awaited<ReturnType<typeof taskRows>>|undefined;
+  if(!me||me.user.id!==currentSession()?.userId||!taskAccess(me,a)||!rows||!accountConfig().operations)
+    throw new AppError('Refresh your access before continuing.');
+  await submitting(form,async()=>{
+    const result=await taskAction(rows,download?'download':form.dataset.command!,form.dataset.id||form.dataset.project!,new FormData(form));
+    if(result instanceof Blob){
+      const link=document.createElement('a');
+      link.href=URL.createObjectURL(result);
+      link.download='evidence.'+({'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png'}[result.type]||'bin');
+      link.click();
+      setTimeout(()=>URL.revokeObjectURL(link.href),60000);
+    }else{
+      invalidate(prefix);
+      rerender();
+    }
+  });
+}
+
 actions({
+  'acct.live':el=>workAction(el),
+  'acct.evidence':el=>workAction(el,true),
   'acct.portal': (el) => {
     const s = viewState('acct-login', { portal: 'agency' as Portal, email: '' });
     s.portal = el.dataset.value as Portal;
