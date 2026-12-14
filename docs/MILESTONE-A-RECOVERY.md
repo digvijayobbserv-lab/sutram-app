@@ -47,6 +47,6 @@ Each run has a UTC timestamp. Only a staging folder with a complete status and m
 
 ## Activation boundary
 
-Verify backup freshness, protected custody, successful recovery and all remaining exceptions before approving staging activation. The existing migration ledger contains 001–003. Planned order remains 004, 005, 006, 007, 009, 010. Optional 008 and scheduled billing stay disabled.
+This is the historical Milestone A snapshot. The [14 December staging preflight](CX15-PREFLIGHT.md) supersedes its ledger, backup freshness and activation advice. Migrations 001–007 and 009–014 are installed. Never replay them. Only 015 is under consideration. Keep 008 and scheduled billing disabled.
 
 References: [Supabase backups](https://supabase.com/docs/guides/platform/backups), [Supabase migration guidance](https://supabase.com/docs/guides/platform/migrating-within-supabase/backup-restore), [PostgreSQL 17 pg_dump](https://www.postgresql.org/docs/17/app-pgdump.html), [pg_restore](https://www.postgresql.org/docs/17/app-pgrestore.html).

@@ -2,6 +2,16 @@
 
 Verified on 13 December 2026 for the synthetic **Sutram Test Studio** workspace. The web server listens on this Windows PC only. Authenticated changes persist in the existing sutram-staging database. Internet access is required. Use only synthetic information and test PDFs. Keep the separate hackathon showcase isolated.
 
+## Customer experience preflight · 14 December 2026
+
+Use the [unified login](http://127.0.0.1:5220/tool.html#/login) for existing regular accounts. The [registration screen](http://127.0.0.1:5220/tool.html#/register) is available locally. **Do not submit a new signup during preflight.** It can send a real verification email. Staging has migrations through 014. Self-service activation depends on pending 015. The owner route remains separate.
+
+After approval and verification, a standard applicant creates an account, verifies email, signs in, checks the agency website, reviews the basic profile and selects services. Use Sources for evidence. A restricted website still needs review. A standard trial allows one active client and a separately configured project capacity, initially three. Fourteen local calendar days is a proposed default. A new sign-in does not renew the trial.
+
+An active login alone cannot grant project access. If operational access is missing, check the current membership, subscription, enrollment, modules and dates before requesting support. Do not recreate the account or agency. Opositive remains on hold pending independent client verification and a separate repair decision. Preserve the current client. The retained test workspace's pilot allowance is separate.
+
+See the [verification report and screenshot index](docs/CX15-PREFLIGHT.md). The recorded dashboard screenshots use local responses. Authenticated hosted acceptance remains pending.
+
 ## Start or reopen the workspace
 
 If the server is already running, open [Sutram](http://127.0.0.1:5220/) in Edge. To check it in PowerShell, run

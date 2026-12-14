@@ -36,6 +36,46 @@ begin
 end $$;
 revoke all on function app.enrol_standard_trial(uuid,timestamptz) from public,anon,authenticated,service_role;
 
+-- Keep legacy owner-enrolled pilots that predate subscription rows. A standard
+-- trial must have both records. An operational grant cannot override a hold.
+create or replace function app.onboarding_allowed(a uuid,feature text) returns boolean
+language sql stable security definer set search_path='' as $$
+ select exists(
+   select from app.onboarding_access o
+   join public.agencies g on g.id=o.agency_id
+   left join public.platform_subscriptions s on s.agency_id=g.id
+   where g.id=a and g.status='Active' and o.enabled and feature=any(o.modules)
+     and (g.plan<>'Trial' or o.until_date is null or o.until_date>=(now() at time zone g.time_zone)::date)
+     and (s.agency_id is null or (
+       s.plan=g.plan and s.status=case when g.plan='Trial' then 'trialing' else 'active' end
+       and (g.plan<>'Trial' or ((s.current_period_start is null or s.current_period_start<=now())
+         and (s.current_period_end is null or now()<s.current_period_end)))))
+     and (g.plan<>'Trial' or
+       (o.until_date is not null and s.current_period_start is not null and s.current_period_end is not null)
+       or not exists(select from public.op_audit e where e.agency_id=a and e.entity='subscription' and e.action='TRIAL_START'))
+ )
+$$;
+revoke all on function app.onboarding_allowed(uuid,text) from public,anon,authenticated,service_role;
+
+-- Only an explicit owner change to the end date can extend a dated trial.
+-- Do not reset its start when the owner updates modules or the user signs in.
+create function app.sync_trial_end() returns trigger
+language plpgsql security definer set search_path='' as $$
+begin
+ if new.until_date is distinct from old.until_date and app.is_platform_owner() is true
+    and exists(select from public.account_profiles where user_id=auth.uid() and active) then
+   update public.platform_subscriptions s
+      set current_period_end=((new.until_date+1)::timestamp at time zone g.time_zone),updated_at=now()
+     from public.agencies g where g.id=new.agency_id and s.agency_id=g.id
+       and g.plan='Trial' and s.plan='Trial' and s.current_period_start is not null
+       and new.until_date is not null;
+ end if;
+ return new;
+end $$;
+revoke all on function app.sync_trial_end() from public,anon,authenticated,service_role;
+create trigger sync_trial_end after update of until_date on app.onboarding_access
+ for each row execute function app.sync_trial_end();
+
 -- Only the authenticated server can submit a freshly validated public profile.
 create function public.complete_trial(principal uuid,payload jsonb) returns jsonb
 language plpgsql security definer set search_path='' as $$

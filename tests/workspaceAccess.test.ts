@@ -62,6 +62,12 @@ test('workspace entitlement and plan changes enforce owner, expiry and tenant bo
   assert.ok(period.rows[0].valid_end);
   assert.equal(await scalar('select app.capacity($1,true)',[trial]),1);
   assert.equal(await scalar('select app.capacity($1,false)',[trial]),3);
+  for(const change of ["status='suspended'","status='cancelled'","current_period_end=now()","current_period_start=now()+interval '1 day'","current_period_end=null"]){
+    await run(`begin;update public.platform_subscriptions set ${change} where agency_id='${trial}'`);
+    await as(applicant);
+    assert.deepEqual(await scalar('select public.my_workspaces()'),{});
+    await run('rollback;reset role');
+  }
   await assert.rejects(scalar("select app.enrol_standard_trial($1,now())",[trial]));
   await run(`update app.onboarding_access set until_date=current_date-2 where agency_id='${trial}'`);
   await as(applicant);
@@ -85,6 +91,8 @@ test('workspace entitlement and plan changes enforce owner, expiry and tenant bo
   await assert.rejects(configure(settings),/Product Owner/);
   assert.deepEqual(await access(),{});
   await as(other);
+  await scalar('select public.set_agency_subscription($1,$2)',[trial,JSON.stringify({...settings,until:'2099-01-01'})]);
+  assert.equal(await scalar("select current_period_start=$2::timestamptz and current_period_end='2099-01-02 00:00:00+05:30'::timestamptz from platform_subscriptions where agency_id=$1",[trial,period.rows[0].current_period_start]),true);
   await configure(settings);
   assert.deepEqual(await access(),{});
   await as(admin);

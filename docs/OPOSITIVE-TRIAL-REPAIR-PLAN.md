@@ -1,10 +1,16 @@
 # Opositive trial repair plan
 
-**Status: not approved; no hosted changes made.** `supabase/repairs/opositive_trial.sql` is a read-only preflight. It does not repair or enroll the agency.
+**Held for client verification and separate hosted approval.** No hosted records were changed. The original `supabase/repairs/opositive_trial.sql` is a read-only check. The separate [held transaction](../supabase/repairs/opositive_trial_held.sql) fails closed without a scope check and ends in rollback. It is excluded from automatic migrations.
 
-## Required evidence
+## Evidence and decision on 14 December 2026
 
-Before any repair, confirm the Opositive agency ID, active Super Admin membership, single existing client, `trialing` subscription, missing subscription dates, and absent operational enrollment using authorized read-only access. The agency creation timestamp is not proof of the contractual trial start date. Obtain the actual start date and trial duration from an authoritative business record or an explicit Product Owner decision. If the original trial has expired or its start cannot be established, leave the subscription unenrolled; do not restart it.
+The active agency has one active owner Super Admin, one active client, a trialing Trial subscription with both period fields null, no operational enrollment, no pilot flag and no project override. Migration 013 discovers workspaces through enabled enrollment and the Projects module. The original registration activation created membership and subscription without the enrollment that operational access requires. The account itself was not disabled.
+
+The activated registration and subscription share the timestamp 13 December 2026 at 22:59:18.236558 IST. An activation audit followed in the same second. The history checked did not establish an original term. On 14 December the Product Owner chose activation as the start and 14 local calendar days as a new entitlement decision. This means access through 26 December, ending at 00:00 IST on 27 December 2026. Never shift that window to the date of repair or login.
+
+The sole active client's name, legal name and website did not corroborate the expected client, even after normalization. Do not infer identity, rename anything, recreate records or expose the actual values. The Product Owner expressly requested a hold. Confirm the existing scope privately before requesting a separate repair approval. If the term expires first, stop.
+
+A rollback rehearsal against the isolated restore succeeded with the revised 015. The held transaction checks a digest of the original identifiers, dates, activity, owner, subscription, client and membership counts, enrollment and independent limits. It checks the agency, client and membership records for exact preservation and checks the audit increment. Recheck everything on a fresh restore before execution.
 
 ## Controlled sequence
 
