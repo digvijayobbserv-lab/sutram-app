@@ -10,7 +10,8 @@ import {liveFinance} from './liveFinance.ts';
 import {portfolio} from './portfolio.ts';
 import {adminSections as commonSections} from '../core/trial.ts';
 const adminSections=[commonSections[0],['Clients','building','','clients'],...commonSections.slice(1,6),['Growth','chart','','growth'],['Ask Sutram','search','','ask'],...commonSections.slice(6)] as const;
-import {panel,openScope,seedScope,clearPilot,reviewButton,reviewing} from './pilot.ts';
+import {clientIntake,clearClients} from './clientIntake.ts';
+import {panel,clearPilot,reviewButton,reviewing} from './pilot.ts';
 import { html, raw, cx } from '../ui/html.ts';
 import type { Raw } from '../ui/html.ts';
 import { icon, logoMark, logoFull } from '../ui/icons.ts';
@@ -109,7 +110,7 @@ function invalidate(prefix = ''): void {
 /** Clears cached account data (used on sign-out and by tests). */
 export function resetAccountResources(): void {
   delete ui.view['acct-register'];
-  clearPilot();
+  clearPilot();clearClients();
   invalidate();
 }
 
@@ -451,7 +452,7 @@ function agencyAdminPage(me: AccountMe, agency: AgencyAccess, tab: string, clien
   const enabled=!!me.rights?.[a];
   if(enabled&&['overview','clients','growth'].includes(tab)){
     return html`<div class="page">${pageHeader(section![0],agency.agencyName,html`<a class="btn" href="${base}/employees">Team</a><a class="btn btn-primary" href="${base}/clients">Clients</a>`)}
-      ${tab==='clients'&&!clientId?html`${panel(a,tab,resource,invalidate)}${newClient(a)}`:''}
+      ${tab==='clients'&&!clientId?html`${panel(a,tab,resource,invalidate)}${clientIntake(a)}`:''}
       ${portfolio(a,resource,tab,clientId,part)}</div>`;
   }
   if(tab==='ask'&&enabled)return html`<div class="page">${pageHeader('Ask Sutram',agency.agencyName)}${liveReport(a,resource)}</div>`;
@@ -570,26 +571,9 @@ function invitationsTab(agency: AgencyAccess): Raw {
     </tbody></table></div>` : empty('No invitations yet', 'Invite employees from Employee Master, or client users from Clients.', '', 'send')}`, { actions: actionsBar });
 }
 
-function newClient(a:string){
-  return card('Onboard a client',html`<div class="cx-portfolio">
-    ${['website','contract','manual'].map(mode=>html`<details><summary>${mode==='manual'?'Enter manually':'Start with '+mode}</summary>
-      <form data-submit="acct.startClient" data-agency="${a}" data-mode="${mode}">
-      <label class="field">Website<input name="website" placeholder="client.com" ${mode==='website'?'required':''}></label>
-      <label class="field">Business name<input name="name" ${mode!=='website'?'required':''}></label>
-      <label class="field">Signed contract · PDF<input name="pdf" type="file" accept="application/pdf" ${mode==='contract'?'required':''}></label>
-      <p class="small">Creates a client and a draft project. Approval is separate.</p>
-      ${formError()}<button class="btn btn-primary">Save and review draft</button></form></details>`)}
-  </div>`);
-}
-
 function clientsTab(agency: AgencyAccess): Raw {
   const res = resource(`agency:${agency.agencyId}:clients`, () => accountApi<{ clients: ClientRow[] }>(`/clients?agencyId=${agency.agencyId}`));
-  const addForm = card('Add client company', html`<form data-submit="acct.addClient" data-agency="${agency.agencyId}" novalidate><div class="form-grid">
-      ${field({ label: 'Client name', name: 'name', required: true })}
-      ${field({ label: 'Legal company name', name: 'legalName' })}
-      ${field({ label: 'Website (HTTPS)', name: 'website', type: 'url', placeholder: 'https://client.com' })}
-      ${field({ label: 'Industry', name: 'industry' })}
-    </div>${formError()}<div class="page-actions"><button class="btn btn-primary" type="submit">Add client</button></div></form>`);
+  const addForm = clientIntake(agency.agencyId);
   if (res.status === 'loading') return html`${addForm}${loading()}`;
   if (res.status === 'error') return html`${addForm}${alertBox('error', res.error || '')}`;
   const clients = res.data!.clients;
@@ -1081,42 +1065,5 @@ actions({
       rerender();
     });
   },
-  'acct.startClient':async el=>{
-    const form=el as HTMLFormElement,a=form.dataset.agency!,v=formValues(form);
-    const file=new FormData(form).get('pdf') as File;
-    await submitting(form,async()=>{
-      const url=v.website?.trim()?businessWebsite(v.website).href:'';
-      if(file?.size&&(file.type!=='application/pdf'||file.size>26214400))throw new AppError('Choose a PDF up to 25 MB.');
-      const research=url?(await accountApi<any>('/pilot',{method:'POST',body:{a,cmd:'research',d:{url}}})).result:null;
-      const name=requireText(v.name.trim()||research?.profile.companyName.value||'','Enter the business name.','name');
-      const {client}=await accountApi<any>('/clients?agencyId='+a,{method:'POST',body:{name,website:url,industry:research?.profile.industry.value||''}});
-      invalidate('agency:'+a+':');
-      let project='';
-      try{
-        project=await operationalRepository(a).createProject(client.id,name+' · Initial scope');
-        await seedScope(a,project,url,research,file);
-      }catch{
-        if(project)openScope(a,project);
-        toast(project?'Draft created. Review the saved sources and retry any missing input.':'Client saved. Create its draft in Projects.','warning');
-        rerender();return;
-      }
-      openScope(a,project);
-    });
-  },
-  'acct.addClient': async (el) => {
-    const form = el as HTMLFormElement;
-    const v = formValues(form);
-    const agencyId = form.dataset.agency || '';
-    await submitting(form, async () => {
-      await accountApi(`/clients?agencyId=${agencyId}`, {
-        method: 'POST',
-        body: { name: requireText(v.name, 'Enter the client name.', 'name'), legalName: v.legalName, website: v.website, industry: v.industry },
-      });
-      form.reset();
-      invalidate(`agency:${agencyId}:clients`);
-      invalidate(`agency:${agencyId}:pilot:`);
-      toast('Client added.', 'success');
-      rerender();
-    });
-  },
+
 });

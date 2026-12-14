@@ -275,17 +275,17 @@ function decodeClaims(token: string): Record<string, unknown> {
 }
 
 /** Calls the Sutram account API with the user's access token, refreshing it once if needed. */
-export async function accountApi<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+export async function accountApi<T>(path: string, init: { method?: string; body?: unknown; pdf?: File } = {}): Promise<T> {
   const send = async (token: string | null) => {
     try {
       return await fetch(`/api/accounts${path}`, {
         method: init.method || 'GET',
         headers: {
           Accept: 'application/json',
-          ...(init.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+          ...(init.pdf ? {'Content-Type':'application/pdf'} : init.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
-        ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+        ...(init.pdf ? {body:init.pdf} : init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
       });
     } catch {
       throw new AppError('Could not reach Sutram account services. Check your connection and try again.', 'network');

@@ -862,3 +862,32 @@ input:disabled, select:disabled, textarea:disabled { background: var(--gray-50);
  .cx-metrics strong{font-size:17px}
  .account-app .page-actions{flex-wrap:wrap}
 }
+
+/* Authenticated client intake */
+.intake{padding:18px 20px;margin:12px 0;min-width:0}
+.intake-title,.intake-entry{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+.intake-title{justify-content:space-between}
+.intake-title h2{font-size:18px;margin:0}
+.intake-entry{margin-top:12px}
+.intake-entry .field{flex:1 1 240px;margin:0}
+.intake-drop{position:relative;display:grid;place-items:center;flex:1 1 250px;min-width:0;padding:12px;border:1px dashed #999fa9;border-radius:10px;background:#f8f9fb;overflow-wrap:anywhere}
+.intake-drop:hover,.intake-drop:focus-within{outline:2px solid #bd182a;background:#fff7f7}
+.intake-drop input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.intake-drop small,.intake small{color:#525965}
+.intake progress{accent-color:#ce1831;max-width:100%}
+.intake [role=status]{padding:16px 0}
+.intake-sources{min-width:0;overflow-wrap:anywhere}
+.intake-sources[open]{width:100%}
+.intake-sources summary{cursor:pointer;color:#ae1526;font-weight:600}
+.intake-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;border:0;padding:0;min-width:0;margin:14px 0}
+.intake-fields section{padding:12px;background:#f7f8fa;border-radius:10px;min-width:0}
+.intake-fields h3{margin:0 0 10px;font-size:15px}
+.intake-grid{display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(min(170px,100%),1fr))}
+.intake-grid .field{min-width:0;margin:0}
+.intake-grid .field:has(textarea){grid-column:1/-1}
+.intake-grid textarea{width:100%;resize:vertical}
+@media(max-width:900px){.intake-fields{grid-template-columns:1fr}.intake{padding:14px}.intake-entry .btn{width:100%}}
+
+.intake-item{display:grid;grid-template-columns:minmax(0,1fr) 68px 115px 36px;gap:6px;margin-bottom:6px}
+.intake-item input,.intake-item select{width:100%;min-width:0;border:1px solid #c5c9ce;border-radius:7px;padding:8px;background:white;font:inherit}
+@media(max-width:1150px){.intake-item{grid-template-columns:minmax(0,1fr) minmax(0,1.5fr) 36px}.intake-item input:first-child{grid-column:1/-1}}

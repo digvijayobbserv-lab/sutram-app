@@ -1,3 +1,4 @@
+import {proposeTeam} from '../core/clientReview.ts';
 import {businessSummary} from '../ui/research.ts';
 import {approvedScope} from './approvedScope.ts';
 import {AppError} from '../data/store.ts';
@@ -71,19 +72,6 @@ export function panel(a:string,tab:string,resource:any,invalidate:any,subscripti
 export function openScope(a:string,p:string){
  selected=a+'/'+p;navigate('#/agency/'+a+'/projects');
 }
-export async function seedScope(a:string,p:string,url:string,profile:any,file?:File){
- const draft:any={url,services:[],tasks:[],terms:{},...profile,verified:false};
- if(file?.size){
-   draft.file=await operationalRepository(a).upload(p,'contract',file);
-   await call(a,'save',{revision:0,draft},p);
-   draft.analysis=await call(a,'extract',{file:draft.file},p);
-   if(!draft.analysis.conflict){
-     draft.terms.start=draft.analysis.facts.startDate?.value;
-     draft.terms.end=draft.analysis.facts.endDate?.value;
-   }
- }
- await call(a,'save',{revision:draft.file?1:0,draft},p);
-}
 export function reviewButton(a:string,id:string){
   return html`<button class="btn" data-act="pilot.open" data-id="${a}/${id}">Review scope</button>`;
 }
@@ -146,24 +134,36 @@ function taskEditor(tasks:any[]){
 function wizard(a:string,p:string,s:any,r:any,resource:any){
   const d=r.draft||{services:[],tasks:[],terms:{}}, t=d.terms;
   const list=d.services||[];
+  const day=d.tasks?.map((j:any)=>j.due).sort()[0];
+  const team=day&&d.client?resource('agency:'+a+':suggest:'+p+':'+day,async()=>
+    (await accountApi<any>('/workspace',{method:'POST',body:{a,p,cmd:'view',d:{day}}})).result.staff):null;
+  const due=day?d.tasks.filter((j:any)=>j.due===day):[];
+  const suggestions=team?.data?proposeTeam(due,team.data):[];
   const research=s.modules.includes('research');
   const choices=s.catalogue.flatMap((v:any)=>v.packages.map((pack:any)=>v.service+' / '+pack.name));
   return card(r.approved_at?'Approved scope':'Client onboarding · revision '+(r.revision||0),html`
     <button class="btn" data-act="pilot.close">Back to projects</button>
     ${r.approved_at?html`<button class="btn" data-act="pilot.amend" data-agency="${a}" data-project="${p}" data-revision="${r.revision}">Start signed amendment</button>${approvedScope(a,p,r,resource)}`:html`<form data-agency="${a}" data-project="${p}" data-submit="pilot.save">
+      ${d.review&&!d.supersedes?html`<details><summary>Reviewed business and contractual information</summary>
+      ${Object.entries(d.review).map(([key,value])=>html`<p><strong>${key}</strong> · ${value||'Not supplied'}</p>`)}
+      </details>`:''}
       <h3>1 · Website and signed contract</h3>
+      ${d.review&&!d.supersedes?html`<p>${d.url} · Private PDF · ${d.analysis?.pages} pages</p>`:html`
       ${input('url','Public HTTPS website',d.url,'url')}
       <input name="pdf" type="file" accept="application/pdf,image/png,image/jpeg">
       ${button('upload',d.file?'Replace signed file':'Upload privately')}
-      ${d.file?button('extract','Read contract locally'):''}
+      ${d.file?button('extract','Read contract locally'):''}`}
       ${d.analysis&&d.profile?.companyName?.value&&d.analysis.facts?.clientName?.value&&d.profile.companyName.value.toLowerCase()!==d.analysis.facts.clientName.value.toLowerCase()?html`<p class="bi-note">Website and signed client names differ. Verify legal identity before approval.</p>`:''}
       ${d.analysis?html`<details><summary>Source pages and missing clauses</summary>
         ${d.analysis.conflict?'Conflicting dates. Reconcile before approval.':''}${display(d.analysis)}</details>`:''}
       <h3>2 · Purchased services</h3><p>Confirm the signed scope here. Website offerings describe the client’s business only.</p>
-      ${choices.length?html`${menu('choice','Published package',choices,choices[0])}${button('add','Add package')}`:'Publish a package in Projects first.'}
+      ${choices.length?html`${menu('choice','Published package',choices,choices[0])}${!d.supersedes&&d.reviewedItems?.length?html`<fieldset><legend>Choose reviewed deliverables for this package</legend>
+      ${d.reviewedItems.map((item:any,i:number)=>check('use'+i,item.name+' × '+item.qty+' · '+item.frequency))}</fieldset>`:''}
+      ${button('add','Add package')}`:'Publish a package in Projects first.'}
       ${list.map((v:any,i:number)=>html`<h4>${v.service} · ${v.package} v${v.version}</h4>
-        ${v.items.map((item:any,j:number)=>html`<div class="form-grid">${input('item'+i+'_'+j,'Monthly deliverable',item.name)}
-          ${input('qty'+i+'_'+j,'Quantity',item.qty,'number')}</div>`)}
+        ${v.items.map((item:any,j:number)=>html`<div class="form-grid">${input('item'+i+'_'+j,'Deliverable',item.name)}
+          ${input('qty'+i+'_'+j,'Quantity',item.qty,'number')}
+          ${menu('period'+i+'_'+j,'Frequency',['once','daily','weekly','monthly','quarterly','event'],item.frequency||'monthly')}</div>`)}
         ${input('kpi'+i,'KPI (separate from delivery)',v.kpi)}
         ${button('drop'+i,'Remove service')}`)}
       <h3>3 · Contract and first billing cycle</h3>
@@ -178,12 +178,16 @@ function wizard(a:string,p:string,s:any,r:any,resource:any){
       ${area('requirements','Responsibilities, contacts, date resolutions and SOPs',d.requirements)}
       <h3>4 · Research and strategy</h3>
       ${research?html`${button('research','Fetch authorized public website')}${button('recommend','Recommend research priorities')}
-      ${d.profile?.business?businessSummary(d.profile.business):d.profile?display(d.profile):'No website evidence available.'}
+      <details><summary>Sources</summary>${d.profile?.business?businessSummary(d.profile.business):d.profile?display(d.profile):'No website evidence available.'}</details>
       ${input('source','Evidence URL',d.source)}${area('finding','Reviewed finding',d.finding)}
       ${check('verified','I verified this finding against the source',d.verified)}`:''}
       ${area('strategy',(d.method||'Manual')+' · Suggestions require review',d.strategy)}
       <h3>5 · Workflow and approval</h3>
+      ${d.client?check('scopeChecked','I checked purchased services and quantities against the contract'):''}
       ${button('generate','Generate or replace workflow')}
+      ${team?html`<details><summary>Proposed team</summary><p>Suggestions are based on project membership, skills and available minutes. No assignments made.</p>
+      ${select({name:'proposalDay',label:'Check another scheduled day',value:day,options:Array.from(new Set<string>(d.tasks.map((j:any)=>j.due))).sort(),change:'pilot.teamDay'})}
+      <div data-team-result>${team.error?'Team availability could not be verified.':due.map((j:any,i:number)=>html`<p>${j.title} · ${j.role} · ${suggestions[i]||'Checking availability…'}</p>`)}</div></details>`:''}
       ${d.tasks?.length?taskEditor(d.tasks):''}
       <div class="form-grid">${check('validityConfirmed','I reviewed validity and resolved conflicts')}
       ${check('financeConfirmed','Finance confirmed these contract-specific rates and dates')}
@@ -203,6 +207,7 @@ async function run(el:HTMLElement){
   const key='agency:'+a+':pilot:projects';
   const s=state.get(key), r=state.get(key+p);
   const d=structuredClone(r.draft||{services:[],tasks:[],terms:{}});
+  if(d.review&&!d.supersedes)v.url=d.url;
   if(d.url!==(v.url||'')){
     for(const k of ['profile','category','observed','finding','source','verified'])delete d[k];
     v.verified='';v.finding='';v.source='';
@@ -210,7 +215,7 @@ async function run(el:HTMLElement){
   for(const k of ['url','requirements','strategy','finding','source']) d[k]=v[k]||'';
   d.verified=!!v.verified;
   d.confirmed=!!v.confirmed;
-  d.terms={validityConfirmed:!!v.validityConfirmed,financeConfirmed:!!v.financeConfirmed,model:v.model||'defer'};
+  d.terms={currency:d.terms.currency,billing:d.terms.billing,validityConfirmed:!!v.validityConfirmed,financeConfirmed:!!v.financeConfirmed,model:v.model||'defer'};
   for(const k of ['legal','start','end','advance','post','dependency','fee','setup','credit','gst','tds','split'])
     d.terms[k]=v[k]||null;
   d.tasks.forEach((job:any,i:number)=>{
@@ -232,12 +237,15 @@ async function run(el:HTMLElement){
     service.items.forEach((item:any,j:number)=>{
       item.name=v['item'+i+'_'+j];
       item.qty=Number(v['qty'+i+'_'+j]);
+      item.frequency=v['period'+i+'_'+j];
     });
   });
   if(action==='add'){
     for(const cat of s.catalogue) for(const pack of cat.packages) if(v.choice===cat.service+' / '+pack.name){
       if(d.services.some((x:any)=>x.service===cat.service)) throw new AppError('Remove this service first.');
-      d.services.push({...structuredClone(pack),service:cat.service,version:cat.version,stages:cat.stages,package:pack.name});
+      const chosen=d.supersedes?[]:d.reviewedItems?.filter((_:any,i:number)=>v['use'+i]);
+      if(!d.supersedes&&d.reviewedItems?.length&&!chosen.length)throw new AppError('Select the contracted deliverables for this package.');
+      d.services.push({...structuredClone(pack),...(chosen?.length?{items:structuredClone(chosen)}:{}),service:cat.service,version:cat.version,stages:cat.stages,package:pack.name});
     }
     d.tasks=[];
   } else if(action?.startsWith('drop')){
@@ -258,21 +266,40 @@ async function run(el:HTMLElement){
     Object.assign(d,await call(a,'recommend',{category:d.verified?d.category:undefined,services:d.services.map((v:any)=>v.service)},p));
   } else if(action==='generate'){
     if(!d.services.length||!d.strategy.trim()) throw new AppError('Select services and enter a strategy.');
+    if(d.client&&!v.scopeChecked)throw new AppError('Confirm the purchased scope before generating tasks.');
     d.tasks=generate(d);
   }
   if(action==='approve'&&(!d.confirmed||!d.terms.validityConfirmed||!d.file||
-    (d.terms.model!=='defer'&&!d.terms.financeConfirmed))) throw new AppError('Review the signed file and confirmations.');
+    ((d.client||d.terms.model!=='defer')&&!d.terms.financeConfirmed))) throw new AppError('Review the signed file and confirmations.');
   const saved=await call(a,'save',{revision:r.revision||0,draft:d},p);
   state.set(key+p,saved);
   if(action==='approve'){
     await call(a,'approve',{revision:saved.revision},p);
     selected='';
   }
-  if(action==='approve') reload(a);
+  if(action==='approve'){
+    reload(a);
+    if(d.client&&/^[a-f0-9-]{36}$/i.test(d.client))navigate('#/agency/'+a+'/clients/'+d.client);
+  }
   else { refresh(key+p); rerender(); }
 }
 
 actions({
+  'pilot.teamDay':async el=>{
+    const f=el.closest('form')!,a=f.dataset.agency!,p=f.dataset.project!,day=(el as HTMLSelectElement).value;
+    const output=f.querySelector<HTMLElement>('[data-team-result]')!;
+    const draft=state.get('agency:'+a+':pilot:projects'+p)?.draft;
+    const jobs=draft.tasks.filter((j:any)=>j.due===day);
+    output.textContent='Checking availability…';
+    try{
+      const {result}=await accountApi<any>('/workspace',{method:'POST',body:{a,p,cmd:'view',d:{day}}});
+      if((el as HTMLSelectElement).value!==day)return;
+      const names=proposeTeam(jobs,result.staff||[]);
+      output.replaceChildren(...jobs.map((j:any,i:number)=>{
+        const line=document.createElement('p');line.textContent=j.title+' · '+j.role+' · '+names[i];return line;
+      }));
+    }catch{output.textContent='Unable to check availability.'}
+  },
   'pilot.contract':async el=>{
     const {agency,project,file}=el.dataset;
     const blob=await operationalRepository(agency!).download(project!,'contract',file!);

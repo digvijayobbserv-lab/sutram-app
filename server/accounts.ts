@@ -246,6 +246,12 @@ export function createAccountHandler(
     if (!String(req.headers.get('content-type') || '').toLowerCase().startsWith('application/json')) {
       return response(415, { error: 'Send JSON.' });
     }
+    const bytes=await boundedBytes(req,maxBytes);
+    if(bytes instanceof Response)return bytes;
+    try { return objectValue(JSON.parse(new TextDecoder().decode(bytes))); } catch { return getError(400, 'Send a valid JSON object.'); }
+  }
+
+  async function boundedBytes(req:Request,maxBytes:number){
     const reader = req.body?.getReader();
     if (!reader) return getError(400, 'Could not read the request.');
     const chunks: Uint8Array[] = [];
@@ -268,8 +274,7 @@ export function createAccountHandler(
       bytes.set(chunk, offset);
       offset += chunk.byteLength;
     }
-    const raw = new TextDecoder().decode(bytes);
-    try { return objectValue(JSON.parse(raw)); } catch { return getError(400, 'Send a valid JSON object.'); }
+    return bytes;
   }
 
   function appRedirect(params: Record<string, string>): string | null {
@@ -623,25 +628,36 @@ export function createAccountHandler(
     }
 
     if (pathname === '/api/accounts/pilot' && req.method==='POST') {
+      let phase='access';
       try {
         const user=await requireUser(req);
         if(user instanceof Response) return user;
         if(!enrolledMode&&!pilot(user.id)) return getError(403,'Staging access required.');
-        const body=await readBody(req,500000);
+        const preview=url.searchParams.get('preview');
+        const body=preview?{a:preview,cmd:'preview'}:await readBody(req,500000);
         if(body instanceof Response) return body;
         const {a,p=null,cmd,d={}}=body as any;
+        if(cmd==='preview'&&!preview)return getError(400,'Select a PDF.');
         if(!UUID.test(a)||(p!==null&&!UUID.test(p))) return getError(400,'Invalid reference.');
         if(enrolledMode&&['settings','configure'].includes(cmd)){
           if(!await isPlatformOwner(user.id)||!await profileActive(user.id))return getError(403,'Owner access required.');
           if(cmd==='configure')return rpcAsUser(user,'set_agency_subscription',{a,d});
         }else if(enrolledMode&&!await approved(user,a))return getError(403,'Workspace access unavailable.');
-        if(!['extract','research','recommend'].includes(cmd)) return rpcAsUser(user,'pilot_request',{a,p,cmd,d});
+        if(!['preview','extract','research','recommend'].includes(cmd)) return rpcAsUser(user,'pilot_request',{a,p,cmd,d});
         const check=await rpcAsUser(user,'pilot_request',{a,p:null,cmd:'snapshot',d:{}});
         if(!check.ok) return check;
         const {result}=await check.json();
-        if(cmd!=='extract'&&!result.modules.includes('research')) return getError(403,'Research disabled.');
+        if(!['preview','extract'].includes(cmd)&&!result.modules.includes('research')) return getError(403,'Research disabled.');
         if(rateLimited('pilot-'+user.id,req,15)) return getError(429,'Try later.');
+        phase=cmd;
         const api=await import('./pilot.ts');
+        if(preview){
+          if(req.headers.get('content-type')!=='application/pdf')return getError(415,'Choose a PDF.');
+          const bytes=await boundedBytes(req,26214400);
+          if(bytes instanceof Response)return bytes;
+          if(Buffer.from(bytes.subarray(0,5)).toString()!=='%PDF-')return getError(415,'Invalid PDF signature.');
+          return response(200,{result:await api.extract(Buffer.from(bytes))});
+        }
         if(cmd==='extract') {
           if(!p||!UUID.test(d.file)) return getError(400,'Choose a contract.');
           const file=await supabase('/storage/v1/object/authenticated/sutram-operations/'+[a,p,'contract',d.file].join('/'),{},user.token);
@@ -649,7 +665,15 @@ export function createAccountHandler(
           return response(200,{result:await api.extract(Buffer.from(await file.arrayBuffer()))});
         }
         return response(200,{result:cmd==='research'?await api.research(d.url):await api.recommend(d.services,env,d.category)});
-      } catch { return getError(422,'Analysis unavailable. Review the source manually.'); }
+      } catch (err:any) {
+        const kind=phase==='research'?'website':phase==='preview'||phase==='extract'?'contract':'request';
+        const code=err?.name==='PasswordException'?'locked':/robots\.txt/.test(err?.message)?'robots':
+          /Page limit|Page size/.test(err?.message)?'size':/OCR/.test(err?.message)?'ocr':'unavailable';
+        console.warn('[client-analysis]',kind,code);
+        if(kind==='website')return getError(422,err instanceof WebsiteError?err.message:'Website research failed. Check the domain and retry.');
+        if(kind==='contract')return getError(422,code==='locked'?'Choose an unlocked PDF.':code==='size'?'Use a smaller PDF of up to 40 pages.':code==='ocr'?'OCR could not read this document. Try a clearer PDF.':'Unable to extract this PDF. Check the file and retry.');
+        return getError(422,'Workspace request failed. Check your access and retry.');
+      }
     }
 
     if (pathname === '/api/accounts/operations') {
@@ -791,7 +815,14 @@ export function createAccountHandler(
       const website = text(body.website, 500);
       if (!name || (website && !validWebsite(website))) return getError(400, 'Provide a client name and a valid HTTPS website when available.');
       try {
+        const attempt=typeof body.attempt==='string'&&UUID.test(body.attempt)?body.attempt:null;
+        if(attempt){
+          const prior=await rows('clients?agency_id=eq.'+agencyId+'&id=eq.'+attempt+'&select=id,name,website');
+          if(prior.length)return prior[0].name===name&&prior[0].website===website
+            ?response(200,{client:prior[0]}):getError(409,'Reload the client portfolio before saving.');
+        }
         const created = await write('clients', 'POST', {
+          ...(attempt?{id:attempt}:{}),
           agency_id: agencyId, name, legal_name: legalName, website,
           industry: text(body.industry, 120), country: text(body.country, 100),
         });

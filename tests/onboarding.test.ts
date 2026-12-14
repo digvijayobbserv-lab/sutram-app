@@ -82,7 +82,11 @@ test('reviewed onboarding, tenant boundaries, rollback and schedules', async (t)
     draft.tasks=generate(draft);
     assert.equal(draft.tasks.filter(j=>j.title==='Content QC').length,1);
     const save=(revision:number)=>rpc('save',{revision,draft},p);
+    draft.review={purchased:scope.map(x=>x.service).join(', '),approval:'Check synthetic contract'};
     await save(0);
+    const restored=await rpc('load',{},p);
+    assert.deepEqual(restored.draft.review,draft.review);
+    assert.deepEqual(restored.draft.tasks,JSON.parse(JSON.stringify(draft.tasks)));
     await assert.rejects(save(0));
     await assert.rejects(rpc('approve',{revision:1},p),/commercial/);
     terms.financeConfirmed=true;
@@ -92,6 +96,7 @@ test('reviewed onboarding, tenant boundaries, rollback and schedules', async (t)
     draft.tasks.at(-1).qty--;
     await save(2);
     let current=await rpc('approve',{revision:3},p);
+    assert.equal(await scalar('select status from op_projects where id=$1',[p]),'active');
     await assert.rejects(rpc('approve',{revision:3},p));
     assert.equal(await scalar('select sum(base_minor)::int from op_schedules where project_id=$1',[p]),terms.fee+terms.setup);
     assert.equal(await scalar("select count(*)::int from op_invoices where state<>'draft'"),0);

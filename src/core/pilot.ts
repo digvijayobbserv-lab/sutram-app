@@ -45,7 +45,7 @@ export function generate(d:any) {
     }
     for(const [j,item] of s.items.entries()) tasks.push({key:'delivery_'+i+'_'+j,title:item.name,service:s.service,
       deliverable:item.name,qty:item.qty,role:'Delivery lead',skills:s.skills,minutes:s.minutes*item.qty,
-      frequency:'monthly',due:new Date(Math.min(end,start+29*86400000)).toISOString().slice(0,10),
+      frequency:item.frequency||'monthly',due:new Date(Math.min(end,start+29*86400000)).toISOString().slice(0,10),
       reviewer:'QA',approval:s.approvals,after:[keys.get(s.stages.at(-1).key)],evidence:'Approved delivery register',subtasks:['Reconcile quantities']});
   }
   // Combined templates can introduce a prerequisite after an already shared stage.

@@ -58,6 +58,7 @@ try{
  await page.waitForSelector('[data-submit="acct.register"]');await shot('agency');
  await page.fill('[name=other]','SEO');await page.click('[data-submit="acct.register"] button[type=submit]');
  await page.waitForURL('**/overview');await page.waitForSelector('[data-act="acct.signout"]');await shot('dashboard');
+ if(process.env.SUTRAM_INTAKE_QA==='1')await (await import('./client-intake-check.mjs')).clientCheck(page,app,id,demo,shot);
  assert.deepEqual(errors,[]);await page.close();console.log('PASS',tag);
  }
 }finally{await browser.close();server.kill()}

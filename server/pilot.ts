@@ -2,6 +2,7 @@ import { analyzeContractText, reviewItems } from '../src/core/contractIntel.ts';
 import { services } from '../src/core/pilot.ts';
 
 import {businessResearch} from './registrationResearch.ts';
+import {WebsiteError} from '../src/core/businessWebsite.ts';
 import {homepage} from './businessCrawl.ts';
 import { getLlm } from './aiProvider.ts';
 
@@ -17,7 +18,8 @@ export function inspectPages(pages:string[]) {
   const evidence=Object.fromEntries(Object.entries(clauses).map(([k,re])=>[k,lines.filter(x=>re.test(x.line)).slice(0,16)]));
   const dates=new Set(evidence.dates.filter(x=>/commenc|effective|start date/i.test(x.line)).map(x=>x.line.match(/\d[\d ./-]{5,}\d/)?.[0]).filter(Boolean));
   const facts=analyzeContractText(pages.join('\n'));
-  return {facts,review:reviewItems(facts),evidence,missing:Object.keys(evidence).filter(k=>!evidence[k].length),
+  const rates=[...new Set(evidence.taxes.flatMap(x=>[...x.line.matchAll(/\bTDS\b(?:\s+at)?\s*[:@-]?\s*(\d+(?:\.\d{1,2})?)\s*%/gi)].map(m=>Number(m[1]))))];
+  return {facts,tds:rates.length===1?rates[0]:null,tdsConflict:rates.length>1,review:reviewItems(facts),evidence,missing:Object.keys(evidence).filter(k=>!evidence[k].length),
     conflict:dates.size>1,pages:pages.length};
 }
 
@@ -31,7 +33,9 @@ export async function extract(bytes:Buffer) {
       const {default:eng}=await import('@tesseract.js-data/eng');
       worker=await createWorker('eng',1,{langPath:eng.langPath,cacheMethod:'none',gzip:true});
     }
-    return (await worker.recognize(image)).data.text;
+    const text=(await worker.recognize(image)).data.text;
+    if(!text.trim())throw Error('OCR empty');
+    return text;
   }
   try {
     if(bytes.subarray(0,5).toString()!=='%PDF-') return inspectPages([await scan(bytes)]);
@@ -59,6 +63,7 @@ export async function extract(bytes:Buffer) {
 
 export async function research(url:string) {
   const r=await businessResearch(homepage(url));
+  if(r.business?.manual||!r.business?.sources.length)throw new WebsiteError('This website restricts automated research. Check the official domain before retrying.');
   const {brandName:companyName,description:overview,services:productsServices,industry}=r;
   const socialLinks={value:r.business?.facts.social.values||[]};
   const text=r.business?.facts.customers.values.join(' ')||'';
@@ -83,7 +88,10 @@ export async function recommend(names:string[],env=process.env,category='Unclass
         JSON.stringify({services:selected,industry,options:allowed}),{type:'object',properties:{order:{type:'array',items:{type:'integer'}}},required:['order']},{fast:true});
       if(Array.isArray(data.order)&&data.order.length===3&&new Set(data.order).size===3&&data.order.every((i:number)=>Number.isInteger(i)&&allowed[i]))
         return {method:'Gemini recommendation',priorities:data.order.map((i:number)=>allowed[i]),strategy:data.order.map((i:number)=>allowed[i]).join('. ')};
+      console.warn('[client-analysis] Gemini invalid priority indices');
     }
-  } catch { /* No provider diagnostics or uploaded content in logs. */ }
+  } catch (e:any) {
+    console.warn('[client-analysis] Gemini',Number.isInteger(e?.status)?e.status:'unavailable');
+  }
   return {method:'Template fallback',strategy:allowed.join('. ')};
 }
