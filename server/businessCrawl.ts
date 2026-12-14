@@ -68,6 +68,9 @@ export const issue=(e:any)=>{
  if(e.httpStatus)return 'The website returned HTTP '+e.httpStatus+'. Check your domain or retry later.';
  return 'The website could not be reached securely. Check the address or retry later.';
 };
+// Cache only a temporary refusal. Never reuse an old permission to crawl.
+const robotsCooldown=new Map<string,number>();
+const timedOut=(e:any)=>e.status===504||e.name==='TimeoutError'||/did not respond within/.test(e.message);
 export async function crawl(site:URL,progress=(stage:number)=>{},manual=false,fetcher=fetchPublicResource){
  const signal=AbortSignal.timeout(manual?24000:56000);
  const limited:string[]=[],pages:SitePage[]=[];
@@ -99,13 +102,23 @@ export async function crawl(site:URL,progress=(stage:number)=>{},manual=false,fe
  async function robotsFor(url:URL){
    const target=new URL('/robots.txt',url);
    try{
-     const r=await get(target,'robots');
+     if(fetcher===fetchPublicResource&&(robotsCooldown.get(url.origin)||0)>Date.now())
+       throw new WebsiteError('The last robots.txt check timed out. Wait one minute before retrying.');
+     const r=await get(target,'robots').catch(async error=>{
+       if(!timedOut(error)||signal.aborted||blocked||url.origin!==site.origin)throw error;
+       return get(target,'robots');
+     });
      if(r.contentType==='text/html')throw new WebsiteError('Unable to confirm crawling rules.');
      const rules=robotsParser(r.url,r.body.toString().trim());
      policies.set(new URL(r.url).origin,rules);policies.set(url.origin,rules);
    }catch(e:any){
-     if(e.status===504||e.name==='TimeoutError'||/did not respond within/.test(e.message))
-       throw new WebsiteError('The website did not return its crawl rules (robots.txt) in time. Please retry later. No pages were read.');
+     if(timedOut(e)){
+       if(fetcher===fetchPublicResource){
+         if(robotsCooldown.size>=256)robotsCooldown.delete(robotsCooldown.keys().next().value!);
+         robotsCooldown.set(url.origin,Date.now()+60000);
+       }
+       throw new WebsiteError('The website did not return its crawl rules (robots.txt) in time. Wait one minute and retry. No pages were read.');
+     }
      if(![404,410].includes(e.httpStatus))throw e;
      policies.set(url.origin,robotsParser(target.href,''));
    }

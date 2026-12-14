@@ -48,7 +48,19 @@ test('a robots timeout stops research and manual validation without a homepage r
      calls++;assert.equal(new URL(input).pathname,'/robots.txt');
      throw Object.assign(Error('timeout'),{status:504});
    }),/robots\.txt/);
-   assert.equal(calls,1);
+   assert.equal(calls,2);
+ }
+});
+test('robots retry still enforces a disallow and never retries a rate limit',async()=>{
+ for(const status of [504,429]){
+   let calls=0;
+   const result=await crawl(url,undefined,false,async input=>{
+     assert.equal(new URL(input).pathname,'/robots.txt');
+     if(++calls===1)throw Object.assign(Error('failure'),{status,httpStatus:status});
+     return {url:String(input),body:Buffer.from('User-agent: *\nDisallow: /'),contentType:'text/plain'};
+   });
+   assert.equal(result.restricted,true);
+   assert.equal(calls,status===504?2:1);
  }
 });
 test('loops, invalid certificates, deadlines and HTTP failures block submission',async()=>{
