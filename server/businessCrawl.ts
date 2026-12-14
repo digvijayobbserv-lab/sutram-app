@@ -104,6 +104,8 @@ export async function crawl(site:URL,progress=(stage:number)=>{},manual=false,fe
      const rules=robotsParser(r.url,r.body.toString().trim());
      policies.set(new URL(r.url).origin,rules);policies.set(url.origin,rules);
    }catch(e:any){
+     if(e.status===504||e.name==='TimeoutError'||/did not respond within/.test(e.message))
+       throw new WebsiteError('The website did not return its crawl rules (robots.txt) in time. Please retry later. No pages were read.');
      if(![404,410].includes(e.httpStatus))throw e;
      policies.set(url.origin,robotsParser(target.href,''));
    }

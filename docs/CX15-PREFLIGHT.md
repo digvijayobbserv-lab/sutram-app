@@ -1,6 +1,6 @@
 # Customer experience staging preflight · 14 December 2026
 
-**Held for approval.** Baseline `af9fbc6`. No hosted migrations, permissions, enrollment, client records or accounts changed. No production deployment, invoice issuance, real email or scheduler activation. The staging project passed identity and TLS verify-full checks. The CLI completed OAuth but the active MCP session still required reconnection. Verification used the existing protected PostgreSQL connection with read-only transactions confirmed by the server.
+**Historical preflight only.** See [the revised 015 activation](CX15-ACTIVATION.md) for current status. This earlier candidate and its timing rules are superseded. Baseline `af9fbc6`. No hosted migrations, permissions, enrollment, client records or accounts changed. No production deployment, invoice issuance, real email or scheduler activation. The staging project passed identity and TLS verify-full checks. The CLI completed OAuth but the active MCP session still required reconnection. Verification used the existing protected PostgreSQL connection with read-only transactions confirmed by the server.
 
 ## Hosted migration evidence
 

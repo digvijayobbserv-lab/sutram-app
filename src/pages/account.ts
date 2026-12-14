@@ -371,10 +371,17 @@ function agencyMasterPage(pilot=false,subscriptions=false): Raw {
   if (res.status === 'loading') return loading();
   if (res.status === 'error') return html`<div class="page">${alertBox('error', res.error || '')}</div>`;
   const { agencies, registrations } = res.data!;
+  const policy=subscriptions?resource('owner:trial-policy',()=>accountApi<{result:number}>('/trial-policy')):null;
   const pending = registrations.filter((r) => r.status === 'awaiting_email' || r.status === 'email_verified');
   const history = registrations.filter((r) => !pending.includes(r));
   return html`<div class="page">
     ${pageHeader('Agency Master', `${agencies.length} ${agencies.length === 1 ? 'agency' : 'agencies'} · ${pending.length} pending registration${pending.length === 1 ? '' : 's'}`, html`<button class="btn" data-act="acct.refresh" data-prefix="owner:">${icon('refresh', 15)} Refresh</button>`)}
+    ${policy?.data?html`<details class="card"><summary class="card-body">Standard trial · ${policy.data.result} full days</summary>
+      <form class="card-body" data-submit="acct.trialPolicy">
+       ${field({label:'Duration for future trials (24-hour days)',name:'days',type:'number',min:1,max:365,required:true,value:String(policy.data.result)})}
+       <p>Only new activations use this default. Existing subscriptions keep their expiry.</p>
+       ${formError()}<button class="btn btn-primary">Save trial duration</button>
+      </form></details>`:policy?.error?alertBox('warning','Trial duration settings unavailable.') :''}
     ${card('Registration requests', pending.length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Agency</th><th>Administrator</th><th>Location</th><th>Status</th><th>Actions</th></tr></thead><tbody>
       ${pending.map((r) => html`<tr><td><span class="strong">${r.name}</span><span class="muted small block">${r.legal_name} · ${r.website}</span></td>
         <td>${r.administrator_name}<span class="muted small block">${r.administrator_email}</span></td>
@@ -831,6 +838,13 @@ actions({
   },
   'acct.registerResearch': el=>beginResearch(el),
   'acct.registerManual': el=>beginResearch(el,true),
+  'acct.trialPolicy':async el=>{
+    const form=el as HTMLFormElement;
+    await submitting(form,async()=>{
+      await accountApi('/trial-policy',{method:'POST',body:{days:Number(formValues(form).days)}});
+      invalidate('owner:trial-policy');toast('Trial duration saved for new activations.','success');rerender();
+    });
+  },
   'acct.newTrial':async el=>{
     const form=el as HTMLFormElement,v=formValues(form),s=registrationState();
     const admin=requireText(v.administratorName,'Enter your name.','administratorName');

@@ -41,6 +41,16 @@ test('robots disallow and restricted HTTP responses require domain review, witho
    assert.ok((await crawl(url,undefined,manual,async()=>{throw Object.assign(Error(),{httpStatus:403})})).restricted);
  }
 });
+test('a robots timeout stops research and manual validation without a homepage request',async()=>{
+ for(const manual of [true,false]){
+   let calls=0;
+   await assert.rejects(crawl(url,undefined,manual,async input=>{
+     calls++;assert.equal(new URL(input).pathname,'/robots.txt');
+     throw Object.assign(Error('timeout'),{status:504});
+   }),/robots\.txt/);
+   assert.equal(calls,1);
+ }
+});
 test('loops, invalid certificates, deadlines and HTTP failures block submission',async()=>{
  for(const [error,match] of [[{code:'CERT_HAS_EXPIRED'},/certificate/],[{httpStatus:404},/404/],[{code:'ETIMEDOUT'},/reached/]] as const)
    await assert.rejects(crawl(url,undefined,true,async()=>{throw Object.assign(Error(),error)}),match);

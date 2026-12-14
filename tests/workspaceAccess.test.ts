@@ -55,7 +55,8 @@ test('workspace entitlement and plan changes enforce owner, expiry and tenant bo
   await run('reset role');
   assert.equal(await scalar("select count(*)::int from clients where agency_id=$1",[trial]),0);
   const period=await db.query(`select s.current_period_start,s.current_period_end,o.until_date,
-      (s.current_period_end=((o.until_date+1)::timestamp at time zone g.time_zone)) as valid_end
+      (s.current_period_end-s.current_period_start=interval '336 hours'
+       and o.until_date=((s.current_period_end-interval '1 microsecond') at time zone g.time_zone)::date) as valid_end
     from public.platform_subscriptions s join app.onboarding_access o using(agency_id)
     join public.agencies g on g.id=s.agency_id where s.agency_id=$1`,[trial]);
   assert.ok(period.rows[0].current_period_start);
@@ -88,11 +89,19 @@ test('workspace entitlement and plan changes enforce owner, expiry and tenant bo
   const access=()=>scalar('select public.my_workspaces()');
   const settings={plan:'Trial',status:'Active',enabled:true,modules:['projects','finance'],projects:2,pilot:false};
   await as(admin);
+  const duration=(days:number|null)=>scalar('select public.trial_policy($1)',[days]);
+  await assert.rejects(duration(20),/Product Owner/);
   await assert.rejects(configure(settings),/Product Owner/);
   assert.deepEqual(await access(),{});
   await as(other);
+  assert.equal(await duration(null),14);
+  await assert.rejects(duration(0));
+  assert.equal(await duration(21),21);
+  await run("reset role");
+  assert.equal(await scalar("select current_period_end-current_period_start=interval '336 hours' from platform_subscriptions where agency_id=$1",[trial]),true);
+  await as(other);
   await scalar('select public.set_agency_subscription($1,$2)',[trial,JSON.stringify({...settings,until:'2099-01-01'})]);
-  assert.equal(await scalar("select current_period_start=$2::timestamptz and current_period_end='2099-01-02 00:00:00+05:30'::timestamptz from platform_subscriptions where agency_id=$1",[trial,period.rows[0].current_period_start]),true);
+  assert.equal(await scalar("select date_trunc('milliseconds',current_period_start)=$2::timestamptz and (current_period_end at time zone 'Asia/Kolkata')::date=date '2099-01-01' and (current_period_start at time zone 'Asia/Kolkata')::time=(current_period_end at time zone 'Asia/Kolkata')::time from platform_subscriptions where agency_id=$1",[trial,period.rows[0].current_period_start]),true);
   await configure(settings);
   assert.deepEqual(await access(),{});
   await as(admin);

@@ -848,6 +848,10 @@ input:disabled, select:disabled, textarea:disabled { background: var(--gray-50);
  .trial-flow .field input,.trial-flow .btn-block{min-height:38px}
  .trial-flow .btn-block{margin-block:10px}
  .account-app .nav-link{min-height:34px;padding-block:7px}
+ .account-app .page:has(.cx-metrics) .empty{padding:14px 18px}
+ .account-app .page:has(.cx-metrics) .cx-metrics{gap:6px;margin:6px 0}
+ .account-app .page:has(.cx-metrics) .cx-metrics>div{padding:6px 12px}
+ .account-app .page:has(.cx-metrics) .cx-filter{margin:6px 0}
 }
 @media(max-width:860px){
  .trial-grid{grid-template-columns:1fr}

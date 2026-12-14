@@ -668,6 +668,15 @@ export function createAccountHandler(
       try { return await me(req); } catch { return getError(503, 'Your account could not be loaded.'); }
     }
 
+    if(pathname==='/api/accounts/trial-policy'&&enrolledMode&&['GET','POST'].includes(req.method)){
+      const owner=await requirePlatformOwner(req);
+      if(owner instanceof Response)return owner;
+      if(req.method==='GET')return rpcAsUser(owner,'trial_policy',{new_days:null});
+      const body=await readBody(req,500);
+      if(body instanceof Response)return body;
+      if(!Number.isInteger(body.days)||Number(body.days)<1||Number(body.days)>365)return getError(400,'Choose 1 to 365 full days.');
+      return rpcAsUser(owner,'trial_policy',{new_days:body.days});
+    }
     if(pathname==='/api/accounts/trial'&&req.method==='POST'){
       const user=await requireUser(req);
       if(user instanceof Response)return user;

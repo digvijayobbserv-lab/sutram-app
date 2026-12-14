@@ -41,12 +41,12 @@ export function panel(a:string,tab:string,resource:any,invalidate:any,subscripti
     ${check('enabled','Enable staging',s.enabled)} ${check('pilot','Authorize three active clients',s.pilot)}
     ${input('projects','Project cap (blank uses plan)',s.projects,'number')}
     ${input('paid','Paid client cap',s.paid,'number')}
-    ${input('until','Trial end or extension (inclusive)',s.until,'date')}
+    ${input('until','Trial end date (timed trials keep the expiry time)',s.until,'date')}
     ${modules.map(m=>check('module_'+m,m,s.modules?.includes(m)??true))}
     ${formError()}<button class="btn">Save access</button></form></details>`;
   const usage=html`<p>${s.used} / ${s.clients??'unlimited'} active clients
     ${s.clients!=null&&s.used>=s.clients?' · Upgrade or request additional capacity to add another client.':''}
-    ${s.until?' · Trial through '+s.until:''}</p>`;
+    ${s.until?' · Trial end date '+s.until:''}</p>`;
   if(tab!=='projects') return usage;
   if(selected.startsWith(a+'/')){
     const p=selected.split('/')[1];

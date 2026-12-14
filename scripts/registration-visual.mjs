@@ -37,6 +37,10 @@ try{
    const overflow=await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth);
    if(overflow)console.log(tag,name,'overflow',overflow);
    assert.equal(overflow,0);
+   if(tag.startsWith('desktop-')&&name==='dashboard'){
+     assert.equal(await page.evaluate(()=>document.documentElement.scrollHeight-innerHeight),0);
+     assert.ok(await page.locator('.empty').last().evaluate(el=>el.getBoundingClientRect().bottom<=innerHeight));
+   }
    await page.screenshot({path:folder+'/'+tag+'-'+name+'.png',fullPage:true,animations:'disabled'});
  }
  await page.goto(app+'login');await page.locator('#signin-email').waitFor();await shot('login');

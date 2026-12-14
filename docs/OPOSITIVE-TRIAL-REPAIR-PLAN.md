@@ -1,5 +1,7 @@
 # Opositive trial repair plan
 
+**Do not execute the historical repair draft.** It predates the exact-duration 015 installation. Verify the client and workspace privately, review the effective timestamps against the separate Product Owner decision, rehearse again and obtain independent repair approval. No Opositive repair was included in 015.
+
 **Held for client verification and separate hosted approval.** No hosted records were changed. The original `supabase/repairs/opositive_trial.sql` is a read-only check. The separate [held transaction](../supabase/repairs/opositive_trial_held.sql) fails closed without a scope check and ends in rollback. It is excluded from automatic migrations.
 
 ## Evidence and decision on 14 December 2026
