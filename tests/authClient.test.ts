@@ -69,6 +69,16 @@ test('an expired email link reports its error and creates no session', async () 
   assert.equal(auth.currentSession(), null);
 });
 
+test('verification errors and incomplete callbacks are scrubbed without accepting a session', () => {
+  setLocation('#access_token=unused&refresh_token=unused', '?error=access_denied&error_code=otp_expired');
+  assert.match(auth.consumeAuthRedirect()?.error || '', /expired/);
+  assert.equal(auth.currentSession(), null);
+  assert.equal(replacedUrl, '/tool.html#/auth/continue');
+  setLocation('#access_token=partial');
+  assert.match(auth.consumeAuthRedirect()?.error || '', /incomplete/);
+  assert.equal(auth.currentSession(), null);
+});
+
 test('malformed invitation or registration IDs are ignored', () => {
   setLocation('#/login', '?invitation=../../etc&registration=not-a-uuid');
   const redirect = auth.consumeAuthRedirect();

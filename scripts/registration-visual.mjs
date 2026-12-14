@@ -24,7 +24,7 @@ try{
    if(p==='/api/registration/research'){await hold;return send({research:demo,stage:'ready'})}
    if(p==='/auth/v1/signup'){redirect=url.searchParams.get('redirect_to');return send({identities:[{id}]})}
    if(p==='/auth/v1/token')return send({access_token:'fixture',refresh_token:'fixture',user});
-   if(p==='/api/accounts/trial'){activated=true;return send({agencyId:id})}
+   if(p==='/api/accounts/trial'){assert.equal(r.request().postDataJSON().administratorName,'Updated Admin');activated=true;return send({agencyId:id})}
    if(p==='/api/accounts/me')return send({user:{...user,trialAdmin:activated?undefined:'Applicant'},profile:{active:true,name:'Sample Admin'},agencies:activated?[{agencyId:id,agencyName:'Northstar Studio',role:'super_admin',agencyStatus:'Active',status:'active'}]:[],clients:[],pendingInvitations:[],rights:activated?{[id]:{modules:['finance','projects','reports']}}:{},pilot:true});
    if(p==='/api/accounts/clients')return send({clients:[]});
    if(p==='/api/accounts/employees')return send({employees:[]});
@@ -52,7 +52,9 @@ try{
  await page.click('form[data-submit="acct.login"] button[type=submit]');await page.waitForURL('**/register');
  await page.locator('[name=website]').waitFor();await shot('website');
  await page.fill('[name=website]',demo.sourceUrl);await page.click('[data-submit="acct.registerResearch"] button[type=submit]');await shot('loading');resolve();
- await page.waitForSelector('[data-submit="acct.profileContinue"]');await shot('profile');await page.click('[data-submit="acct.profileContinue"] button[type=submit]');
+ await page.waitForSelector('[data-submit="acct.profileContinue"]');await shot('profile');
+ await page.fill('[name=administratorName]','Updated Admin');
+ await page.click('[data-submit="acct.profileContinue"] button[type=submit]');
  await page.waitForSelector('[data-submit="acct.register"]');await shot('agency');
  await page.fill('[name=other]','SEO');await page.click('[data-submit="acct.register"] button[type=submit]');
  await page.waitForURL('**/overview');await page.waitForSelector('[data-act="acct.signout"]');await shot('dashboard');

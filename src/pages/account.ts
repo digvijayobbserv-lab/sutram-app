@@ -230,6 +230,7 @@ function registerPage(me?:AccountMe):Raw{
     if(s.step==='profile'&&profile)return html`<h1>Business profile</h1><p>${s.website} · ${change}</p>
       ${profile.limited.length?html`<small>${profile.limited[0]}</small>`:''}
       <form data-submit="acct.profileContinue">
+      ${field({label:'Administrator name',name:'administratorName',value:s.admin,required:true})}
       ${['brandName','industry','country'].map(k=>field({label:factLabels[k],name:k,value:v[k],required:true}))}
       <small>Check these suggestions. Missing or conflicting fields need your input.</small>
       ${formError()}<button class="btn btn-primary btn-block" type="submit">Continue →</button>
@@ -857,6 +858,7 @@ actions({
   },
   'acct.profileContinue':el=>{
     const s=registrationState(),v=formValues(el as HTMLFormElement);
+    s.admin=requireText(v.administratorName,'Enter your name.','administratorName');
     for(const k of ['brandName','industry','country'])s.values[k]=requireText(v[k],'Complete your profile.',k);
     s.step='services';rerender();
   },

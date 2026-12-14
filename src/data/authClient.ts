@@ -233,16 +233,24 @@ export function consumeAuthRedirect(): AuthRedirect | null {
   const query = new URLSearchParams(location.search);
   const invitationId = query.get('invitation') || '';
   const registrationId = query.get('registration') || '';
-  const isAuthFragment = /(^|&)(access_token|error)=/.test(hash);
-  if (!isAuthFragment && !invitationId && !registrationId) return null;
+  const isAuthFragment = /(^|&)(access_token|refresh_token|error|error_code)=/.test(hash);
+  const queryError = query.has('error') || query.has('error_code');
+  if (!isAuthFragment && !queryError && !invitationId && !registrationId) return null;
   const params = new URLSearchParams(isAuthFragment ? hash : '');
   const redirect: AuthRedirect = {
     type: params.get('type') || '',
     invitationId: /^[0-9a-f-]{36}$/i.test(invitationId) ? invitationId : '',
     registrationId: /^[0-9a-f-]{36}$/i.test(registrationId) ? registrationId : '',
-    error: params.get('error_description') || params.get('error') || '',
+    error: '',
   };
-  if (params.get('access_token') && params.get('refresh_token')) {
+  const problem = queryError ? query : params;
+  if (problem.has('error') || problem.has('error_code')) {
+    redirect.error = problem.get('error_code') === 'otp_expired'
+      ? 'This email link is invalid or expired'
+      : 'The email link could not be verified';
+  } else if (isAuthFragment && (!params.get('access_token') || !params.get('refresh_token'))) {
+    redirect.error = 'The sign-in link is incomplete. Open the original link in your email';
+  } else if (params.get('access_token') && params.get('refresh_token')) {
     const expiresIn = Number(params.get('expires_in') || 3600);
     const claims = decodeClaims(params.get('access_token')!);
     storeSession({
