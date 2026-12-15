@@ -1,6 +1,7 @@
-export type RosterColumn = 'name' | 'team' | 'jobTitle' | 'officialEmail' | 'employeeCode' | 'skills' | 'weeklyCapacityHours';
+export type RosterColumn = 'name' | 'team' | 'jobTitle' | 'officialEmail' | 'employeeCode' | 'skills' | 'weeklyCapacityHours' | 'manager' | 'serviceGroup';
 
 export interface RosterFileTable {
+  allocations?: RosterFileTable;
   headers: string[];
   rows: string[][];
   headerRow: number;
@@ -13,6 +14,8 @@ export const ROSTER_COLUMNS: { key: RosterColumn; label: string; required: boole
   { key: 'jobTitle', label: 'Designation', required: true },
   { key: 'officialEmail', label: 'Official work email', required: false },
   { key: 'employeeCode', label: 'Employee ID', required: false },
+  { key:'manager',label:'Reporting Manager',required:false },
+  { key:'serviceGroup',label:'Service group',required:false },
   { key: 'skills', label: 'Skills (comma-separated)', required: false },
   { key: 'weeklyCapacityHours', label: 'Weekly capacity hours', required: false },
 ];
@@ -23,6 +26,8 @@ const HEADER_ALIASES: Record<RosterColumn, string[]> = {
   jobTitle: ['jobtitle', 'designation', 'title', 'position', 'role'],
   officialEmail: ['officialemail', 'officialworkemail', 'workemail', 'email', 'emailaddress', 'companyemail'],
   employeeCode: ['employeeid', 'employeecode', 'staffid', 'empid', 'code'],
+  manager:['reportingmanager','reportingmanagerid','manager','managerid','reportsto','reportingto'],
+  serviceGroup:['service','servicegroup','servicegroups','servicename','servicecategory'],
   skills: ['skills', 'skillset', 'expertise', 'competencies'],
   weeklyCapacityHours: ['weeklycapacityhours', 'capacityhours', 'availablehours', 'hoursperweek'],
 };
@@ -140,7 +145,7 @@ async function readXlsxEntries(buffer: ArrayBuffer): Promise<Map<string, Uint8Ar
   return entries;
 }
 
-async function parseXlsx(buffer: ArrayBuffer): Promise<string[][]> {
+async function parseXlsx(buffer: ArrayBuffer): Promise<RosterFileTable> {
   const entries = await readXlsxEntries(buffer);
   const decoder = new TextDecoder();
   const readText = (path: string) => {
@@ -152,11 +157,13 @@ async function parseXlsx(buffer: ArrayBuffer): Promise<string[][]> {
   if (!workbookXml || !relationXml) throw new Error('The XLSX workbook is missing its worksheet index.');
   const workbook = parseXml(workbookXml, 'workbook');
   const relations = parseXml(relationXml, 'relationships');
-  const sheet = descendants(workbook, 'sheet')[0];
+  const sheets=descendants(workbook,'sheet');
+  const byName=(name:string)=>sheets.find(x=>headerKey(x.getAttribute('name')||'')===name);
+  function readSheet(sheet:Element){
   if (!sheet) throw new Error('The XLSX workbook contains no sheets.');
   const relationId = sheet.getAttribute('r:id') || sheet.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id');
   const relation = descendants(relations, 'Relationship').find((item) => item.getAttribute('Id') === relationId);
-  const target = relation?.getAttribute('Target');
+  const target = relation?.getAttribute('Target')?.replace(/^\/xl\//,'xl/');
   if (!target || target.startsWith('/') || target.includes('..')) throw new Error('The XLSX worksheet path is invalid.');
   const sheetPath = target.startsWith('xl/') ? target : `xl/${target}`;
   const sheetXml = readText(sheetPath);
@@ -180,6 +187,13 @@ async function parseXlsx(buffer: ArrayBuffer): Promise<string[][]> {
     }
     return Array.from({ length: row.length }, (_, i) => row[i] || '');
   }).filter((row) => row.some(Boolean));
+  }
+  const employees=byName('employees');
+  if(!employees&&sheets.length>1)throw Error('Choose a workbook with an Employees worksheet.');
+  const result=detectRosterTable(readSheet(employees||sheets[0]));
+  const reference=byName('projectallocation');
+  if(reference)result.allocations=detectRosterTable(readSheet(reference));
+  return result;
 }
 
 function headerKey(value: string): string {
@@ -199,7 +213,7 @@ export function detectRosterTable(rows: string[][]): RosterFileTable {
         if (candidate[column.key] === undefined && HEADER_ALIASES[column.key].includes(key)) candidate[column.key] = j;
       }
     }
-    const score = Number(candidate.name !== undefined) + Number(candidate.team !== undefined) + Number(candidate.jobTitle !== undefined);
+    const score = Number(candidate.employeeCode!==undefined)+Number(candidate.serviceGroup!==undefined)+Number(candidate.name !== undefined) + Number(candidate.team !== undefined) + Number(candidate.jobTitle !== undefined);
     if (score > best) { best = score; headerRow = i; mapping = candidate; }
   }
   if (headerRow < 0) throw new Error('Could not identify a header row. Add column headings or choose another sheet.');
@@ -214,10 +228,9 @@ export function detectRosterTable(rows: string[][]): RosterFileTable {
 export async function readRosterFile(file: File): Promise<RosterFileTable> {
   if (file.size > 5 * 1024 * 1024) throw new Error('Choose a CSV or XLSX file smaller than 5 MB.');
   const name = file.name.toLowerCase();
+  if(name.endsWith('.xlsx')||file.type==='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')return parseXlsx(await file.arrayBuffer());
   const rows = name.endsWith('.csv') || file.type === 'text/csv'
     ? parseCsv(await file.text())
-    : name.endsWith('.xlsx') || file.type === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-      ? await parseXlsx(await file.arrayBuffer())
       : name.endsWith('.json') || file.type === 'application/json'
         ? parseJsonRows(await file.text())
         : (() => { throw new Error('Choose a CSV, XLSX or JSON roster file.'); })();

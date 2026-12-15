@@ -14,17 +14,14 @@ let config: AccountConfig = { mode: 'local' };
 let session: AuthSession | null = null;
 let refreshing: Promise<AuthSession | null> | null = null;
 
-/**
- * Decide which account mode this deployment runs in. A static host without the account API
- * (404/no response) keeps the existing local rehearsal. A server that reports production but is
- * misconfigured fails closed instead of silently falling back to browser-only accounts.
- */
+// Only an explicit local server may enable the isolated rehearsal.
 export async function detectAccountMode(fetcher: typeof fetch = fetch): Promise<AccountConfig> {
+  const unavailable:AccountConfig={mode:'unavailable',error:'Account services are unavailable. Check your connection and reload.'};
   let res: Response;
   try {
     res = await fetcher('/api/accounts/config', { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(5000) });
   } catch {
-    return { mode: 'local' };
+    return unavailable;
   }
   let body: { mode?: string; supabaseUrl?: string; anonKey?: string; error?: string; operations?: boolean; environment?: string } | null = null;
   try { body = await res.json(); } catch { body = null; }
@@ -37,7 +34,8 @@ export async function detectAccountMode(fetcher: typeof fetch = fetch): Promise<
     };
   }
   if (res.status === 503 && body?.error) return { mode: 'unavailable', error: body.error };
-  return { mode: 'local' };
+  if(res.ok&&body?.mode==='local'&&['localhost','127.0.0.1'].includes(location.hostname))return {mode:'local'};
+  return unavailable;
 }
 
 export function configureAuth(next: AccountConfig): void {
@@ -195,10 +193,10 @@ export async function signOut(): Promise<void> {
 }
 
 /** Creates the administrator login for an agency registration and sends Supabase's verification email. */
-export async function signUpForRegistration(email: string, password: string, registrationId: string, redirectTo: string, administrator=''): Promise<{ existingAccount: boolean }> {
+export async function signUpForRegistration(email: string, password: string, registrationId: string, redirectTo: string, administrator='', selectedPlan='Trial'): Promise<{ existingAccount: boolean }> {
   const body = await authRequest(`/signup?redirect_to=${encodeURIComponent(redirectTo)}`, {
     method: 'POST',
-    body: JSON.stringify({ email: email.trim().toLowerCase(), password, data: administrator?{trial_admin:administrator}:{ registration_id: registrationId } }),
+    body: JSON.stringify({ email: email.trim().toLowerCase(), password, data: administrator?{trial_admin:administrator,selected_plan:selectedPlan}:{ registration_id: registrationId } }),
   });
   // With email confirmation enabled, an already-registered address returns a user with no identities.
   const identities = body?.identities ?? body?.user?.identities;

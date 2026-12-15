@@ -28,13 +28,12 @@ function jwt(claims: Record<string, unknown>): string {
   return `${b64({ alg: 'HS256' })}.${b64(claims)}.signature`;
 }
 
-test('account mode: no account API keeps the local rehearsal', async () => {
-  assert.deepEqual(await auth.detectAccountMode((async () => { throw new TypeError('offline'); }) as typeof fetch), { mode: 'local' });
-  assert.deepEqual(await auth.detectAccountMode((async () => new Response('<html>Not found</html>', { status: 404 })) as typeof fetch), { mode: 'local' });
-  assert.deepEqual(await auth.detectAccountMode((async () => Response.json({ mode: 'local' })) as typeof fetch), { mode: 'local' });
+test('account mode fails closed on missing or malformed config',async()=>{
+ for(const fetcher of [async()=>{throw new Error('offline')},async()=>new Response('missing',{status:404}),async()=>Response.json({mode:'local'})]){
+   assert.equal((await auth.detectAccountMode(fetcher as typeof fetch)).mode,'unavailable');
+ }
 });
-
-test('account mode: production uses only the public URL and anon key', async () => {
+test('configured account services use production mode',async()=>{
   const cfg = await auth.detectAccountMode((async () => Response.json({ mode: 'production', supabaseUrl: 'https://ref.supabase.co/', anonKey: 'anon' })) as typeof fetch);
   assert.deepEqual(cfg, { mode: 'production', supabaseUrl: 'https://ref.supabase.co', anonKey: 'anon', environment: 'staging' });
   const prod = await auth.detectAccountMode((async () => Response.json({ mode: 'production', supabaseUrl: 'https://ref.supabase.co', anonKey: 'anon', environment: 'production' })) as typeof fetch);

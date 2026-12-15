@@ -10,14 +10,16 @@ import { operations } from './operations.ts';
 
 type AccountEnv = Record<string, string | undefined>;
 type Fetcher = typeof fetch;
-type SessionUser = { verified:boolean; applicant:string; id: string; email: string; token: string };
+type SessionUser = { verified:boolean; applicant:string; selectedPlan:string; id: string; email: string; token: string };
 
 export const employeeRoles = new Set([
   'super_admin', 'cod', 'finance_lead', 'account_manager', 'project_manager', 'seo_tl', 'content_tl', 'tech_tl', 'outreach_tl',
   'seo_exec', 'content_exec', 'tech_exec', 'outreach_exec', 'qa_exec', 'finance_exec', 'reddit_exec',
   'scrub_exec', 'people_exec',
 ]);
-export const clientRoles = new Set(['client_admin', 'client_viewer']);
+export const clientRoles = new Set(['client_admin']);
+// Legacy read-only memberships must remain restricted to their own client.
+const scopedClientRoles = new Set([...clientRoles,'client_viewer']);
 const jsonHeaders = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -154,7 +156,7 @@ export function createAccountHandler(
     const res = await supabase('/auth/v1/user', { method: 'GET' }, token);
     if (!res.ok) return null;
     const user = await jsonFrom(res);
-    return user?.id && user?.email ? { verified:!!user.email_confirmed_at,applicant:text(user.user_metadata?.trial_admin,160),id: String(user.id), email: String(user.email).toLowerCase(), token } : null;
+    return user?.id && user?.email ? { verified:!!user.email_confirmed_at,applicant:text(user.user_metadata?.trial_admin,160),selectedPlan:['Starter','Growth','Scale','Enterprise'].includes(user.user_metadata?.selected_plan)?user.user_metadata.selected_plan:'Trial',id: String(user.id), email: String(user.email).toLowerCase(), token } : null;
   }
 
   async function rows(path: string): Promise<any[]> {
@@ -180,6 +182,7 @@ export function createAccountHandler(
     const res = await supabase(`/rest/v1/rpc/${fn}`, { method: 'POST', body: JSON.stringify(args) }, user.token);
     const data = await jsonFrom(res);
     if (res.ok) return response(200, { result: data });
+    if(fn==='team_leave'&&data?.code==='PGRST202')return getError(503,'Leave recording requires the Team Calendar database update.');
     // Messages raised by Sutram's own functions (P0001/P0002/28000) are written for users.
     if (['P0001', 'P0002', '28000'].includes(data?.code) && typeof data?.message === 'string') {
       return getError(data.code === 'P0002' ? 404 : data.code === '28000' ? 401 : 409, data.message);
@@ -309,7 +312,7 @@ export function createAccountHandler(
     const agency = (agencyId: string) => agencies.find((row) => row.id === agencyId);
     const client = (clientId: string) => clients.find((row) => row.id === clientId);
     return response(200, {
-      user: { id: user.id, email: user.email, ...(user.verified&&user.applicant&&!agencyRows.length&&!clientRows.length&&!owner?{trialAdmin:user.applicant}:{}) },
+      user: { id: user.id, email: user.email, ...(user.verified&&user.applicant&&!agencyRows.length&&!clientRows.length&&!owner?{trialAdmin:user.applicant,selectedPlan:user.selectedPlan}:{}) },
       profile: profiles[0] ? { name: profiles[0].name, phone: profiles[0].phone, active: profiles[0].active !== false } : null,
       platformOwner: owner && profiles[0]?.active!==false, ...(enabled?{pilot:true}:{}),
       ...(enrolledMode?{rights,subscriptionControls:owner}:{}),
@@ -705,14 +708,29 @@ export function createAccountHandler(
       const user=await requireUser(req);
       if(user instanceof Response)return user;
       if(!enrolledMode||!user.verified||!user.applicant)return getError(403,'Verify your administrator account before continuing.');
+      if(user.selectedPlan!=='Trial')return getError(409,'Checkout is unavailable. A paid subscription requires verified payment.');
       return createRegistration(req,user);
+    }
+    if(pathname==='/api/accounts/team-leave'&&req.method==='POST'){
+      const body=await readBody(req,1024);
+      if(body instanceof Response)return body;
+      const {a,employee,first_day,last_day,fraction}=body;
+      if(!enrolledMode||typeof a!=='string'||!UUID.test(a))return getError(403,'Workspace unavailable.');
+      const actor=await requireAgencyAdmin(req,a);
+      if(actor instanceof Response)return actor;
+      if(!await approved(actor,a))return getError(403,'Operational enrollment required.');
+      const valid=(v:unknown)=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().startsWith(v);
+      if(typeof employee!=='string'||!UUID.test(employee)||!valid(first_day)||!valid(last_day)||!['half','full'].includes(String(fraction)))
+        return getError(400,'Select a scheduled employee and valid leave dates.');
+      return rpcAsUser(actor,'team_leave',{a,employee,first_day,last_day,fraction});
     }
     if(pathname==='/api/accounts/agency-profile'&&req.method==='GET'){
       const id=new URL(req.url).searchParams.get('agencyId')||'';
       const admin=await requireAgencyAdmin(req,id);if(admin instanceof Response)return admin;
       const [profile]=await rows('agencies?id=eq.'+encodeURIComponent(id)+'&select=name,website,industry,services,public_contact');
       const [request]=await rows('agency_registration_requests?agency_id=eq.'+encodeURIComponent(id)+'&select=research_evidence');
-      return response(200,{profile,business:request?.research_evidence?.business});
+      const [subscription]=await rows('platform_subscriptions?agency_id=eq.'+encodeURIComponent(id)+'&select=plan,status,current_period_start,current_period_end,currency,monthly_amount');
+      return response(200,{profile,business:request?.research_evidence?.business,subscription});
     }
     if (pathname === '/api/accounts/registrations' && req.method === 'POST') return createRegistration(req);
 
@@ -797,7 +815,7 @@ export function createAccountHandler(
       if (!role && !owner) return getError(403, 'An active agency or client membership is required.');
       if (req.method === 'GET') {
         try {
-          const scopedClient = role && clientRoles.has(role)
+          const scopedClient = role && scopedClientRoles.has(role)
             ? (await rows(`client_memberships?agency_id=eq.${encodeURIComponent(agencyId)}&user_id=eq.${encodeURIComponent(user.id)}&status=eq.active&select=client_id`)).map((item) => String(item.client_id))
             : null;
           if (scopedClient && !scopedClient.length) return response(200, { clients: [] });
@@ -884,8 +902,12 @@ export function createAccountHandler(
         const designation = text(employee.designation, 120);
         const workEmail = text(employee.workEmail, 254).toLowerCase();
         const employeeCode = text(employee.employeeCode, 80);
-        const sourceKey = (text(employee.sourceKey, 160) || employeeCode || workEmail).toLowerCase();
-        if (!name || !department || !designation || !sourceKey || (body.individual===true&&(!employeeRoles.has(designation)||!workEmail||!employeeCode)) ||
+        const sourceKey = (employeeCode || workEmail).normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase();
+        const manager=text(employee.managerKey,160);
+        const groups=Array.isArray(employee.serviceGroups)?employee.serviceGroups.map(x=>text(x,100)).filter(Boolean):[];
+        if(manager===sourceKey&&manager)return getError(422,'Employees cannot report to themselves.');
+        if(groups.length>100)return getError(422,'Too many service groups.');
+        if (!name || !department || !designation || !sourceKey || (body.individual===true&&(!workEmail||!employeeCode)) ||
             (workEmail && !EMAIL.test(workEmail)) ||
             seenKeys.has(sourceKey) ||
             (workEmail && seenEmails.has(workEmail))) {
@@ -896,9 +918,14 @@ export function createAccountHandler(
         importRows.push({
           agency_id: agencyId, name, department, designation,
           work_email: workEmail || null, employee_code: employeeCode || null, source_key: sourceKey,
+          ...(manager?{manager_key:manager}:{}),...(groups.length?{service_groups:groups}:{}),
         });
       }
       try {
+        // PostgREST bulk inserts require uniform keys. Include optional columns only when mapped.
+        for(const key of ['manager_key','service_groups']){
+          if(importRows.some(row=>key in row))for(const row of importRows)row[key]??=key==='manager_key'?null:[];
+        }
         const imported = await write(
           'employee_directory?on_conflict=agency_id%2Csource_key',
           'POST',
@@ -908,6 +935,8 @@ export function createAccountHandler(
         await audit(agencyId, actor.id, 'employees.imported', 'employee_directory', '', { rows: imported.length });
         return response(200, { imported: imported.length, employees: imported });
       } catch (error) {
+        if(error instanceof DbError&&error.code==='PGRST204')return getError(503,'Reporting managers and service groups require the Team Directory database update. Nothing in this batch was saved.');
+        if(error instanceof DbError&&['23503','P0001'].includes(error.code))return getError(422,'Check reporting managers for missing references or cycles.');
         if (error instanceof DbError && error.status === 409) return getError(409, 'Import conflicts with an existing employee email or duplicate record. Resolve the match and retry.');
         return getError(503, 'Employee directory import failed.');
       }

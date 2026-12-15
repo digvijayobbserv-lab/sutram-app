@@ -1,0 +1,20 @@
+import {compareDelivery} from './operationalAnswers.ts';
+type Row=Record<string,any>;
+export function deliveryPulse(work:Row[],delivery:Row[],from:string,to:string){
+ const tasks=work.filter(t=>t.kind==='task'&&t.state!=='cancelled'&&t.due>=from&&t.due<=to);
+ const [p]=compareDelivery(delivery as any,from,to);
+ const count=(state:string)=>tasks.filter(t=>t.state===state).length;
+ const verified=delivery.filter(d=>d.due>=from&&d.due<=to&&d.verified&&d.verified<=to);
+ return [
+ ['Planned units',p.contracted],['Verified units',p.verified],['Pending units',p.contracted-p.verified],
+ ['Verified on time',verified.filter(d=>d.verified<=d.due).reduce((n,d)=>n+d.quantity,0)],
+ ['Tasks due',tasks.length],['QA approved',count('approved')],['Awaiting QA',count('complete')],['Rework',count('rework')],
+ ['Blocked open tasks',tasks.filter(t=>t.state==='open'&&t.ready===false).length]
+ ];
+}
+export function pulseCsv(rows:unknown[][]){
+ return rows.map(row=>row.map(value=>{
+   const s=String(value??'');
+   return '"'+(/^\s*[=+@-]/.test(s)?"'":'')+s.replaceAll('"','""')+'"';
+ }).join(',')).join('\r\n');
+}

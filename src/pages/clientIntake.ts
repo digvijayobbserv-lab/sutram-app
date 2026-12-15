@@ -66,11 +66,15 @@ export function clientIntake(a:string){
  ${s.ai?.priorities?html`<p><strong>Suggested research priorities</strong> · ${s.ai.priorities.join(' · ')}</p>`:''}
  <form data-submit="intake.save" data-input="intake.capture" data-agency="${a}">
  <fieldset ${s.saving||s.client?html`disabled`:''} class="intake-fields">
- ${groups.map(([title,...rows],i)=>(i===0?s.web:s.pdf)?html`<section><h3>${title}</h3>${i===3?deliveryRows(s.lines):''}<div class="intake-grid">
+ ${groups.map(([title,...rows],i)=>(i===0?s.web:s.pdf)?html`<details open><summary><strong>${title}</strong></summary>${i===3?deliveryRows(s.lines):''}<div class="intake-grid">
  ${rows.map(([name,label,type])=>{
  const opts={name,label,value:v[name]??'',required:name==='name',placeholder:'Not found · review'};
  return type==='text'?textarea({...opts,rows:2}):field({...opts,type:type||'text'});
- })}</div></section>`:'')}
+ })}</div></details>`:'')}
+ ${Object.keys(s.pdf?.extra||{}).length?html`<details open><summary>Additional agreement terms</summary>
+ <div class="intake-grid">${Object.entries(s.pdf.extra).map(([name,x]:any)=>html`<div>
+ ${x.values.length>1?html`<p role="alert">Conflicting ${x.label} values. Check Sources before confirming.</p>`:''}
+ ${field({name,label:x.label,value:v[name]||'',required:x.values.length>1})}</div>`)}</div></details>`:''}
  </fieldset>
  ${ready?html`<p>Saving creates one client and a private draft. Confirm purchased scope and commercial terms in Projects before activation.</p>
  <button class="btn btn-primary" type="submit">${s.saving?'Saving…':s.client?'Resume private draft':'Save draft and review scope'}</button>`:''}${formError()}</form>`}

@@ -13,14 +13,33 @@ const clauses={
   taxes:/gst|tds/i,terms:/credit|payment|invoic|advance|milestone/i,
   responsibilities:/agency|client|approval|dependenc|responsib/i,contacts:/poc|contact|@/i
 };
+const commercialLabels:Record<string,string>={
+ 'billing name':'Billing name','registered address':'Registered address','point of contact':'Point of contact',
+ 'client email':'Client email','billing email':'Billing email','client pan':'Client PAN','client gstin':'Client GSTIN',
+ 'agreement date':'Agreement date','contract duration':'Contract duration','setup fee':'Setup fee',
+ 'renewal':'Renewal','renewal terms':'Renewal','finance contact':'Finance contact','account manager':'Account manager'
+};
 export function inspectPages(pages:string[]) {
   const lines=pages.flatMap((page,i)=>page.split(/\r?\n/).map(line=>({page:i+1,line:line.trim().slice(0,400)})));
   const evidence=Object.fromEntries(Object.entries(clauses).map(([k,re])=>[k,lines.filter(x=>re.test(x.line)).slice(0,16)]));
+  const extra:Record<string,{label:string,values:string[]}>={};
+  for(const source of lines){
+    const match=source.line.match(/^([a-z ]{3,32})\s*[:|]\s*(.+)$/i);
+    if(!match)continue;
+    const key=match[1].trim().toLowerCase().replace(/\s+/g,' ');
+    if(!Object.hasOwn(commercialLabels,key))continue;
+    const label=commercialLabels[key],id='term_'+label.toLowerCase().replaceAll(' ','_');
+    const term=extra[id]??={label,values:[]};
+    const value=match[2].trim();
+    if(value&&!term.values.includes(value)&&term.values.length<8)term.values.push(value);
+    const sources=evidence[label]??=[];
+    if(sources.length<16)sources.push(source);
+  }
   const dates=new Set(evidence.dates.filter(x=>/commenc|effective|start date/i.test(x.line)).map(x=>x.line.match(/\d[\d ./-]{5,}\d/)?.[0]).filter(Boolean));
   const facts=analyzeContractText(pages.join('\n'));
   const rates=[...new Set(evidence.taxes.flatMap(x=>[...x.line.matchAll(/\bTDS\b(?:\s+at)?\s*[:@-]?\s*(\d+(?:\.\d{1,2})?)\s*%/gi)].map(m=>Number(m[1]))))];
   return {facts,tds:rates.length===1?rates[0]:null,tdsConflict:rates.length>1,review:reviewItems(facts),evidence,missing:Object.keys(evidence).filter(k=>!evidence[k].length),
-    conflict:dates.size>1,pages:pages.length};
+    extra,conflict:dates.size>1,pages:pages.length};
 }
 
 export async function extract(bytes:Buffer) {

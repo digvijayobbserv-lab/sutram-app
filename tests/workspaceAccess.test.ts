@@ -28,6 +28,7 @@ test('workspace entitlement and plan changes enforce owner, expiry and tenant bo
   for (const file of readdirSync(dir).filter(f => f.endsWith('.sql')&&!f.startsWith('008_')).sort()) {
     await run(readFileSync(dir+'/'+file,'utf8'));
   }
+  await run(readFileSync('supabase/candidates/016_team_directory.sql','utf8'));
   const id=(n:number)=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
   const [a,b,,,c3,admin,other,staff,client,qa,finance,viewer]=Array.from({length:12},(_,i)=>id(i+1));
   const as=async (user:string)=>run(`reset role; set role authenticated; set request.jwt.claim.sub='${user}'`);
@@ -106,6 +107,23 @@ test('workspace entitlement and plan changes enforce owner, expiry and tenant bo
   assert.deepEqual(await access(),{});
   await as(admin);
   assert.deepEqual(Object.keys(await access() as object),[a]);
+  await run('reset role');
+  const dirEmployee=id(93);
+  await run(`insert into employee_directory(id,agency_id,name,department,designation,user_id,source_key)
+   values('${dirEmployee}','${a}','Fictional','Delivery','Analyst','${staff}','a1');
+   insert into app.staff_plan values('${a}','${dirEmployee}',null,array['seo'],480,array[1,2,3,4,5]);`);
+  await assert.rejects(scalar("update employee_directory set manager_key='a1' where id=$1",[dirEmployee]),/cycle/);
+  await as(other);
+  const leave=(fraction:string)=>scalar("select public.team_leave($1,$2,'2027-01-04','2027-01-05',$3)",[a,dirEmployee,fraction]);
+  await assert.rejects(leave('full'));
+  await as(admin);
+  await leave('half');
+  await run('reset role');
+  const free=()=>scalar("select app.free_minutes($1,$2,'2027-01-04','seo',null)",[a,staff]);
+  assert.equal(await free(),240);
+  await as(admin);await leave('full');await leave('half');await run('reset role');
+  assert.equal(await free(),0);
+  await as(admin);
   const c=await scalar("insert into clients(agency_id,name) values($1,'Test') returning id",[a]);
   await command('project',null,{client_id:c,name:'My project'});
   assert.equal(await scalar('select count(*)::int from op_projects'),1);

@@ -9,7 +9,7 @@ import {liveReport} from './liveInsights.ts';
 import {liveFinance} from './liveFinance.ts';
 import {portfolio} from './portfolio.ts';
 import {adminSections as commonSections} from '../core/trial.ts';
-const adminSections=[commonSections[0],['Clients','building','','clients'],...commonSections.slice(1,6),['Growth','chart','','growth'],['Ask Sutram','search','','ask'],...commonSections.slice(6)] as const;
+const adminSections=[commonSections[0],['Clients','building','','clients'],commonSections[2],commonSections[1],commonSections[3],['Calendar','calendar','','calendar'],['Workflows','folder','','workflows'],['QA Centre','checkSquare','','qa-centre'],commonSections[4],commonSections[5],['Growth','chart','','growth'],['Ask Sutram','search','','ask'],...commonSections.slice(6)] as const;
 import {clientIntake,clearClients} from './clientIntake.ts';
 import {panel,clearPilot,reviewButton,reviewing} from './pilot.ts';
 import { html, raw, cx } from '../ui/html.ts';
@@ -25,6 +25,7 @@ import {
   signUpForRegistration, updatePassword,
 } from '../data/authClient.ts';
 import type { AuthRedirect } from '../data/authClient.ts';
+import {previewTeam} from '../core/teamImport.ts';
 import { readRosterFile } from '../data/rosterFile.ts';
 import { registrationResearch } from '../data/websiteResearch.ts';
 import {businessWebsite,stages,factLabels} from '../core/businessWebsite.ts';
@@ -39,7 +40,7 @@ interface PendingInvitation { id: string; agencyId: string; agencyName: string; 
 export interface AccountMe {
   pilot?:boolean;
   taskAssignment?:boolean;
-  user: { id: string; email: string; trialAdmin?:string };
+  user: { id: string; email: string; trialAdmin?:string; selectedPlan?:string };
   profile: { name: string; phone: string; active: boolean } | null;
   rights?:Record<string,{modules:string[],designation:string|null}>;
   subscriptionControls?:boolean;
@@ -60,13 +61,13 @@ const EMPLOYEE_ROLES = [
   'seo_exec', 'content_exec', 'tech_exec', 'outreach_exec', 'qa_exec', 'finance_exec', 'reddit_exec',
   'scrub_exec', 'people_exec',
 ] as const;
-const CLIENT_ROLES = ['client_admin', 'client_viewer'] as const;
+const CLIENT_ROLES = ['client_admin'] as const;
 const PENDING_REGISTRATION_KEY = 'sutram.pending.registration';
 import { operationalRepository } from '../data/operations.ts';
 import { taskAccess, taskRows, taskPanel, taskAction } from './liveTasks.ts';
 import { projectLimit } from '../core/trial.ts';
 
-const roleLabel = (role: string) => role==='cod'?'COD':role==='finance_lead'?'Finance Lead':(ROLE_LABELS as Record<string, string>)[role] || role;
+const roleLabel = (role: string) => role==='client_admin'||role==='client_viewer'?'Client': role==='cod'?'COD':role==='finance_lead'?'Finance Lead':(ROLE_LABELS as Record<string, string>)[role] || role;
 const roleOptions = (roles: readonly string[]): [string, string][] => roles.map((role) => [role, roleLabel(role)]);
 const dateText = (value: string | null | undefined) => value ? new Date(value).toLocaleString() : '—';
 
@@ -208,17 +209,20 @@ function registerPage(me?:AccountMe):Raw{
   if(me&&(!s.admin||s.email!==me.user.email||['account','verify'].includes(s.step))){
     s.admin=me.user.trialAdmin||'';s.email=me.user.email;s.step='website';
   }
+  const requested=new URLSearchParams(location.search).get('plan')||'Trial';
+  const plan=me?.user.selectedPlan||(!me&&['Starter','Growth','Scale','Enterprise'].includes(requested)?requested:'Trial');
   const v=s.values,profile=s.research?.business;
   const step=['account','verify','website','profile','services','review'].indexOf(s.step);
   const change=html`<button class="link" type="button" data-act="acct.registerRestart">Change website</button>`;
   const content=()=>{
-    if(s.step==='account')return html`<h1>Create your account</h1><p>Start your agency’s free trial.</p>
+    if(s.step==='account')return html`<h1>Create your account</h1><p>${plan==='Trial'?'Start your agency’s free trial.':plan+' · Checkout is unavailable. Registration saves your plan choice but grants no paid access.'}</p>
       <form data-submit="acct.newTrial">
       ${field({label:'Administrator name',name:'administratorName',required:true})}
       ${field({label:'Work email',name:'administratorEmail',type:'email',required:true})}
       ${field({label:'Password (10+ characters)',type:'password',minLength:10,name:'password',required:true})}
       ${formError()}<button type="submit" class="btn btn-primary btn-block">Create account →</button></form>`;
     if(s.step==='verify')return html`<h1>Check your email</h1><p>Open the verification link sent to ${s.email}. Then sign in to continue.</p><a class="btn btn-primary" href="#/login">Sign in</a>`;
+    if(plan!=='Trial')return html`<h1>${plan} selected</h1><p>Your email is verified. Checkout is unavailable. No charges or paid access until payment is verified.</p>`;
     if(s.step==='review')return html`<h1>Domain review pending</h1><p>This website restricts automated access. Sutram must review the domain before activation.</p>`;
     if(s.step==='website')return s.researching?html`<div role="status"><div class="join-spin"></div><h1>${stages[s.stage]}</h1><p>${s.website}</p><div class="join-skel"><i></i><i></i><i></i></div></div>`:
       html`<h1>Find your agency</h1><p>We’ll suggest details from your public website. Review them before continuing.</p>
@@ -246,7 +250,7 @@ function registerPage(me?:AccountMe):Raw{
   return html`<main class="join trial-flow"><header>${logoFull(150)}${me?html`<button class="btn btn-sm" data-act="acct.signout">Sign out</button>`:html`<a href="#/login" class="link">Sign in →</a>`}</header>
     <div class="trial-grid"><section class="join-card"><div class="join-kicker">Start Free Trial · Step ${step+1} of 6</div>
     <progress max="6" value="${step+1}"></progress>${content()}
-    <p class="join-plan">One active client · Project capacity set separately (default ${projectLimit('Trial')}).</p></section>
+    ${plan==='Trial'?html`<p class="join-plan">One active client · Project capacity set separately (default ${projectLimit('Trial')}).</p>`:''}</section>
     <aside><div class="join-kicker">Inside Sutram</div><h2>From signed scope to verified delivery</h2>
     <div class="flow-preview">${[['folder','Plan','Review purchased services and contract terms'],['users','Assign','Match work to your team’s availability'],['checkSquare','Verify','Review evidence and client approvals'],['receipt','Reconcile','Track invoices, receipts and balances']].map(([ic,label,copy])=>html`<div>${icon(ic,21)}<span><b>${label}</b><small>${copy}</small></span></div>`)}</div>
     <small>Workspace preview · Your agency starts empty.</small></aside></div></main>`;
@@ -326,7 +330,7 @@ function accountShell(me: AccountMe, route: Route, content: Raw): Raw {
         ${me.platformOwner ? html`<div class="nav-section"><div class="nav-heading">Platform</div>${link('Agency Master', '#/platform/agencies', 'building', path.startsWith('platform'))}</div>` : ''}
         ${adminAgencies.map((a) => html`<div class="nav-section"><div class="nav-heading">${a.agencyName}</div>
           ${adminSections.filter(([, , ,tab])=>!me.rights||['overview','settings','employees','integrations'].includes(tab)||
-            me.rights[a.agencyId]?.modules.includes(['clients','my-tasks','ask'].includes(tab)?'projects':tab==='growth'?'research':tab)).map(([label, ic, , tab]) => link(label, `#/agency/${a.agencyId}/${tab}`, ic,
+            me.rights[a.agencyId]?.modules.includes(['clients','my-tasks','ask','calendar','workflows','qa-centre'].includes(tab)?'projects':tab==='growth'?'research':tab)).map(([label, ic, , tab]) => link(label, `#/agency/${a.agencyId}/${tab}`, ic,
             route.parts[1] === a.agencyId && (route.parts[2] === tab || (tab === 'employees' && route.parts[2]==='invitations'))))}</div>`)}
       </nav>
     </aside>${ui.mobileNav ? html`<div class="scrim" data-act="shell.mobile"></div>` : ''}
@@ -403,7 +407,7 @@ function agencyMasterPage(pilot=false,subscriptions=false): Raw {
 
 // ---------------------------------------------------------------- Agency administration
 
-interface ImportPreview { fileName: string; rows: { name: string; department: string; designation: string; workEmail: string; employeeCode: string; sourceKey: string }[]; problems: string[] }
+type ImportPreview = ReturnType<typeof previewTeam> & {fileName:string};
 
 function operationsTab(agencyId: string, tab: string,pilot=false): Raw {
   const repo = operationalRepository(agencyId);
@@ -450,7 +454,7 @@ function agencyAdminPage(me: AccountMe, agency: AgencyAccess, tab: string, clien
   const section = adminSections.find((item) => item[3] === tab);
   const a=agency.agencyId;
   const enabled=!!me.rights?.[a];
-  if(enabled&&['overview','clients','growth'].includes(tab)){
+  if(enabled&&['overview','clients','growth','reports','calendar','workflows','qa-centre'].includes(tab)){
     return html`<div class="page">${pageHeader(section![0],agency.agencyName,html`<a class="btn" href="${base}/employees">Team</a><a class="btn btn-primary" href="${base}/clients">Clients</a>`)}
       ${tab==='clients'&&!clientId?html`${panel(a,tab,resource,invalidate)}${clientIntake(a)}`:''}
       ${portfolio(a,resource,tab,clientId,part)}</div>`;
@@ -460,6 +464,9 @@ function agencyAdminPage(me: AccountMe, agency: AgencyAccess, tab: string, clien
     const settings=resource('agency:'+a+':profile',()=>accountApi<any>('/agency-profile?agencyId='+a));
     const record=settings.data;
     return html`<div class="page">${pageHeader('Settings',agency.agencyName)}
+      ${card('Subscription & Billing',record?.subscription?html`<p>${record.subscription.plan} · ${record.subscription.status}</p>
+      <p>${record.subscription.current_period_start?new Date(record.subscription.current_period_start).toLocaleString():'Start unavailable'} – ${record.subscription.current_period_end?new Date(record.subscription.current_period_end).toLocaleString():'End unavailable'}</p>
+      <p>Online checkout is unavailable. Upgrades require verified payment.</p>`:settings.error?'Subscription unavailable':record?'No subscription found':'Loading…')}
       ${card('Agency Profile',record?html`<p>${record.profile.website} · ${record.profile.industry}</p><p>${record.profile.services?.join(', ')}</p>
       ${record.business?html`<details><summary>Optional business research</summary>${businessSummary(record.business)}</details>`:''}`:html`<p>${settings.error?'Profile unavailable':'Loading…'}</p>`)}
       ${card('Account access',html`<p>${me.user.email}</p><a class="link" href="#/account">My access</a>`)}</div>`;
@@ -518,10 +525,11 @@ function employeesTab(agency: AgencyAccess): Raw {
   const employeeForm=card('Add an employee',html`<details><summary>Create individual profile</summary>
     <form data-submit="acct.employee" data-agency="${agency.agencyId}">
     <div class="form-grid">
-    ${field({label:'Full name',name:'name',required:true})}${field({label:'Work email',name:'workEmail',type:'email',required:true})}
-    ${field({label:'Department',name:'department',required:true})}${select({label:'Position',name:'designation',options:roleOptions(EMPLOYEE_ROLES),required:true})}
-    ${field({label:'Employee ID',name:'employeeCode',required:true})}</div>
-    <p>Creates a directory profile only. Assign reporting lines, skills and hours under Team and workload after project enrollment.</p>
+    ${field({label:'Employee Name',name:'name',required:true})}${field({label:'Employee ID',name:'employeeCode',required:true})}
+    ${field({label:'Official Email',name:'workEmail',type:'email',required:true})}${field({label:'Department',name:'department',required:true})}
+    ${field({label:'Designation',name:'designation',required:true})}
+    ${select({label:'Reporting Manager',name:'managerKey',empty:'No manager assigned',options:(res.data?.employees||[]).map(e=>[e.source_key,e.name+' · '+(e.employee_code||e.department)] as [string,string])})}</div>
+    <p>Saving a profile does not send an invitation or grant access.</p>
     ${formError()}<button class="btn btn-primary">Save profile</button></form></details>`);
   const importCard = card('Import Employee Master', html`
     ${importEnvironment() === 'staging'
@@ -529,8 +537,8 @@ function employeesTab(agency: AgencyAccess): Raw {
       : alertBox('info', 'Importing never creates logins; each person gets access only after you send an invitation and they verify their email.')}
     ${preview ? html`<p><strong>${preview.rows.length}</strong> row(s) ready from ${preview.fileName}.</p>
       ${preview.problems.length ? alertBox('error', html`${preview.problems.length} row(s) need fixing before import:<ul>${preview.problems.slice(0, 8).map((p) => html`<li>${p}</li>`)}</ul>`) : ''}
-      <div class="table-wrap"><table class="data-table"><thead><tr><th>Name</th><th>Department</th><th>Designation</th><th>Work email</th><th>Employee ID</th></tr></thead><tbody>
-        ${preview.rows.slice(0, 10).map((row) => html`<tr><td>${row.name}</td><td>${row.department}</td><td>${row.designation}</td><td>${row.workEmail || '—'}</td><td>${row.employeeCode || '—'}</td></tr>`)}
+      <div class="table-wrap"><table class="data-table"><thead><tr><th>Name</th><th>Department</th><th>Designation</th><th>Work email</th><th>Employee ID</th><th>Reporting Manager</th><th>Service groups</th></tr></thead><tbody>
+        ${preview.rows.slice(0, 10).map((row) => html`<tr><td>${row.name}</td><td>${row.department}</td><td>${row.designation}</td><td>${row.workEmail || '—'}</td><td>${row.employeeCode || '—'}</td><td>${row.manager||'—'}</td><td>${row.serviceGroups?.join(', ')||'—'}</td></tr>`)}
       </tbody></table></div>${preview.rows.length > 10 ? html`<p class="muted small">Showing 10 of ${preview.rows.length}.</p>` : ''}
       ${importSafetyPanel(agency, preview.rows.length)}
       <form data-submit="acct.importEmployees" data-agency="${agency.agencyId}" data-agency-name="${agency.agencyName}" class="stack">
@@ -539,7 +547,7 @@ function employeesTab(agency: AgencyAccess): Raw {
         ${formError()}<div class="page-actions"><button class="btn" type="button" data-act="acct.importCancel" data-agency="${agency.agencyId}">Cancel</button><button class="btn btn-primary" type="submit" ${preview.problems.length ? raw('disabled') : ''}>Import ${preview.rows.length} row(s)</button></div></form>`
     : html`<form data-submit="acct.previewEmployees" data-agency="${agency.agencyId}" class="stack">
       <div class="field"><label for="f-employeeFile">CSV, XLSX or JSON file</label><input id="f-employeeFile" name="employeeFile" type="file" accept=".csv,.xlsx,.json,text/csv,application/json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required>
-      <div class="hint">Columns: name, department, designation, work email (needed for an invitation), employee ID. The file is read in this browser; only the mapped columns are sent.</div></div>
+      <div class="hint">Use Employees for the six basic fields and Project Allocation for employee IDs and service groups. Review missing fields before saving.</div></div>
       ${formError()}<div class="page-actions"><button class="btn btn-primary" type="submit">Preview import</button></div></form>`}`);
   if (res.status === 'loading') return html`${importCard}${loading()}`;
   if (res.status === 'error') return html`${importCard}${alertBox('error', res.error || '')}`;
@@ -616,7 +624,7 @@ export function accountView(route: Route): { page: Raw; title: string } {
   let page: Raw;
   let title = 'My access';
   const modules=me.rights?.[id]?.modules;
-  const deniedModule=me.rights&&section==='agency'&&['finance','reports','projects','department','client-management','my-tasks','ask','growth'].includes(tab)
+  const deniedModule=me.rights&&section==='agency'&&['calendar','workflows','qa-centre','finance','reports','projects','department','client-management','my-tasks','ask','growth'].includes(tab)
     &&!modules?.includes(['finance','reports'].includes(tab)?tab:tab==='growth'?'research':'projects');
   if(deniedModule||(me.rights&&section==='portal'&&!modules)){
     page=html`<div class="page">${alertBox('info','This workspace or module is inactive. Contact your administrator.')} <a href="#/account">My access</a></div>`;
@@ -657,7 +665,7 @@ export function accountView(route: Route): { page: Raw; title: string } {
     page = homePage(me);
   }
   if(cfg.operations&&me.pilot&&me.rights?.[id]&&!deniedModule&&
-    ((section==='agency'&&taskAccess(me,id)&&['ask','growth','reports','department','client-management','finance','my-tasks','employees'].includes(tab))||
+    ((section==='agency'&&taskAccess(me,id)&&['qa-centre','workflows','ask','growth','reports','department','client-management','finance','my-tasks','employees'].includes(tab))||
     (section==='portal'&&me.clients.some(c=>c.agencyId===id&&c.clientId===tab&&c.status==='active'&&c.clientStatus==='Active')))){
     page=html`${page}<div class="page">${operationDesk(id,me.user.id,resource,section==='portal'?tab:'')}</div>`;
   }
@@ -834,7 +842,7 @@ actions({
     const form=el as HTMLFormElement,v=formValues(form),s=registrationState();
     const admin=requireText(v.administratorName,'Enter your name.','administratorName');
     await submitting(form,async()=>{
-      const result=await signUpForRegistration(v.administratorEmail,v.password,'',appUrl(),admin);
+      const result=await signUpForRegistration(v.administratorEmail,v.password,'',appUrl(),admin,new URLSearchParams(location.search).get('plan')||'Trial');
       s.email=v.administratorEmail;s.admin=admin;
       if(result.existingAccount){continueState.message='Sign in with your existing email.';navigate('#/login');return;}
       s.step='verify';rerender();
@@ -895,25 +903,8 @@ actions({
     const file = (form.elements.namedItem('employeeFile') as HTMLInputElement | null)?.files?.[0];
     if (!file) throw new AppError('Choose an employee file to preview.', 'validation', 'employeeFile');
     const table = await readRosterFile(file);
-    const at = (row: string[], key: keyof typeof table.mapping) => {
-      const index = table.mapping[key];
-      return index === undefined ? '' : String(row[index] ?? '').trim();
-    };
-    const problems: string[] = [];
-    const seen = new Set<string>();
-    const rows = table.rows.map((row, index) => {
-      const item = {
-        name: at(row, 'name'), department: at(row, 'team'), designation: at(row, 'jobTitle'),
-        workEmail: at(row, 'officialEmail').toLowerCase(), employeeCode: at(row, 'employeeCode'), sourceKey: '',
-      };
-      item.sourceKey = (item.employeeCode || item.workEmail || `${item.name}|${item.department}|${item.designation}`).toLowerCase();
-      const line = `Row ${index + table.headerRow + 2}`;
-      if (!item.name || !item.department || !item.designation) problems.push(`${line}: name, department and designation are required.`);
-      if (item.workEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(item.workEmail)) problems.push(`${line}: work email is not valid.`);
-      if (seen.has(item.sourceKey)) problems.push(`${line}: duplicate of an earlier row.`);
-      seen.add(item.sourceKey);
-      return item;
-    });
+    const {employees}=await accountApi<{employees:EmployeeRow[]}>('/employees?agencyId='+agencyId);
+    const {rows,problems}=previewTeam(table,employees);
     if (!rows.length) throw new AppError('The file has no employee rows.');
     if (rows.length > 2000) throw new AppError('Import at most 2,000 employees at a time.');
     ui.view[`acct-import-${agencyId}`] = { fileName: file.name, rows, problems } satisfies ImportPreview;
@@ -925,7 +916,7 @@ actions({
   },
   'acct.employee':async el=>{
     const form=el as HTMLFormElement,a=form.dataset.agency!,v=formValues(form);
-    const employee={name:v.name,department:v.department,designation:v.designation,employeeCode:v.employeeCode,workEmail:v.workEmail};
+    const employee={name:v.name,managerKey:v.managerKey,department:v.department,designation:v.designation,employeeCode:v.employeeCode,workEmail:v.workEmail};
     await submitting(form,async()=>{
       await accountApi('/employees/import',{method:'POST',body:{agencyId:a,individual:true,employees:[employee],confirmation:{agencyId:a,totalRows:1,environment:importEnvironment()}}});
       invalidate('agency:'+a+':');toast('Employee profile saved.','success');rerender();
@@ -983,7 +974,7 @@ actions({
     const agencyId = el.dataset.agency || '';
     openModal(() => modalShell(`Invite a user for ${el.dataset.name}`, html`<form id="acct-client-invite" data-submit="acct.createClientInvite" data-agency="${agencyId}" data-client="${el.dataset.id}" novalidate>
         ${field({ label: 'Full name', name: 'name', required: true })}${field({ label: 'Work email', name: 'email', type: 'email', required: true })}
-        ${select({ label: 'Client role', name: 'role', options: roleOptions(CLIENT_ROLES), value: 'client_viewer', hint: 'Client Admin can see invoices and respond to approvals; Client Viewer is read-only.' })}
+        <input type="hidden" name="role" value="client_admin"><p>Client access includes approvals and issued invoices for this client only.</p>
         <p class="muted small">This saves a draft. Nothing is emailed until you choose Send.</p>${formError()}</form>`,
       html`<button class="btn" data-act="modal.close">Cancel</button><button class="btn btn-primary" type="submit" form="acct-client-invite">Save draft invitation</button>`), 'md');
   },

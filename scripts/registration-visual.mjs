@@ -58,6 +58,12 @@ try{
  await page.waitForSelector('[data-submit="acct.register"]');await shot('agency');
  await page.fill('[name=other]','SEO');await page.click('[data-submit="acct.register"] button[type=submit]');
  await page.waitForURL('**/overview');await page.waitForSelector('[data-act="acct.signout"]');await shot('dashboard');
+ for(const [route,title] of [['calendar','Team Calendar'],['reports','Agency Pulse'],['workflows','Project workflow'],['qa-centre','Evidence review and rework']]){
+   await page.goto(app+'agency/'+id+'/'+route);
+   await page.getByText(title,{exact:true}).first().waitFor({timeout:7000});
+   await shot(route);
+ }
+ await page.goto(app+'agency/'+id+'/overview');
  if(process.env.SUTRAM_INTAKE_QA==='1')await (await import('./client-intake-check.mjs')).clientCheck(page,app,id,demo,shot);
  assert.deepEqual(errors,[]);await page.close();console.log('PASS',tag);
  }

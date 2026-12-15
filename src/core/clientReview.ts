@@ -7,7 +7,8 @@ export function websiteFields(result:any){
 export function contractFields(result:any){
  const f=result.facts;
  const lines=(items:any[])=>items.map(x=>x.text).join('\n');
- return {legal:f.clientName.value||'',start:f.startDate.value||'',end:f.endDate.value||'',
+  return {...Object.fromEntries(Object.entries(result.extra||{}).map(([key,x]:any)=>[key,x.values.length===1?x.values[0]:''])),
+   legal:f.clientName.value||'',start:f.startDate.value||'',end:f.endDate.value||'',
    purchased:f.services.value?.join(', ')||'',fee:String(f.monthlyFee.value??''),currency:f.currency.value||'',
    gst:/\b(?:IGST|GST)\b/i.test(f.taxRate.sourceQuote)?String(f.taxRate.value??''):'',tds:String(result.tds??''),credit:String(f.paymentTermsDays.value??''),
    billing:[f.billingModel.value,f.billingFrequency.value,lines(f.billingTerms)].filter(Boolean).join('\n'),
