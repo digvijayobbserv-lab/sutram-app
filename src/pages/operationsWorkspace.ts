@@ -64,11 +64,11 @@ async function loadOperationsWorkspace(agencyId: string) {
   const repo = operationalRepository(agencyId);
   async function read(table: Collection, kind?: string) {
     const out: OperationRow[] = [];
-    for (let offset = 0; ; offset += 100) {
-      const batch = await repo.list(table, { offset, kind });
+    for (let offset = 0; ; offset += 500) {
+      const batch = await repo.list(table, { offset, limit: 500, kind });
       if (batch.some((r) => r.agency_id !== agencyId)) throw Error('Tenant mismatch');
       out.push(...batch);
-      if (batch.length < 100) return out;
+      if (batch.length < 500) return out;
     }
   }
   const [projects, clientsRes, employeesRes, invitesRes, tasks, evidence, qaDecisions, schedules, invoices, payments, reports] = await Promise.all([

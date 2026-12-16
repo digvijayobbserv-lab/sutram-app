@@ -70,28 +70,32 @@ async function loadAccountWorkspace(agencyId: string) {
   const repo = operationalRepository(agencyId);
   async function read(table: Collection, kind?: string) {
     const out: OperationRow[] = [];
-    for (let offset = 0; ; offset += 100) {
-      const batch = await repo.list(table, { offset, kind });
+    for (let offset = 0; ; offset += 500) {
+      const batch = await repo.list(table, { offset, limit: 500, kind });
       if (batch.some((r) => r.agency_id !== agencyId)) throw Error('Tenant mismatch');
       out.push(...batch);
-      if (batch.length < 100) return out;
+      if (batch.length < 500) return out;
     }
   }
-  const [projects, clientsRes, tasks, reports, invoices, balances] = await Promise.all([
-    read('projects'),
+  const projectsPromise = read('projects');
+  const viewsPromise = projectsPromise.then((projs) =>
+    Promise.all(projs.filter((x) => x.status === 'active').map(async (p) => {
+      try {
+        const res = await accountApi<any>('/workspace', { method: 'POST', body: { a: agencyId, p: p.id, cmd: 'view', d: {} } });
+        return res.result ? { project: p, view: res.result } : null;
+      } catch { return null; }
+    })).then((arr) => arr.filter((x): x is Row => Boolean(x))),
+  );
+  const [projects, clientsRes, tasks, reports, invoices, balances, views] = await Promise.all([
+    projectsPromise,
     accountApi<{ clients: Row[] }>(`/clients?agencyId=${agencyId}`).catch(() => ({ clients: [] })),
     read('work', 'task'),
     read('work', 'report'),
     read('invoices'),
     read('balances'),
+    viewsPromise,
   ]);
   const activeProjects = projects.filter((x) => x.status === 'active');
-  const views = (await Promise.all(activeProjects.map(async (p) => {
-    try {
-      const res = await accountApi<any>('/workspace', { method: 'POST', body: { a: agencyId, p: p.id, cmd: 'view', d: {} } });
-      return res.result ? { project: p, view: res.result } : null;
-    } catch { return null; }
-  }))).filter((x): x is Row => Boolean(x));
   const assignedClientIds = new Set(activeProjects.map((p) => p.client_id).filter(Boolean));
   const clients = (clientsRes.clients || []).filter((c) => !['Archived', 'Inactive'].includes(String(c.status || '')) && assignedClientIds.has(c.id));
   return { projects: activeProjects, clients, tasks, views, reports, invoices, balances };

@@ -16,7 +16,9 @@ export async function operations(req: Request, body: Record<string, unknown>, se
     const table = collections.find(x => x === q.get('collection'));
     const offset = q.get('offset') || '0';
     if (!table || !/^\d{1,7}$/.test(offset)) return bad();
-    const filters = new URLSearchParams({ agency_id: 'eq.' + agency, limit: '100', offset,
+    const reqLimit = Number(q.get('limit') || 100);
+    const limit = String(Number.isInteger(reqLimit) && reqLimit >= 1 && reqLimit <= 500 ? reqLimit : 100);
+    const filters = new URLSearchParams({ agency_id: 'eq.' + agency, limit, offset,
       order: table === 'balances' ? 'id.asc' : 'created_at.desc,id.asc' });
     if (project) filters.set(table === 'projects' ? 'id' : 'project_id', 'eq.' + project);
     if (table === 'work' && q.get('kind')) {

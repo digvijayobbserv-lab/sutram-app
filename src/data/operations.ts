@@ -11,10 +11,11 @@ export function operationalRepository(agency: string) {
     if (project) q.set('project', project);
     return q;
   }
-  async function list(collection: Collection, options: { project?: string; offset?: number; kind?: string; mine?: boolean } = {}) {
+  async function list(collection: Collection, options: { project?: string; offset?: number; limit?: number; kind?: string; mine?: boolean } = {}) {
     const q = endpoint(options.project);
     q.set('collection',collection);
     if (options.offset) q.set('offset', String(options.offset));
+    if (options.limit) q.set('limit', String(options.limit));
     if (options.kind) q.set('kind',options.kind);
     if (options.mine) q.set('mine','true');
     return (await accountApi<{result: OperationRow[]}>('/operations?' + q)).result;

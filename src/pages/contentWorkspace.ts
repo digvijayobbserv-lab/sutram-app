@@ -45,11 +45,11 @@ async function loadContentWorkspace(agencyId: string, role: string) {
   const review = isContentReviewer(role);
   async function read(table: Collection, kind?: string, mine = false) {
     const out: OperationRow[] = [];
-    for (let offset = 0; ; offset += 100) {
-      const batch = await repo.list(table, { offset, kind, mine });
+    for (let offset = 0; ; offset += 500) {
+      const batch = await repo.list(table, { offset, limit: 500, kind, mine });
       if (batch.some((r) => r.agency_id !== agencyId)) throw Error('Tenant mismatch');
       out.push(...batch);
-      if (batch.length < 100) return out;
+      if (batch.length < 500) return out;
     }
   }
   const [projects, clientsRes, tasks, evidence, qaDecisions] = await Promise.all([
