@@ -7,6 +7,8 @@ import {domainKey,factLabels,WebsiteError} from '../src/core/businessWebsite.js'
 import {normalizeServices} from './businessProfile.js';
 
 import { operations } from './operations.js';
+import { computeNextTransition, resolveStage } from '../src/core/workflowEngine.js';
+                                                                    
 
                                                      
                             
@@ -579,6 +581,51 @@ export function createAccountHandler(
         const {remember}=await import('./remember.js');
         return await remember(req,baseUrl,anonKey,requestFetch);
       }catch{return getError(503,'Session unavailable.');}
+    }
+
+    if (pathname === '/api/accounts/workflow' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 120000);
+        if (body instanceof Response) return body;
+        const { a, p, workId, action, payload = {}, effectiveRole = 'agency_admin', actorName } = body                       ;
+        if (!UUID.test(String(a || '')) || !UUID.test(String(p || '')) || !UUID.test(String(workId || '')) || typeof action !== 'string') {
+          return getError(400, 'Invalid workflow request.');
+        }
+        if (!await approved(user, String(a)) && !await isPlatformOwner(user.id)) {
+          return getError(403, 'Workspace unavailable.');
+        }
+        const curRes = await requestFetch(`${baseUrl}/rest/v1/op_work?id=eq.${workId}&agency_id=eq.${a}&project_id=eq.${p}&select=id,state,details`, {
+          headers: userHeaders(user.token),
+        });
+        const curRows = curRes.ok ? await curRes.json() : [];
+        const cur = Array.isArray(curRows) ? curRows[0] : null;
+        if (!cur) return getError(404, 'Work item not found.');
+        const details = (cur.details && typeof cur.details === 'object') ? cur.details : {};
+        const currentStage = resolveStage({ state: cur.state, details });
+        const { nextStage, nextState, nextDetails } = computeNextTransition({
+          currentStage,
+          currentState: String(cur.state || 'open'),
+          action: action                  ,
+          details,
+          payload: (payload && typeof payload === 'object') ? payload : {},
+          actorId: user.id,
+          actorName: typeof actorName === 'string' && actorName.trim() ? actorName.trim() : user.email,
+          effectiveRole: String(effectiveRole || 'agency_admin'),
+        });
+        const rpcRes = await rpcAsUser(user, 'workflow_transition', {
+          a, p, work_id: workId, next_state: nextState, next_details: nextDetails,
+        });
+        if (!rpcRes.ok) {
+          const err = await rpcRes.json().catch(() => ({}));
+          return getError(rpcRes.status === 403 ? 403 : 409, err.message || 'Workflow transition could not be saved.');
+        }
+        const updated = await rpcRes.json().catch(() => null);
+        return response(200, { result: updated, nextStage, nextState });
+      } catch (e) {
+        return getError(400, e instanceof Error ? e.message : 'Workflow transition failed.');
+      }
     }
 
     if(pathname==='/api/accounts/workspace'&&req.method==='POST'){

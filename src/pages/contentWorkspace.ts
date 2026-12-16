@@ -6,6 +6,8 @@ import { accountApi } from '../data/authClient.ts';
 import { viewState, rerender } from '../app/core.ts';
 import { askWorkspace } from '../core/operationalAnswers.ts';
 import type { Collection, OperationRow } from '../core/operations.ts';
+import { resolveStage, stageLabel, stageTone } from '../core/workflowEngine.ts';
+import type { QcFinding, ContentVersion } from '../core/workflowEngine.ts';
 
 type Row = Record<string, any>;
 
@@ -63,9 +65,10 @@ async function loadContentWorkspace(agencyId: string, role: string) {
       return res.result ? { project: p, view: res.result } : null;
     } catch { return null; }
   }))).filter((x): x is Row => Boolean(x));
-  const assignedClientIds = new Set(projects.map((p) => p.client_id).filter(Boolean));
-  const clients = (clientsRes.clients || []).filter((c) => assignedClientIds.has(c.id));
-  return { projects, clients, views, tasks, evidence, qaDecisions };
+  const activeProjects = projects.filter((x) => x.status === 'active');
+  const assignedClientIds = new Set(activeProjects.map((p) => p.client_id).filter(Boolean));
+  const clients = (clientsRes.clients || []).filter((c) => c.status !== 'Archived' && assignedClientIds.has(c.id));
+  return { projects: activeProjects, clients, views, tasks, evidence, qaDecisions };
 }
 
 export function contentWorkspacePage(opts: {
@@ -112,13 +115,13 @@ export function contentWorkspacePage(opts: {
   };
   const projectOf = (pid: string) => projects.find((x) => x.id === pid)?.name || 'Project';
 
-  const scopedTasks = tasks.filter((t) => scopedPids.has(t.project_id));
-  const myAssignments = isLead ? scopedTasks : scopedTasks.filter((t) => t.assignee === userId || t.owner === userId);
+  const scopedTasks = tasks.filter((t) => scopedPids.has(t.project_id) && t.details?.content_required !== false);
+  const myAssignments = isLead ? scopedTasks : scopedTasks.filter((t) => !t.assignee || t.assignee === userId || t.owner === userId);
   const dueToday = myAssignments.filter((t) => t.due_on === today && t.state !== 'approved');
-  const inProgress = myAssignments.filter((t) => t.state === 'open');
-  const pendingReview = myAssignments.filter((t) => t.state === 'complete');
-  const revisions = myAssignments.filter((t) => t.state === 'rework');
-  const approved = myAssignments.filter((t) => t.state === 'approved');
+  const inProgress = myAssignments.filter((t) => ['assigned', 'in_progress', 'planned'].includes(resolveStage(t)));
+  const pendingReview = myAssignments.filter((t) => ['awaiting_exec_qc', 'awaiting_editorial', 'content_submitted', 'awaiting_am_approval', 'awaiting_client_approval'].includes(resolveStage(t)));
+  const revisions = myAssignments.filter((t) => ['revision_required', 'client_changes_requested'].includes(resolveStage(t)));
+  const approved = myAssignments.filter((t) => t.state === 'approved' || ['ready_for_execution', 'released_to_client', 'completed'].includes(resolveStage(t)));
   const firstPass = approved.length + revisions.length ? Math.round((approved.length / (approved.length + revisions.length)) * 100) : 100;
 
   const clientBar = html`<section class="card" style="margin-bottom:16px"><div class="card-body" style="padding:12px 16px;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px">
@@ -136,10 +139,10 @@ export function contentWorkspacePage(opts: {
     </div>
   </div></section>`;
 
-  const statusBadge = (t: Row) => t.state === 'approved' ? badge('Approved Content', 'green')
-    : t.state === 'complete' ? badge('Editorial Review', 'sky')
-    : t.state === 'rework' ? badge('Corrections Required', 'red')
-    : badge('In Production', 'blue');
+  const statusBadge = (t: Row) => {
+    const st = resolveStage(t);
+    return badge(stageLabel(st), stageTone(st));
+  };
 
   // 1. DASHBOARD
   if (tab === 'dashboard') {
@@ -273,47 +276,66 @@ export function contentWorkspacePage(opts: {
 
   // 6. CONTENT STUDIO (Signature 3-Panel Writing Workspace)
   if (tab === 'studio') {
-    const activeTask = myAssignments.find((t) => t.id === state.studioTaskId) || myAssignments[0];
-    const bodyText = state.studioBody || '';
+    const activeTask = myAssignments.find((t) => t.id === state.studioTaskId) || myAssignments.find((t) => t.state !== 'approved') || myAssignments[0];
+    const d = (activeTask?.details || {}) as Record<string, any>;
+    const brief = (d.brief || {}) as Record<string, any>;
+    const stg = activeTask ? resolveStage(activeTask) : 'assigned';
+    const bodyText = String(d.draft_body ?? (stg === 'revision_required' || stg === 'client_changes_requested' ? d.submitted_content || '' : '') ?? '');
+    const titleText = String(d.draft_title || activeTask?.title || '');
     const words = bodyText.trim() ? bodyText.trim().split(/\s+/).length : 0;
     const chars = bodyText.length;
-    const cols = `${state.studioPanelLeft ? '260px ' : ''}minmax(0,1fr)${state.studioPanelRight ? ' 280px' : ''}`;
+    const aiQc = d.ai_qc as QcFinding | undefined;
+    const versions = (Array.isArray(d.versions) ? d.versions : []) as ContentVersion[];
+    const cols = `${state.studioPanelLeft ? '280px ' : ''}minmax(0,1fr)${state.studioPanelRight ? ' 300px' : ''}`;
     return {
       title: `${agencyName} · Content Studio`,
       page: html`<div class="page">
-        <div class="page-head"><div><h1 style="margin:0">Content Studio</h1><p class="muted">A focused environment to research, write, refine and submit content.</p></div>
+        <div class="page-head"><div><h1 style="margin:0">Content Studio</h1><p class="muted">Left: Approved Brief · Centre: Manual Content Editor · Right: AI QC &amp; Reviewer Feedback.</p></div>
           <div class="page-actions">
             <button class="btn btn-sm" data-act="content.togglePanel" data-agency="${agencyId}" data-user="${userId}" data-side="left">${state.studioPanelLeft ? 'Hide Brief' : 'Show Brief'}</button>
-            <button class="btn btn-sm" data-act="content.togglePanel" data-agency="${agencyId}" data-user="${userId}" data-side="right">${state.studioPanelRight ? 'Hide Copilot' : 'Show Copilot'}</button>
+            <button class="btn btn-sm" data-act="content.togglePanel" data-agency="${agencyId}" data-user="${userId}" data-side="right">${state.studioPanelRight ? 'Hide QC & Feedback' : 'Show QC & Feedback'}</button>
           </div>
         </div>
+        ${clientBar}
         <div style="display:grid;grid-template-columns:${cols};gap:16px;align-items:start">
-          ${state.studioPanelLeft ? card('Content Brief', activeTask ? html`
-            <p class="strong small">${activeTask.title}</p>
-            <p class="muted small">Client: ${clientOf(activeTask.project_id)}</p>
-            <p class="muted small">Deadline: ${fmtDate(activeTask.due_on)}</p>
-            <div style="margin-top:10px">${statusBadge(activeTask)}</div>
+          ${state.studioPanelLeft ? card('Approved Content Brief', activeTask ? html`
+            <p class="strong small" style="margin:0 0 6px">${activeTask.title}</p>
+            <p class="muted small" style="margin:0 0 4px">Client: <strong>${clientOf(activeTask.project_id)}</strong></p>
+            <p class="muted small" style="margin:0 0 4px">Service: <strong>${d.service || 'Content'}</strong> · ${d.deliverable_type || 'Deliverable'}</p>
+            <p class="muted small" style="margin:0 0 8px">Deadline: ${fmtDate(activeTask.due_on)} · Target: ${d.word_count || brief.word_count || 350} words</p>
+            <div style="margin-bottom:10px">${statusBadge(activeTask)}</div>
+            ${brief.conversation_context ? html`<p class="small" style="margin:6px 0"><strong>Context:</strong> ${brief.conversation_context}</p>` : ''}
+            ${brief.target_audience ? html`<p class="small" style="margin:6px 0"><strong>Audience:</strong> ${brief.target_audience}</p>` : ''}
+            ${brief.tone ? html`<p class="small" style="margin:6px 0"><strong>Tone:</strong> ${brief.tone}</p>` : ''}
+            ${brief.acceptance_criteria ? html`<p class="small muted" style="margin:6px 0"><strong>Acceptance:</strong> ${brief.acceptance_criteria}</p>` : ''}
           ` : empty('Select an assignment')) : ''}
-          ${card('Distraction-Free Editor', html`
-            <form data-submit="content.saveDraft" data-agency="${agencyId}" data-user="${userId}" data-input="content.draftInput">
-              <div class="form-field" style="margin-bottom:10px"><label>Content Title<input name="title" value="${state.studioTitle || activeTask?.title || ''}" placeholder="Enter headline or thread title"></label></div>
-              <div class="form-field"><label>Draft Content<textarea name="body" rows="14" placeholder="Write or paste structured content aligned with the client brief...">${bodyText}</textarea></label></div>
+          ${card('Editable Content Workspace', activeTask ? html`
+            <form data-submit="workflow.transition" data-agency="${agencyId}" data-project="${activeTask.project_id}" data-id="${activeTask.id}">
+              <div class="form-field" style="margin-bottom:10px"><label>Submission Title<input name="title" value="${titleText}" placeholder="Enter headline, thread title, or article title"></label></div>
+              <div class="form-field" style="margin-bottom:10px"><label>Content Body (type or paste manually)<textarea name="body" rows="13" placeholder="Write or paste content aligned with the brief...">${bodyText}</textarea></label></div>
+              <div class="grid-2" style="margin-bottom:10px">
+                <div class="form-field"><label>Authorized Document Link (optional)<input name="doc_link" value="${d.doc_link || ''}" placeholder="https://docs.google.com/..."></label></div>
+                <div class="form-field"><label>Upload DOCX / PDF / TXT (optional)<input type="file" name="file" accept=".doc,.docx,.pdf,.txt,.md"></label></div>
+              </div>
               <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;flex-wrap:wrap;gap:8px">
-                <span class="mono small muted">${words} words · ${chars} characters</span>
+                <span class="mono small muted">${words} words · ${chars} chars · v${versions.length || 0}</span>
                 <div class="page-actions">
-                  <button class="btn btn-sm" type="submit">Save Draft</button>
-                  <button class="btn btn-sm btn-primary" type="button" data-act="content.validateBrief" data-agency="${agencyId}" data-user="${userId}">Validate Against Brief</button>
+                  <button class="btn btn-sm" type="submit" name="action" value="save_draft">Save Draft</button>
+                  <button class="btn btn-sm btn-primary" type="submit" name="action" value="submit_content">${stg === 'revision_required' || stg === 'client_changes_requested' ? 'Resubmit Revised Content →' : 'Submit for Execution QC →'}</button>
                 </div>
               </div>
             </form>
-          `)}
-          ${state.studioPanelRight ? card('AI Content Copilot', html`
-            <p class="small muted">Deterministic brief checks &amp; compliance checklist:</p>
-            <div class="list" style="margin-top:8px">
-              <div class="list-row"><span class="list-main small">Word count check</span>${badge(words >= 50 ? 'Requirements Met' : 'Needs Content', words >= 50 ? 'green' : 'amber')}</div>
-              <div class="list-row"><span class="list-main small">Client brief linked</span>${badge(activeTask ? 'Linked' : 'Select Task', activeTask ? 'green' : 'gray')}</div>
-            </div>
-            ${state.checkMsg ? html`<div style="margin-top:10px;padding:10px;border-left:3px solid var(--red);background:var(--bg)" class="small">${state.checkMsg}</div>` : ''}
+          ` : empty('Select an assignment to start writing'))}
+          ${state.studioPanelRight ? card('AI QC & Reviewer Feedback', html`
+            ${d.revision_reason ? html`<div style="margin-bottom:10px;padding:10px;border-left:3px solid var(--red);background:rgba(230,0,0,.06)" class="small"><strong>Revision Required:</strong> ${d.revision_reason}</div>` : ''}
+            ${aiQc ? html`<div class="list" style="margin-bottom:10px">
+              ${(aiQc.passed || []).map((p) => html`<div class="list-row"><span class="list-main small">${p}</span>${badge('Pass', 'green')}</div>`)}
+              ${(aiQc.failed || []).map((f) => html`<div class="list-row"><span class="list-main small">${f}</span>${badge('Fix', 'red')}</div>`)}
+              ${(aiQc.recommendations || []).map((r) => html`<div class="small muted" style="padding:4px 0">• ${r}</div>`)}
+            </div>` : html`<p class="small muted">AI/Manual QC findings run automatically when you submit content.</p>`}
+            ${versions.length ? html`<div style="margin-top:10px"><strong class="small">Version History</strong><div class="list" style="margin-top:6px">
+              ${versions.slice().reverse().map((v) => html`<div class="list-row"><span class="list-main small">v${v.version} · ${v.submitted_by}</span><span class="muted small">${fmtDate(v.submitted_at.slice(0, 10))}</span></div>`)}
+            </div></div>` : ''}
           `) : ''}
         </div>
       </div>`,

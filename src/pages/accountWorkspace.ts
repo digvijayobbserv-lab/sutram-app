@@ -7,6 +7,7 @@ import { viewState, rerender } from '../app/core.ts';
 import { askWorkspace } from '../core/operationalAnswers.ts';
 import { growthStages } from '../core/showGrowth.ts';
 import type { Collection, OperationRow } from '../core/operations.ts';
+import { resolveStage, stageLabel, stageTone } from '../core/workflowEngine.ts';
 
 type Row = Record<string, any>;
 
@@ -76,22 +77,24 @@ async function loadAccountWorkspace(agencyId: string) {
       if (batch.length < 100) return out;
     }
   }
-  const [projects, clientsRes, reports, invoices, balances] = await Promise.all([
+  const [projects, clientsRes, tasks, reports, invoices, balances] = await Promise.all([
     read('projects'),
     accountApi<{ clients: Row[] }>(`/clients?agencyId=${agencyId}`).catch(() => ({ clients: [] })),
+    read('work', 'task'),
     read('work', 'report'),
     read('invoices'),
     read('balances'),
   ]);
-  const views = (await Promise.all(projects.filter((x) => x.status === 'active').map(async (p) => {
+  const activeProjects = projects.filter((x) => x.status === 'active');
+  const views = (await Promise.all(activeProjects.map(async (p) => {
     try {
       const res = await accountApi<any>('/workspace', { method: 'POST', body: { a: agencyId, p: p.id, cmd: 'view', d: {} } });
       return res.result ? { project: p, view: res.result } : null;
     } catch { return null; }
   }))).filter((x): x is Row => Boolean(x));
-  const assignedClientIds = new Set(projects.map((p) => p.client_id).filter(Boolean));
-  const clients = (clientsRes.clients || []).filter((c) => assignedClientIds.has(c.id));
-  return { projects, clients, views, reports, invoices, balances };
+  const assignedClientIds = new Set(activeProjects.map((p) => p.client_id).filter(Boolean));
+  const clients = (clientsRes.clients || []).filter((c) => c.status !== 'Archived' && assignedClientIds.has(c.id));
+  return { projects: activeProjects, clients, tasks, views, reports, invoices, balances };
 }
 
 export function accountWorkspacePage(opts: {
@@ -118,7 +121,7 @@ export function accountWorkspacePage(opts: {
     };
   }
 
-  const { projects, clients, views, reports, invoices, balances } = res.data as Awaited<ReturnType<typeof loadAccountWorkspace>>;
+  const { projects, clients, tasks = [], views, reports, invoices, balances } = res.data as Awaited<ReturnType<typeof loadAccountWorkspace>>;
   const selectedClient = clients.find((c) => c.id === state.clientId);
   const scopedViews = selectedClient ? views.filter((x) => x.project.client_id === selectedClient.id) : views;
   const scopedProjects = selectedClient ? projects.filter((p) => p.client_id === selectedClient.id) : projects;
@@ -349,21 +352,55 @@ export function accountWorkspacePage(opts: {
     };
   }
 
-  // 7. APPROVALS
+  // 7. APPROVALS (Cross-Validation & Final Client Release)
   if (tab === 'approvals') {
+    const scopedTaskList = (tasks as Row[]).filter((t) => scopedPids.has(t.project_id));
+    const amQueue = scopedTaskList.filter((t) => resolveStage(t) === 'awaiting_am_approval');
+    const releaseQueue = scopedTaskList.filter((t) => resolveStage(t) === 'awaiting_final_am_release');
+    const clientQueue = scopedTaskList.filter((t) => resolveStage(t) === 'awaiting_client_approval');
+    const releasedCount = scopedTaskList.filter((t) => resolveStage(t) === 'released_to_client' || t.state === 'approved').length;
+    const clientNameOf = (pid: string) => clients.find((c) => c.id === projects.find((p) => p.id === pid)?.client_id)?.name || 'Client';
     return {
       title: `${agencyName} · Approvals`,
       page: html`<div class="page">
-        <div class="page-head"><div><h1 style="margin:0">Approvals</h1><p class="muted">Manage the journey from internal review to client acceptance.</p></div></div>
+        <div class="page-head"><div><h1 style="margin:0">Account Manager Approvals</h1><p class="muted">Cross-validate QC-approved submissions before Client release, and publish verified deliverables.</p></div></div>
         ${clientBar}
         <div class="kpi-strip">
-          <div class="kpi-strip-item"><small>Internal Review</small><strong>${awaitingInternal.length}</strong><span>Execution → AI QC → QA</span></div>
-          <div class="kpi-strip-item"><small>Awaiting Client Approval</small><strong style="color:${pendingApprovals.length ? 'var(--red)' : 'inherit'}">${pendingApprovals.length}</strong><span>Client review active</span></div>
-          <div class="kpi-strip-item"><small>Approved</small><strong style="color:var(--green)">${allDelivery.filter((d) => d.accepted).length}</strong><span>Final delivery complete</span></div>
+          <div class="kpi-strip-item"><small>Pending AM Cross-Validation</small><strong style="color:${amQueue.length ? 'var(--amber)' : 'inherit'}">${amQueue.length}</strong><span>QC approved</span></div>
+          <div class="kpi-strip-item"><small>Awaiting Client Approval</small><strong>${clientQueue.length}</strong><span>In Client Portal</span></div>
+          <div class="kpi-strip-item"><small>Ready for Final Release</small><strong style="color:${releaseQueue.length ? 'var(--blue)' : 'inherit'}">${releaseQueue.length}</strong><span>Evidence verified</span></div>
+          <div class="kpi-strip-item"><small>Released to Client</small><strong style="color:var(--green)">${releasedCount}</strong><span>Completed delivery</span></div>
         </div>
-        ${card('Client Approvals & Evidence Sharing', pendingApprovals.length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Client</th><th>Deliverable</th><th>Verified Date</th><th>Proof</th></tr></thead><tbody>
-          ${pendingApprovals.map((d) => html`<tr><td class="strong">${d.clientName}</td><td>${d.title}</td><td>${fmtDate(d.verified)}</td><td>${d.proof || d.candidate ? deskForm(d.projectId, 'evidence', 'Review Proof', '', d.proof || d.candidate) : '—'}</td></tr>`)}
-        </tbody></table></div>` : empty('No pending client approvals', 'Deliverables awaiting client sign-off will appear here.'))}
+        ${card(`Pending AM Cross-Validation (${amQueue.length})`, amQueue.length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Client / Service</th><th>Requirement &amp; QC</th><th>Version</th><th>AM Decision</th></tr></thead><tbody>
+          ${amQueue.map((t) => {
+            const d = (t.details || {}) as Record<string, any>;
+            const needClient = d.client_approval_required !== false;
+            return html`<tr>
+              <td><span class="strong">${clientNameOf(t.project_id)}</span><span class="muted small block">${d.service || 'Service'}</span></td>
+              <td><span class="strong">${t.title}</span><span class="muted small block">${String(d.submitted_content || '').slice(0, 140)}…</span>${d.human_qc?.notes ? html`<span class="muted small block">QC: ${d.human_qc.notes}</span>` : ''}</td>
+              <td>${badge(`v${d.current_version || 1}`, 'sky')}</td>
+              <td><form data-submit="workflow.transition" data-agency="${agencyId}" data-project="${t.project_id}" data-id="${t.id}" class="page-actions" style="margin:0">
+                <input name="comment" placeholder="AM review note" style="min-width:140px">
+                <button class="btn btn-sm btn-primary" type="submit" name="action" value="am_approve">${needClient ? 'Approve → Client' : 'Authorize Execution'}</button>
+                <button class="btn btn-sm" type="submit" name="action" value="am_return">Return</button>
+              </form></td>
+            </tr>`;
+          })}
+        </tbody></table></div>` : empty('No submissions awaiting AM cross-validation'))}
+        ${card(`Verified Deliverables Awaiting Final Release (${releaseQueue.length})`, releaseQueue.length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Client / Service</th><th>Deliverable &amp; Evidence</th><th>Final QC</th><th>Release</th></tr></thead><tbody>
+          ${releaseQueue.map((t) => {
+            const d = (t.details || {}) as Record<string, any>;
+            const ev = (d.evidence || {}) as Record<string, any>;
+            return html`<tr>
+              <td><span class="strong">${clientNameOf(t.project_id)}</span><span class="muted small block">${d.service || 'Service'}</span></td>
+              <td><span class="strong">${t.title}</span><span class="muted small block">${ev.work_description || ev.execution_notes || 'Evidence verified'}</span></td>
+              <td class="small">${d.final_qc?.notes || 'Verified'}</td>
+              <td><form data-submit="workflow.transition" data-agency="${agencyId}" data-project="${t.project_id}" data-id="${t.id}" class="page-actions" style="margin:0">
+                <button class="btn btn-sm btn-primary" type="submit" name="action" value="am_release">Release to Client →</button>
+              </form></td>
+            </tr>`;
+          })}
+        </tbody></table></div>` : empty('No verified deliverables awaiting release'))}
       </div>`,
     };
   }

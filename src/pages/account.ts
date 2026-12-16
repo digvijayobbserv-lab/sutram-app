@@ -1082,6 +1082,58 @@ actions({
     viewState(`content:${form.dataset.agency}:${form.dataset.user}:workspace:ui`,{}).question=String(new FormData(form).get('question')||'');
     rerender();
   },
+  'workflow.transition':async el=>{
+    const form=el.closest('form') as HTMLFormElement|null;
+    const src=form||el;
+    const a=src.dataset.agency||'';
+    const p=src.dataset.project||'';
+    const workId=src.dataset.id||'';
+    const action=(form?String(new FormData(form).get('action')||src.dataset.action||''):src.dataset.action)||'';
+    if(!a||!p||!workId||!action)throw new AppError('Missing workflow requirement reference.');
+    const me=resources.get('me')?.data as AccountMe|undefined;
+    const preview=getWorkspacePreview();
+    const effectiveRole=preview?.targetWorkspace||'super_admin';
+    const actorName=me?.profile?.name||me?.user.email||'Sutram User';
+    const payload:Record<string,unknown>={};
+    if(form){
+      const fd=new FormData(form);
+      fd.forEach((val,k)=>{
+        if(k==='action')return;
+        if(val instanceof File){if(val.name)payload.file_name=val.name;}
+        else payload[k]=String(val);
+      });
+    }
+    if(src.dataset.comment)payload.comment=src.dataset.comment;
+    const run=async()=>{
+      const res=await accountApi<{result:unknown;nextStage:string;nextState:string}>('/workflow',{
+        method:'POST',
+        body:{a,p,workId,action,payload,effectiveRole,actorName},
+      });
+      const stageHref=res.nextStage==='awaiting_exec_qc'||res.nextStage==='ready_for_execution'||res.nextStage==='awaiting_final_qc'
+        ?`#/agency/${a}/department/qa`
+        :res.nextStage==='awaiting_am_approval'||res.nextStage==='awaiting_final_am_release'
+          ?`#/agency/${a}/account/approvals`
+          :res.nextStage==='awaiting_client_approval'
+            ?`#/agency/${a}/clients`
+            :res.nextStage==='revision_required'||res.nextStage==='client_changes_requested'
+              ?`#/agency/${a}/content/pipeline`
+              :`#/agency/${a}/operations/delivery`;
+      emitNotification({
+        agencyId:a,
+        category:'workflow',
+        title:`Workflow updated: ${res.nextStage.replace(/_/g,' ')}`,
+        detail:`Action "${action.replace(/_/g,' ')}" completed by ${actorName}.`,
+        href:stageHref,
+        dedupeKey:`wf:${workId}:${action}:${Date.now()}`,
+      });
+      invalidate('agency:'+a);
+      closeModal();
+      toast(`Updated to ${res.nextStage.replace(/_/g,' ')}`,'success');
+      rerender();
+    };
+    if(form)await submitting(form,run);
+    else await run();
+  },
   'acct.toggleSwitcher':()=>{
     const s=viewState('acct:shell:ui',{switcherOpen:false,notifOpen:false,notifCat:'all',searchQ:''});
     s.switcherOpen=!s.switcherOpen;
@@ -1457,6 +1509,10 @@ actions({
   },
   'exec.subTab':el=>{
     viewState(`exec:${el.dataset.agency}:${el.dataset.user}:workspace:ui`,{clientId:'',scopeMode:'team',subTab:'',viewMode:'list',question:'',aiStatus:''}).subTab=el.dataset.sub||'';
+    rerender();
+  },
+  'exec.svcFilter':el=>{
+    (viewState(`exec:${el.dataset.agency}:${el.dataset.user}:workspace:ui`,{clientId:'',scopeMode:'team',subTab:'',viewMode:'list',question:'',aiStatus:''}) as Record<string,any>).serviceFilter=el.dataset.svc||'all';
     rerender();
   },
   'exec.ask':el=>{

@@ -84,14 +84,16 @@ async function loadOperationsWorkspace(agencyId: string) {
     read('payments').catch(() => []),
     read('reports').catch(() => []),
   ]);
+  const activeProjects = projects.filter((p) => p.status === 'active');
+  const activePids = new Set(activeProjects.map((p) => p.id));
   return {
-    projects,
+    projects: activeProjects,
     clients: clientsRes.clients || [],
     employees: employeesRes.employees || [],
     invitations: (invitesRes.invitations || []).filter((i) => i.invite_type === 'client'),
-    tasks,
-    evidence,
-    qaDecisions,
+    tasks: tasks.filter((t) => activePids.has(t.project_id)),
+    evidence: evidence.filter((e) => activePids.has(e.project_id)),
+    qaDecisions: qaDecisions.filter((q) => activePids.has(q.project_id)),
     schedules,
     invoices,
     payments,

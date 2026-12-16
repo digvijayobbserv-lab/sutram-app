@@ -6,6 +6,7 @@ import { accountApi } from '../data/authClient.ts';
 import { viewState, rerender } from '../app/core.ts';
 import { askWorkspace, compareDelivery, money } from '../core/operationalAnswers.ts';
 import type { Collection, OperationRow } from '../core/operations.ts';
+import { resolveStage } from '../core/workflowEngine.ts';
 
 type Row = Record<string, any>;
 
@@ -324,26 +325,37 @@ export function clientWorkspacePage(opts: {
 
   // 6. APPROVALS
   if (tab === 'approvals') {
-    const approvedList = allDelivery.filter((d) => d.accepted);
+    const clientPending = (tasks as Row[]).filter((t) => resolveStage(t) === 'awaiting_client_approval');
+    const clientApproved = (tasks as Row[]).filter((t) => t.details?.client_approval?.status === 'approved' || resolveStage(t) === 'released_to_client');
     const sub = state.subTab || 'pending';
     return {
       title: `${clientName} · Approvals`,
       page: html`<div class="page">
-        <div class="page-head"><div><h1 style="margin:0">Approvals</h1><p class="muted">Review, provide feedback and approve work from your agency.</p></div></div>
+        <div class="page-head"><div><h1 style="margin:0">Approvals</h1><p class="muted">Review Account Manager-approved submissions and authorize execution.</p></div></div>
         <div class="kpi-strip">
-          <div class="kpi-strip-item"><small>Awaiting Your Approval</small><strong style="color:${pendingApprovals.length ? 'var(--red)' : 'inherit'}">${pendingApprovals.length}</strong><span>Ready for sign-off</span></div>
-          <div class="kpi-strip-item"><small>Approved</small><strong style="color:var(--green)">${approvedList.length}</strong><span>Completed approvals</span></div>
+          <div class="kpi-strip-item"><small>Awaiting Your Approval</small><strong style="color:${clientPending.length ? 'var(--red)' : 'inherit'}">${clientPending.length}</strong><span>Ready for sign-off</span></div>
+          <div class="kpi-strip-item"><small>Approved</small><strong style="color:var(--green)">${clientApproved.length}</strong><span>Completed approvals</span></div>
         </div>
         <nav class="page-actions" style="margin-bottom:14px">
-          <button class="btn btn-sm ${sub === 'pending' ? 'btn-primary' : ''}" data-act="portal.subTab" data-agency="${agencyId}" data-client="${clientId}" data-sub="pending">Pending Approvals (${pendingApprovals.length})</button>
-          <button class="btn btn-sm ${sub === 'history' ? 'btn-primary' : ''}" data-act="portal.subTab" data-agency="${agencyId}" data-client="${clientId}" data-sub="history">Approval History (${approvedList.length})</button>
+          <button class="btn btn-sm ${sub === 'pending' ? 'btn-primary' : ''}" data-act="portal.subTab" data-agency="${agencyId}" data-client="${clientId}" data-sub="pending">Pending Approvals (${clientPending.length})</button>
+          <button class="btn btn-sm ${sub === 'history' ? 'btn-primary' : ''}" data-act="portal.subTab" data-agency="${agencyId}" data-client="${clientId}" data-sub="history">Approval History (${clientApproved.length})</button>
         </nav>
         ${sub === 'history'
-          ? card('Approval History', approvedList.length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Deliverable</th><th>Project</th><th>Verified</th><th>Status</th></tr></thead><tbody>${approvedList.map((d) => html`<tr><td class="strong">${d.title}</td><td>${d.projectName}</td><td>${fmtDate(d.verified)}</td><td>${badge('Approved', 'green')}</td></tr>`)}</tbody></table></div>` : empty('No approval history yet'))
-          : card('Pending Approvals', pendingApprovals.length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Deliverable</th><th>Project</th><th>Due Date</th><th>Evidence</th><th>Decision</th></tr></thead><tbody>
-            ${pendingApprovals.map((d) => html`<tr><td class="strong">${d.title}</td><td>${d.projectName}</td><td>${fmtDate(d.due)}</td>
-              <td>${d.proof ? actionForm(d.projectId, 'evidence', 'Review Proof', '', d.proof) : '—'}</td>
-              <td>${actionForm(d.projectId, 'accept', 'Approve Deliverable', '', d.task)}</td></tr>`)}
+          ? card('Approval History', clientApproved.length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Deliverable</th><th>Service</th><th>Due Date</th><th>Status</th></tr></thead><tbody>${clientApproved.slice(0, 40).map((t) => html`<tr><td class="strong">${t.title}</td><td>${t.details?.service || 'Service'}</td><td>${fmtDate(t.due_on)}</td><td>${badge(resolveStage(t) === 'released_to_client' ? 'Released' : 'Approved', 'green')}</td></tr>`)}</tbody></table></div>` : empty('No approval history yet'))
+          : card('Pending Approvals', clientPending.length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Service &amp; Deliverable</th><th>Approved Content Preview</th><th>Version</th><th>Decision</th></tr></thead><tbody>
+            ${clientPending.map((t) => {
+              const d = (t.details || {}) as Record<string, any>;
+              return html`<tr>
+                <td><span class="strong">${t.title}</span><span class="muted small block">${d.service || 'Service'} · Due ${fmtDate(t.due_on)}</span></td>
+                <td class="small">${String(d.submitted_content || '').slice(0, 180)}…</td>
+                <td>${badge(`v${d.current_version || 1}`, 'sky')}</td>
+                <td><form data-submit="workflow.transition" data-agency="${agencyId}" data-project="${t.project_id}" data-id="${t.id}" class="page-actions" style="margin:0">
+                  <input name="comment" placeholder="Feedback (required if requesting changes)" style="min-width:160px">
+                  <button class="btn btn-sm btn-primary" type="submit" name="action" value="client_approve">Approve →</button>
+                  <button class="btn btn-sm" type="submit" name="action" value="client_request_changes">Request Changes</button>
+                </form></td>
+              </tr>`;
+            })}
           </tbody></table></div>` : empty("You're all caught up", 'New approval requests will appear here.'))}
       </div>`,
     };

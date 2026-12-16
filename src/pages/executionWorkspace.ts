@@ -6,6 +6,8 @@ import { accountApi } from '../data/authClient.ts';
 import { viewState, rerender } from '../app/core.ts';
 import { askWorkspace } from '../core/operationalAnswers.ts';
 import type { Collection, OperationRow } from '../core/operations.ts';
+import { resolveStage, stageLabel, stageTone } from '../core/workflowEngine.ts';
+import type { QcFinding } from '../core/workflowEngine.ts';
 
 type Row = Record<string, any>;
 
@@ -72,9 +74,10 @@ async function loadExecutionWorkspace(agencyId: string, role: string) {
       return res.result ? { project: p, view: res.result } : null;
     } catch { return null; }
   }))).filter((x): x is Row => Boolean(x));
-  const assignedClientIds = new Set(projects.map((p) => p.client_id).filter(Boolean));
-  const clients = (clientsRes.clients || []).filter((c) => assignedClientIds.has(c.id));
-  return { projects, clients, views, tasks, evidence, qaDecisions, reports };
+  const activeProjects = projects.filter((x) => x.status === 'active');
+  const assignedClientIds = new Set(activeProjects.map((p) => p.client_id).filter(Boolean));
+  const clients = (clientsRes.clients || []).filter((c) => c.status !== 'Archived' && assignedClientIds.has(c.id));
+  return { projects: activeProjects, clients, views, tasks, evidence, qaDecisions, reports };
 }
 
 export function executionWorkspacePage(opts: {
@@ -153,11 +156,10 @@ export function executionWorkspacePage(opts: {
     </div>
   </div></section>`;
 
-  const statusBadge = (t: Row) => t.state === 'approved' ? badge('Verified', 'green')
-    : t.state === 'complete' ? badge('In Review', 'sky')
-    : t.state === 'rework' ? badge('Corrections Required', 'red')
-    : t.due_on && t.due_on < today ? badge('Overdue', 'red')
-    : badge('In Progress', 'blue');
+  const statusBadge = (t: Row) => {
+    const st = resolveStage(t);
+    return badge(stageLabel(st), stageTone(st));
+  };
 
   const priorityBadge = (t: Row) => t.state === 'rework' || (t.due_on && t.due_on <= today) ? badge('P1 · Critical', 'red')
     : t.due_on ? badge('P2 · High', 'amber') : badge('P3 · Standard', 'gray');
@@ -224,47 +226,69 @@ export function executionWorkspacePage(opts: {
     };
   }
 
-  // 3. MY TASKS (with Evidence Submission & AI Quality Check)
+  // 3. PENDING SUBMISSIONS & EXECUTION TASKS
   if (tab === 'tasks') {
-    const sub = state.subTab || 'all';
-    const filtered = sub === 'today' ? dueToday : sub === 'upcoming' ? visibleTasks.filter((t) => t.due_on > today && t.state !== 'approved') : sub === 'completed' ? verifiedTasks : visibleTasks;
+    const sub = state.subTab || 'pending';
+    const svcFilter = (state as Record<string, any>).serviceFilter || 'all';
+    const pendingList = visibleTasks.filter((t) => t.state !== 'approved' && resolveStage(t) !== 'released_to_client');
+    const readyList = visibleTasks.filter((t) => resolveStage(t) === 'ready_for_execution');
+    const baseList = sub === 'ready' ? readyList
+      : sub === 'today' ? dueToday
+      : sub === 'overdue' ? overdueTasks
+      : sub === 'completed' ? verifiedTasks
+      : sub === 'all' ? visibleTasks
+      : pendingList;
+    const filtered = svcFilter === 'all'
+      ? baseList
+      : baseList.filter((t) => String(t.details?.service || '').toLowerCase().includes(svcFilter));
     return {
-      title: `${agencyName} · ${isLead ? 'Task Management' : 'My Tasks'}`,
+      title: `${agencyName} · Pending Submissions`,
       page: html`<div class="page">
-        <div class="page-head"><div><h1 style="margin:0">${isLead ? 'Task Management' : 'My Tasks'}</h1><p class="muted">Manage your responsibilities, deadlines and execution progress.</p></div></div>
+        <div class="page-head"><div><h1 style="margin:0">Pending Submissions &amp; Execution</h1><p class="muted">Submit execution evidence, start work, or raise dependencies across Reddit, SEO, and GEO/AEO.</p></div></div>
         ${clientBar}
         <div class="kpi-strip">
-          <div class="kpi-strip-item"><small>Assigned</small><strong>${visibleTasks.length}</strong><span>In view</span></div>
+          <div class="kpi-strip-item"><small>Pending</small><strong>${pendingList.length}</strong><span>Actionable</span></div>
+          <div class="kpi-strip-item"><small>Ready for Execution</small><strong style="color:var(--blue)">${readyList.length}</strong><span>Client/AM approved</span></div>
           <div class="kpi-strip-item"><small>Due Today</small><strong>${dueToday.length}</strong><span>${fmtDate(today)}</span></div>
-          <div class="kpi-strip-item"><small>In Progress</small><strong>${inProgress.length}</strong><span>Active</span></div>
-          <div class="kpi-strip-item"><small>In Review</small><strong>${inReview.length}</strong><span>Quality gate</span></div>
-          <div class="kpi-strip-item"><small>Corrections Required</small><strong style="color:${revisions.length ? 'var(--red)' : 'inherit'}">${revisions.length}</strong><span>Needs rework</span></div>
-          <div class="kpi-strip-item"><small>Completed</small><strong style="color:var(--green)">${verifiedTasks.length}</strong><span>Verified</span></div>
+          <div class="kpi-strip-item"><small>Overdue</small><strong style="color:${overdueTasks.length ? 'var(--red)' : 'inherit'}">${overdueTasks.length}</strong><span>Needs attention</span></div>
+          <div class="kpi-strip-item"><small>Completed</small><strong style="color:var(--green)">${verifiedTasks.length}</strong><span>Released</span></div>
         </div>
-        <nav class="page-actions" style="margin-bottom:14px">
-          ${[['all', 'All Tasks'], ['today', 'Today'], ['upcoming', 'Upcoming'], ['completed', 'Completed']].map(([id, lbl]) =>
+        <nav class="page-actions" style="margin-bottom:10px">
+          ${[['pending', `Pending (${pendingList.length})`], ['ready', `Ready for Execution (${readyList.length})`], ['today', `Today (${dueToday.length})`], ['overdue', `Overdue (${overdueTasks.length})`], ['completed', `Completed (${verifiedTasks.length})`], ['all', `All (${visibleTasks.length})`]].map(([id, lbl]) =>
             html`<button class="btn btn-sm ${sub === id ? 'btn-primary' : ''}" data-act="exec.subTab" data-agency="${agencyId}" data-user="${userId}" data-sub="${id}">${lbl}</button>`)}
         </nav>
-        ${card('Task Execution & Proof of Work', filtered.length ? html`<div class="table-wrap"><table class="data-table">
-          <thead><tr><th>Task</th><th>Client / Project</th><th>Priority</th><th>Due Date</th><th>Status</th><th>Submit Proof of Work</th></tr></thead>
-          <tbody>${filtered.map((t) => {
-            const lastEv = evidence.find((e) => e.parent_id === t.id);
-            const fb = lastEv && qaDecisions.find((d) => d.parent_id === lastEv.id);
-            const canSubmit = (t.assignee === userId || t.owner === userId) && ['open', 'rework'].includes(t.state || '');
+        <nav class="page-actions" style="margin-bottom:14px">
+          ${[['all', 'All Services'], ['reddit', 'Reddit'], ['seo', 'SEO'], ['geo', 'GEO/AEO']].map(([sid, lbl]) =>
+            html`<button class="btn btn-sm ${svcFilter === sid ? 'btn-primary' : ''}" data-act="exec.svcFilter" data-agency="${agencyId}" data-user="${userId}" data-svc="${sid}">${lbl}</button>`)}
+        </nav>
+        ${card('Pending Submissions', filtered.length ? html`<div class="table-wrap"><table class="data-table">
+          <thead><tr><th>Client / Service</th><th>Requirement</th><th>Dependency</th><th>Due Date</th><th>Status</th><th>Action / Submit Evidence</th></tr></thead>
+          <tbody>${filtered.slice(0, 60).map((t) => {
+            const d = (t.details || {}) as Record<string, any>;
+            const stg = resolveStage(t);
+            const contentReq = d.content_required === true;
+            const canSubmitEvidence = !contentReq || ['ready_for_execution', 'execution_in_progress'].includes(stg);
             return html`<tr>
-              <td class="strong">${t.title}${fb ? html`<span class="muted small block">Feedback: ${fb.title}</span>` : ''}</td>
-              <td class="small">${clientOf(t.project_id)} · ${projectOf(t.project_id)}</td>
-              <td>${priorityBadge(t)}</td>
+              <td><span class="strong">${clientOf(t.project_id)}</span><span class="muted small block">${d.service || 'General'} · ${d.deliverable_type || 'Deliverable'}</span></td>
+              <td class="strong">${t.title}${d.revision_reason ? html`<span class="muted small block" style="color:var(--red)">Feedback: ${d.revision_reason}</span>` : ''}</td>
+              <td class="small">${contentReq ? badge(stg === 'ready_for_execution' ? 'Content Approved' : 'Content Required', stg === 'ready_for_execution' ? 'green' : 'amber') : badge('Execution-Only', 'gray')}</td>
               <td style="white-space:nowrap">${fmtDate(t.due_on)}</td>
               <td>${statusBadge(t)}</td>
-              <td>${canSubmit ? html`<form data-submit="acct.live" data-agency="${agencyId}" data-id="${t.id}" data-command="submit" class="workspace-form" style="margin:0">
-                <label>Evidence summary<input name="title" required maxlength="300"></label>
-                <label>Attachment<input type="file" name="file" accept="application/pdf,image/png,image/jpeg" required></label>
-                <button class="btn btn-sm btn-primary" type="submit">Submit for Review</button>
-              </form>` : lastEv ? badge('Evidence Submitted', 'green') : '—'}</td>
+              <td>${t.state !== 'approved' ? html`<details><summary class="btn btn-sm btn-primary" style="display:inline-flex;cursor:pointer">${canSubmitEvidence ? 'Submit Evidence' : 'Manage'}</summary>
+                <div style="margin-top:8px;min-width:260px">
+                  ${['assigned', 'planned'].includes(stg) ? html`<button class="btn btn-sm" style="margin-bottom:8px" data-act="workflow.transition" data-agency="${agencyId}" data-project="${t.project_id}" data-id="${t.id}" data-action="start_work">Start Work</button>` : ''}
+                  ${canSubmitEvidence ? html`<form data-submit="workflow.transition" data-agency="${agencyId}" data-project="${t.project_id}" data-id="${t.id}" data-action="submit_evidence" class="workspace-form" style="margin:0">
+                    <label>Work Description<input name="work_description" required placeholder="Summary of work completed"></label>
+                    <label>URL / Reference (optional)<input name="publication_url" placeholder="https://... or internal ref"></label>
+                    <label>Evidence File (optional)<input type="file" name="file" accept=".pdf,.png,.jpg,.jpeg,.docx"></label>
+                    <label>Execution Notes<input name="execution_notes" placeholder="Notes for Lead QC"></label>
+                    <button class="btn btn-sm btn-primary" type="submit">Submit for Final QC →</button>
+                  </form>` : html`<p class="muted small">Waiting on Content / Approval pipeline (${stageLabel(stg)}).</p>`}
+                </div>
+              </details>` : badge('Released', 'green')}</td>
             </tr>`;
           })}</tbody>
-        </table></div>` : empty("You're up to date with today's assignments"))}
+        </table></div>` : empty('No matching requirements in this view'))}
       </div>`,
     };
   }
@@ -329,39 +353,61 @@ export function executionWorkspacePage(opts: {
 
   // 7. QUALITY CENTRE
   if (tab === 'quality') {
-    const pendingReview = isReviewer ? evidence.filter((e) => e.created_by !== userId && e.file_id && !qaDecisions.some((d) => d.parent_id === e.id) && tasks.some((t) => t.id === e.parent_id && t.state === 'complete')) : [];
-    const sub = state.subTab || (isReviewer && pendingReview.length ? 'review' : 'mine');
+    const qcContentQueue = visibleTasks.filter((t) => resolveStage(t) === 'awaiting_exec_qc');
+    const qcEvidenceQueue = visibleTasks.filter((t) => resolveStage(t) === 'awaiting_final_qc');
+    const totalQueue = qcContentQueue.length + qcEvidenceQueue.length;
+    const sub = state.subTab || (totalQueue ? 'review' : 'mine');
     return {
       title: `${agencyName} · Quality Centre`,
       page: html`<div class="page">
-        <div class="page-head"><div><h1 style="margin:0">Quality Centre</h1><p class="muted">Improve delivery quality through structured validation, review and approval.</p></div></div>
+        <div class="page-head"><div><h1 style="margin:0">Execution Quality Centre</h1><p class="muted">Review submitted content &amp; final execution evidence before Account Manager approval.</p></div></div>
         ${clientBar}
         <div class="kpi-strip">
-          <div class="kpi-strip-item"><small>Submitted for Review</small><strong>${inReview.length}</strong><span>In quality queue</span></div>
-          <div class="kpi-strip-item"><small>Corrections Required</small><strong style="color:${revisions.length ? 'var(--red)' : 'inherit'}">${revisions.length}</strong><span>Revision needed</span></div>
-          ${isReviewer ? html`<div class="kpi-strip-item"><small>Awaiting Your Review</small><strong>${pendingReview.length}</strong><span>Independent QA</span></div>` : ''}
-          <div class="kpi-strip-item"><small>Verified</small><strong style="color:var(--green)">${verifiedTasks.length}</strong><span>Approved</span></div>
+          <div class="kpi-strip-item"><small>Content QC Queue</small><strong style="color:var(--amber)">${qcContentQueue.length}</strong><span>Awaiting Execution QC</span></div>
+          <div class="kpi-strip-item"><small>Final Evidence QC</small><strong style="color:var(--blue)">${qcEvidenceQueue.length}</strong><span>Awaiting Verification</span></div>
+          <div class="kpi-strip-item"><small>Corrections Required</small><strong style="color:${revisions.length ? 'var(--red)' : 'inherit'}">${revisions.length}</strong><span>Returned to writer</span></div>
+          <div class="kpi-strip-item"><small>Verified</small><strong style="color:var(--green)">${verifiedTasks.length}</strong><span>Released</span></div>
         </div>
         <nav class="page-actions" style="margin-bottom:14px">
-          <button class="btn btn-sm ${sub === 'mine' ? 'btn-primary' : ''}" data-act="exec.subTab" data-agency="${agencyId}" data-user="${userId}" data-sub="mine">My Submissions</button>
-          ${isReviewer ? html`<button class="btn btn-sm ${sub === 'review' ? 'btn-primary' : ''}" data-act="exec.subTab" data-agency="${agencyId}" data-user="${userId}" data-sub="review">Review Required (${pendingReview.length})</button>` : ''}
+          <button class="btn btn-sm ${sub === 'review' ? 'btn-primary' : ''}" data-act="exec.subTab" data-agency="${agencyId}" data-user="${userId}" data-sub="review">Review Queue (${totalQueue})</button>
+          <button class="btn btn-sm ${sub === 'mine' ? 'btn-primary' : ''}" data-act="exec.subTab" data-agency="${agencyId}" data-user="${userId}" data-sub="mine">All Submissions</button>
         </nav>
-        ${sub === 'review' && isReviewer ? card('Independent Quality Review', pendingReview.length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Project</th><th>Submission</th><th>Evidence</th><th>Decision</th></tr></thead><tbody>
-          ${pendingReview.map((e) => html`<tr><td class="strong">${projectOf(e.project_id)}</td><td>${e.title}</td>
-            <td><button class="btn btn-sm" type="button" data-act="acct.evidence">Download Evidence</button></td>
-            <td><form data-submit="acct.live" data-agency="${agencyId}" data-id="${e.id}" data-command="review" class="page-actions">
-              <select name="decision" required><option value="">Choose</option><option value="approved">Approve</option><option value="rework">Request Corrections</option></select>
-              <input name="title" placeholder="Feedback note" required maxlength="300">
-              <button class="btn btn-sm btn-primary" type="submit">Save Decision</button>
-            </form></td></tr>`)}
-        </tbody></table></div>` : empty("You're all caught up", 'No submissions awaiting your review.'))
-        : card('My Submissions & Feedback', myTasks.filter((t) => ['complete', 'rework', 'approved'].includes(t.state || '')).length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Task</th><th>Client</th><th>Status</th><th>Reviewer Feedback</th></tr></thead><tbody>
-          ${myTasks.filter((t) => ['complete', 'rework', 'approved'].includes(t.state || '')).map((t) => {
-            const ev = evidence.find((e) => e.parent_id === t.id);
-            const fb = ev && qaDecisions.find((d) => d.parent_id === ev.id);
-            return html`<tr><td class="strong">${t.title}</td><td>${clientOf(t.project_id)}</td><td>${statusBadge(t)}</td><td class="small">${fb ? fb.title : '—'}</td></tr>`;
-          })}
-        </tbody></table></div>` : empty('No submissions yet', 'Quality insights will appear once your submitted work has been reviewed.'))}
+        ${sub === 'review' ? html`
+          ${card(`Content Submissions Awaiting Execution QC (${qcContentQueue.length})`, qcContentQueue.length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Client / Service</th><th>Requirement &amp; Draft</th><th>AI QC</th><th>Reviewer Decision</th></tr></thead><tbody>
+            ${qcContentQueue.map((t) => {
+              const d = (t.details || {}) as Record<string, any>;
+              const ai = d.ai_qc as QcFinding | undefined;
+              return html`<tr>
+                <td><span class="strong">${clientOf(t.project_id)}</span><span class="muted small block">${d.service || 'Service'} · v${d.current_version || 1}</span></td>
+                <td><span class="strong">${t.title}</span><span class="muted small block">${String(d.submitted_content || '').slice(0, 160)}…</span></td>
+                <td class="small">${ai ? html`${badge(`${(ai.passed || []).length} Pass`, 'green')} ${(ai.failed || []).length ? badge(`${ai.failed.length} Fix`, 'red') : ''}` : badge('Manual QC', 'gray')}</td>
+                <td><form data-submit="workflow.transition" data-agency="${agencyId}" data-project="${t.project_id}" data-id="${t.id}" class="page-actions" style="margin:0">
+                  <input name="comment" placeholder="QC feedback / notes" style="min-width:160px">
+                  <button class="btn btn-sm btn-primary" type="submit" name="action" value="exec_qc_approve">Approve QC → AM</button>
+                  <button class="btn btn-sm" type="submit" name="action" value="exec_qc_rework">Request Changes</button>
+                </form></td>
+              </tr>`;
+            })}
+          </tbody></table></div>` : empty('No content submissions awaiting Execution QC'))}
+          ${card(`Execution Evidence Awaiting Final Verification (${qcEvidenceQueue.length})`, qcEvidenceQueue.length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Client / Service</th><th>Deliverable &amp; Evidence</th><th>Submitted</th><th>Verification Decision</th></tr></thead><tbody>
+            ${qcEvidenceQueue.map((t) => {
+              const d = (t.details || {}) as Record<string, any>;
+              const ev = (d.evidence || {}) as Record<string, any>;
+              return html`<tr>
+                <td><span class="strong">${clientOf(t.project_id)}</span><span class="muted small block">${d.service || 'Service'}</span></td>
+                <td><span class="strong">${t.title}</span><span class="muted small block">${ev.work_description || ev.execution_notes || 'Evidence attached'} ${ev.publication_url ? `· ${ev.publication_url}` : ''}</span></td>
+                <td class="small">${ev.submitted_by || 'Execution'} · ${fmtDate(String(ev.executed_on || '').slice(0, 10))}</td>
+                <td><form data-submit="workflow.transition" data-agency="${agencyId}" data-project="${t.project_id}" data-id="${t.id}" class="page-actions" style="margin:0">
+                  <input name="comment" placeholder="Verification notes" style="min-width:150px">
+                  <button class="btn btn-sm btn-primary" type="submit" name="action" value="verify_evidence">Verify → AM Release</button>
+                  <button class="btn btn-sm" type="submit" name="action" value="reject_evidence">Reject</button>
+                </form></td>
+              </tr>`;
+            })}
+          </tbody></table></div>` : empty('No execution evidence awaiting final verification'))}
+        ` : card('All Submissions & Status', visibleTasks.filter((t) => resolveStage(t) !== 'assigned').length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Requirement</th><th>Client</th><th>Stage</th><th>Reviewer Notes</th></tr></thead><tbody>
+          ${visibleTasks.filter((t) => resolveStage(t) !== 'assigned').slice(0, 40).map((t) => html`<tr><td class="strong">${t.title}</td><td>${clientOf(t.project_id)}</td><td>${statusBadge(t)}</td><td class="small">${String(t.details?.revision_reason || t.details?.human_qc?.notes || '—')}</td></tr>`)}
+        </tbody></table></div>` : empty('No submissions yet'))}
       </div>`,
     };
   }
