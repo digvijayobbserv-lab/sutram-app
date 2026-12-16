@@ -6,7 +6,9 @@ export function agencyPath(role:string) {
   switch(role){
     case 'super_admin': return 'overview';
     case 'account_manager': return 'client-management';
-    case 'project_manager': case 'cod': case 'seo_tl': case 'content_tl': case 'tech_tl': case 'outreach_tl': return 'department';
+    case 'content_tl': case 'content_exec': case 'content_writer': case 'content_lead': return 'content';
+    case 'ops_exec': case 'ops_manager': case 'ops_head': case 'operations_exec': case 'operations_manager': case 'operations_head': return 'operations';
+    case 'project_manager': case 'cod': case 'seo_tl': case 'tech_tl': case 'outreach_tl': return 'department';
     case 'finance_lead': case 'finance_exec': return 'finance';
     default:return 'my-tasks';
   }

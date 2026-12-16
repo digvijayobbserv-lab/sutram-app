@@ -36,8 +36,12 @@ export function inspectPages(pages:string[]) {
     if(sources.length<16)sources.push(source);
   }
   const dates=new Set(evidence.dates.filter(x=>/commenc|effective|start date/i.test(x.line)).map(x=>x.line.match(/\d[\d ./-]{5,}\d/)?.[0]).filter(Boolean));
-  const facts=analyzeContractText(pages.join('\n'));
-  const rates=[...new Set(evidence.taxes.flatMap(x=>[...x.line.matchAll(/\bTDS\b(?:\s+at)?\s*[:@-]?\s*(\d+(?:\.\d{1,2})?)\s*%/gi)].map(m=>Number(m[1]))))];
+  const fullText=pages.join('\n');
+  const facts=analyzeContractText(fullText);
+  const rates=[...new Set([
+    ...[...fullText.matchAll(/\bTDS\b(?:\s+at)?\s*[:@-]?\s*(\d+(?:\.\d{1,2})?)\s*%/gi)].map(m=>Number(m[1])),
+    ...[...fullText.matchAll(/\bTDS\b[\s\S]{0,160}?(?:@|at|rate(?:\s+of)?)\s*[:@-]?\s*(\d+(?:\.\d{1,2})?)\s*%/gi)].map(m=>Number(m[1])),
+  ])];
   return {facts,tds:rates.length===1?rates[0]:null,tdsConflict:rates.length>1,review:reviewItems(facts),evidence,missing:Object.keys(evidence).filter(k=>!evidence[k].length),
     extra,conflict:dates.size>1,pages:pages.length};
 }

@@ -25,10 +25,10 @@ test('Live Finance displays only official balance totals and escapes untrusted l
     balances:[{id:'paid',project_id:'P',currency:'INR',gross_minor:10000,received_minor:8000,withheld_minor:500,outstanding_minor:1500},
       {id:'other',project_id:'P',currency:'USD',gross_minor:9000,received_minor:100,withheld_minor:100,outstanding_minor:8800}]};
   const output=String(liveFinance('A',()=>({status:'ready',data})));
-  assert.match(output,/INR 100\.00/);
-  assert.match(output,/USD 88\.00/);
-  assert.match(output,/INR 15\.00/);
+  assert.match(output,/₹100/);
+  assert.match(output,/USD 88/);
+  assert.match(output,/₹15/);
   assert.match(output,/Blocked · Approval/);
   assert.match(output,/18% \/ 5%/);
-  assert.doesNotMatch(output,/INR 600\.00|<script>|data-e=|data-submit=/);
+  assert.doesNotMatch(output,/₹600|<script>|data-e=|data-submit=/);
 });

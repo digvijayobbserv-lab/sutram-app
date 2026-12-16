@@ -1,5 +1,5 @@
 import {html} from '../ui/html.ts';
-import {card} from '../ui/components.ts';
+import {badge, card, empty, kpi} from '../ui/components.ts';
 import {operationalRepository} from '../data/operations.ts';
 import type {Collection,OperationRow} from '../core/operations.ts';
 
@@ -33,20 +33,49 @@ export function liveReport(a:string,resource:any,client?:string){
   if(!res.data)return html`<p>${res.error?'Operational records unavailable.':'Loading authorized data...'}</p>`;
   const projects=res.data as Awaited<ReturnType<typeof insights>>;
   const today=new Date().toISOString().slice(0,10);
-  return card(client?'Published client records':'Ask Sutram · authorized records',html`
-    <button class="btn" data-act="acct.refresh" data-prefix="${key}">Refresh records</button>
-    ${projects.length?'':'No visible projects.'}
-    ${projects.map(p=>html`<h3>${p.name}</h3>
-    ${client?html`${p.work.map(w=>html`<p>${w.period_start} · ${w.title}</p>${Array.isArray((w.details as any)?.delivery)?(w.details as any).delivery.map((item:any)=>html`<p>${item.title} / ${item.quantity} verified on ${item.verified}</p>`):''}`)}
-    ${p.invoices.map(i=>html`<p>${i.external_no} · due ${i.due_on} · ${i.currency} ${(Number(i.gross_minor)/100).toFixed(2)} gross</p>`)}`:
-    html`<details><summary>Which tasks are late or waiting on QC?</summary>
-      <p>Overdue as of ${today} UTC · ${p.work.filter(w=>w.due_on&&String(w.due_on)<today&&w.state!=='approved').map(w=>w.title).join(', ')||'None recorded'}</p>
-      <p>Awaiting QC · ${p.work.filter(w=>w.state==='complete').map(w=>w.title).join(', ')||'None recorded'}</p>
-      <p>Unassigned · ${p.work.filter(w=>!w.assignee&&w.state!=='approved').length}</p>
-    </details><details><summary>Which billing drafts are ready?</summary>
-      ${p.invoices.filter(i=>i.state==='draft').map(i=>html`<p>${i.phase} · ${i.service_on}</p>`)}
-      ${p.invoices.some(i=>i.state==='draft')?'':'No recorded drafts.'}</details>`}
-    <details><summary>What is outstanding?</summary>
-      ${p.balances.length?p.balances.map(b=>html`<p>${b.external_no} · ${outstanding(b)} · due ${b.due_on}</p>`):'No published balances.'}
-    </details>`)}`);
+  return card(client?'Published client records':'Ask Sutram · Conversational Agency Intelligence',html`
+    ${!client?html`<div style="margin-bottom:16px">
+      <h3 style="margin:0 0 4px">What would you like to know about your agency?</h3>
+      <p class="muted small">Ask about clients, delivery, people, finance, meetings or growth — and get answers from your authorized workspace data.</p>
+      <div class="page-actions" style="margin-top:10px">
+        <span class="badge badge-gray">How many brands are currently onboarded?</span>
+        <span class="badge badge-gray">Which tasks are overdue?</span>
+        <span class="badge badge-gray">What is awaiting quality approval?</span>
+        <span class="badge badge-gray">What is outstanding?</span>
+      </div>
+    </div>`:''}
+    <div class="page-actions" style="margin-bottom:12px"><button class="btn" data-act="acct.refresh" data-prefix="${key}">Refresh records</button></div>
+    ${projects.length?'':empty('No visible projects','Active projects and published records will appear here.')}
+    ${projects.map(p=>{
+      const overdue=p.work.filter(w=>w.due_on&&String(w.due_on)<today&&w.state!=='approved');
+      const qc=p.work.filter(w=>w.state==='complete');
+      const unassigned=p.work.filter(w=>!w.assignee&&w.state!=='approved');
+      const drafts=p.invoices.filter(i=>i.state==='draft');
+      return html`<div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border,#e5e7eb)">
+      <h3 style="margin:0 0 10px">${p.name}</h3>
+      ${client?html`
+        ${p.work.length?html`<div class="table-wrap" style="margin-bottom:12px"><table class="data-table"><thead><tr><th>Period</th><th>Report</th><th>Deliverables</th></tr></thead><tbody>
+        ${p.work.map(w=>html`<tr><td>${w.period_start}</td><td class="strong">${w.title}</td><td class="small">${Array.isArray((w.details as any)?.delivery)?(w.details as any).delivery.map((item:any)=>`${item.title} / ${item.quantity} verified on ${item.verified}`).join(' · '):'—'}</td></tr>`)}
+        </tbody></table></div>`:''}
+        ${p.invoices.length?html`<div class="table-wrap" style="margin-bottom:12px"><table class="data-table"><thead><tr><th>Invoice</th><th>Due Date</th><th>Gross</th></tr></thead><tbody>
+        ${p.invoices.map(i=>html`<tr><td class="strong">${i.external_no}</td><td>${i.due_on}</td><td>${i.currency} ${(Number(i.gross_minor)/100).toFixed(2)} gross</td></tr>`)}
+        </tbody></table></div>`:''}`:
+      html`<div class="kpi-grid" style="margin-bottom:12px">
+        ${kpi('Overdue Tasks',overdue.length,{tone:overdue.length?'red':'green'})}
+        ${kpi('Awaiting QC',qc.length,{tone:qc.length?'amber':'green'})}
+        ${kpi('Unassigned',unassigned.length,{tone:unassigned.length?'amber':'navy'})}
+        ${kpi('Billing Drafts',drafts.length,{tone:drafts.length?'blue':'gray'})}
+      </div>
+      <details open style="margin-bottom:8px"><summary>Which tasks are late or waiting on QC?</summary>
+        <div class="table-wrap" style="margin-top:8px"><table class="data-table"><tbody>
+          <tr><th scope="row">Overdue as of ${today} UTC</th><td>${overdue.map(w=>w.title).join(', ')||'None recorded'}</td></tr>
+          <tr><th scope="row">Awaiting QC</th><td>${qc.map(w=>w.title).join(', ')||'None recorded'}</td></tr>
+          <tr><th scope="row">Unassigned</th><td>${unassigned.length}</td></tr>
+        </tbody></table></div>
+      </details><details style="margin-bottom:8px"><summary>Which billing drafts are ready?</summary>
+        ${drafts.length?html`<div class="table-wrap" style="margin-top:8px"><table class="data-table"><thead><tr><th>Phase</th><th>Service Date</th><th>Status</th></tr></thead><tbody>${drafts.map(i=>html`<tr><td class="strong">${i.phase}</td><td>${i.service_on}</td><td>${badge('Draft ready','amber')}</td></tr>`)}</tbody></table></div>`:'<p class="muted small">No recorded drafts.</p>'}</details>`}
+      <details><summary>What is outstanding?</summary>
+        ${p.balances.length?html`<div class="table-wrap" style="margin-top:8px"><table class="data-table"><thead><tr><th>Invoice</th><th>Outstanding</th><th>Due Date</th></tr></thead><tbody>${p.balances.map(b=>html`<tr><td class="strong">${b.external_no}</td><td>${badge(outstanding(b),'amber')}</td><td>${b.due_on}</td></tr>`)}</tbody></table></div>`:'<p class="muted small">No published balances.</p>'}
+      </details></div>`;
+    })}`);
 }

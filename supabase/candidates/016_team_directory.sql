@@ -53,4 +53,5 @@ begin
 end $$;
 revoke all on function public.team_leave(uuid,uuid,date,date,text) from public,anon,service_role;
 grant execute on function public.team_leave(uuid,uuid,date,date,text) to authenticated;
+grant update (manager_key, service_groups) on public.employee_directory to service_role;
 commit;

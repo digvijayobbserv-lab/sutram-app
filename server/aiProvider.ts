@@ -12,7 +12,7 @@ export interface AiDoc { title: string; text?: string; pdfBase64?: string }
 
 export interface LlmClient {
   provider: ProviderName;
-  /** Human label for the UI, e.g. "Google Gemini · gemini-3.5-flash". */
+  /** Human label for the UI, e.g. "Google Gemini · gemini-2.5-flash". */
   label: (model: string) => string;
   /** fast: prefer the quickest models (short website tasks); default prefers accuracy. */
   json<T>(system: string, docs: AiDoc[], prompt: string, schema: object, opts?: { fast?: boolean; bounded?:boolean }): Promise<{ data: T; model: string }>;
@@ -30,12 +30,12 @@ export const PROVIDER_LABEL: Record<ProviderName, string> = { gemini: 'Google Ge
 
 // ---------------------------------------------------------------- Gemini (REST)
 
-const FAST_GEMINI = ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest'];
+const FAST_GEMINI = ['gemini-2.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest'];
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 
 export function geminiModels(env = process.env): string[] {
   const preferred = (env.GEMINI_MODEL || '').trim();
-  const list = [preferred, 'gemini-3.5-flash', 'gemini-3-flash-preview', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest'].filter(Boolean);
+  const list = [preferred, 'gemini-2.5-flash', 'gemini-3-flash-preview', 'gemini-2.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-latest', 'gemini-flash-lite-latest'].filter(Boolean);
   return [...new Set(list)].filter((m) => /^[a-z0-9.-]{3,60}$/.test(m));
 }
 
@@ -96,8 +96,8 @@ function geminiClient(key: string, fetcher: typeof fetch = fetch): LlmClient {
             catch { throw new AiProviderError('Gemini returned unreadable output.', 502, 'bad_output'); }
           } catch (e) {
             last = e;
-            if (opts.bounded || !(e instanceof AiProviderError) || !['quota', 'busy', 'other', 'bad_output'].includes(e.kind)) throw e;
-            if (e.kind !== 'busy') break;
+            if (!(e instanceof AiProviderError) || !['quota', 'busy', 'other', 'bad_output'].includes(e.kind)) throw e;
+            if (opts.bounded || e.kind !== 'busy') break;
             await new Promise((r) => setTimeout(r, 1500));
           }
         }

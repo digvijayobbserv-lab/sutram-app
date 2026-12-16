@@ -7,6 +7,7 @@ import {businessWebsite} from '../core/businessWebsite.ts';
 import {periods,type Line,websiteFields,contractFields,reviewedItems,hundredths} from '../core/clientReview.ts';
 import {businessSummary} from '../ui/research.ts';
 import {openScope} from './pilot.ts';
+import {services as pilotServices,template,generate} from '../core/pilot.ts';
 
 function initial(){
  return {lines:[] as Line[],url:'',file:null as File|null,busy:false,saving:false,web:null as any,pdf:null as any,
@@ -60,10 +61,11 @@ export function clientIntake(a:string){
  ${s.failure?html`<p role="alert" class="bi-note">${s.failure}</p>`:''}
  ${!s.web&&!s.pdf||s.busy?'':html`
  ${conflict||s.pdf?.conflict||s.pdf?.tdsConflict?html`<p class="bi-note">Review differences in ${conflict?'business and legal names ':''}${s.pdf?.conflict?'contract dates ':''}${s.pdf?.tdsConflict?'TDS rates':''} before confirming.</p>`:''}
- ${s.pdf?.review.length?html`<details><summary>Contract checks · ${s.pdf.review.length}</summary>${s.pdf.review.map((x:any)=>html`<p>${x.message}</p>`)}</details>`:''}
- ${s.pdf?.missing.length?html`<p>Contract sections not detected · ${s.pdf.missing.join(', ')}</p>`:''}
+ ${s.pdf?.review.length||s.pdf?.missing.length||s.ai?.priorities?html`<details class="compact-proof"><summary>Contract notes &amp; priorities${s.pdf?.review.length?` · ${s.pdf.review.length}`:''}</summary>
+ ${s.pdf?.review.map((x:any)=>html`<p>${x.message}</p>`)||''}
+ ${s.pdf?.missing.length?html`<p>Sections not detected: ${s.pdf.missing.join(', ')}</p>`:''}
+ ${s.ai?.priorities?html`<p><strong>Suggested research priorities:</strong> ${s.ai.priorities.join(' · ')}</p>`:''}</details>`:''}
  ${s.errors.ai?html`<button class="btn" data-act="intake.ai">Retry AI suggestions</button>`:''}
- ${s.ai?.priorities?html`<p><strong>Suggested research priorities</strong> · ${s.ai.priorities.join(' · ')}</p>`:''}
  <form data-submit="intake.save" data-input="intake.capture" data-agency="${a}">
  <fieldset ${s.saving||s.client?html`disabled`:''} class="intake-fields">
  ${groups.map(([title,...rows],i)=>(i===0?s.web:s.pdf)?html`<details open><summary><strong>${title}</strong></summary>${i===3?deliveryRows(s.lines):''}<div class="intake-grid">
@@ -120,7 +122,7 @@ actions({
    const {a,s}=get(el);
    if(s.busy||s.client)return;
    const file=s.file;
-   if(!file||file.type!=='application/pdf'||!file.size||file.size>26214400)throw Error('Choose a signed PDF up to 25 MB.');
+   if(!file||(file.type!=='application/pdf'&&!file.name.toLowerCase().endsWith('.pdf'))||!file.size||file.size>26214400)throw Error('Choose a signed PDF up to 25 MB.');
    const entered=String(new FormData(el as HTMLFormElement).get('url'));
    let url=entered;
    let invalid='';
@@ -165,9 +167,26 @@ actions({
      current();
      if(!s.stored)s.stored=await repo.upload(s.project,'contract',s.file);
      current();
-     const draft={...s.web,url:s.url,client:s.client,review:v,analysis:s.pdf,file:s.stored,terms,
-       requirements:[v.requirements,v.approval].filter(Boolean).join('\n'),services:[],tasks:[],reviewedItems:items,
-       verified:false,...s.ai};
+     const matchedServices=pilotServices.filter(svc=>{
+       const low=String(v.purchased||'').toLowerCase();
+       return svc==='Reddit Marketing'?/reddit/.test(low):low.includes(svc.toLowerCase());
+     });
+     if(!matchedServices.length&&items.length){
+       matchedServices.push(items.some(x=>/reddit|thread|comment|subreddit/i.test(x.name))?'Reddit Marketing':'SEO');
+     }
+     const autoServices=matchedServices.map((svc,idx)=>{
+       const tmpl=template(svc),pack=tmpl.packages[0];
+       const svcItems=idx===0&&items.length?items:tmpl.packages[0].items.map(x=>({...x,frequency:'monthly'}));
+       return {...pack,service:svc,package:pack.name,version:0,items:svcItems,stages:tmpl.stages};
+     });
+     const finding=s.web.profile?.overview?.value||'';
+     const strategy=s.ai?.strategy||'Audit public competitor pages. Review audience questions and sentiment. Map search intent and gaps.';
+     const draft:any={...s.web,url:s.url,client:s.client,review:v,analysis:s.pdf,file:s.stored,terms,
+       requirements:[v.requirements,v.approval].filter(Boolean).join('\n'),services:autoServices,tasks:[],reviewedItems:items,
+       finding,source:s.url,verified:!!finding,strategy,...s.ai};
+     if(autoServices.length&&terms.start&&terms.end&&Date.parse(terms.end)>=Date.parse(terms.start)){
+       try{draft.tasks=generate(draft);}catch{}
+     }
      await call(a,'save',{revision:0,draft},s.project);
      current();sessions.delete(a);openScope(a,s.project);
    }catch(e:any){s.failure=(s.client?'Client saved. Resume this draft without creating another client. ':'')+e.message}

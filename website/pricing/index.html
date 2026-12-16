@@ -1,1 +1,179 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Pricing | Sutram</title><meta name="description" content="Proposed Sutram subscription plans."><link rel="stylesheet" href="/site.css"><script src="/site.js" defer></script><link rel="icon" type="image/png" href="/assets/favicon.png"></head><body><a class="skip" href="#main">Skip to content</a><header><div class="nav"><a class="brand branded" href="/" aria-label="Sutram home"><img src="/assets/sutram-mark-v2.png" alt="" width="48" height="48"><span class="brand-lockup"><b>Sutram<i>.</i></b><small>THE AI-POWERED AGENCY OPERATING SYSTEM</small></span></a><button class="menu-toggle" aria-expanded="false" aria-controls="main-nav">Menu <span>☰</span></button><nav id="main-nav" aria-label="Main navigation"><a href="/">Home</a><a href="/platform/">Platform</a><a href="/services/">Services</a><a href="/pricing/" aria-current="page">Pricing</a><a href="/about/">About</a><a href="/contact/">Contact</a><a href="/tool.html#/login">Login</a><a class="btn" href="/tool.html#/register">Start Free Trial</a></nav></div></header><main id="main"><section class="wrap"><p class="number">PLANS THAT FIT YOUR AGENCY</p><h1>Scale at your own pace.</h1><p class="muted">Indicative pricing for future commercial plans. No checkout or paid subscription is active.</p><div class="plan-finder"><label for="client-count">How many active clients do you manage? <output id="client-output">10</output></label><input id="client-count" type="range" min="1" max="60" value="10"><p id="plan-result" aria-live="polite">Suggested plan: Starter · ₹4,999/month</p></div><div class="grid"><article class="card "><h3>Starter</h3><div class="price">₹4,999<small> / month</small></div><p>Up to 10 clients</p><ul><li>Core operations</li><li>SOW and backlog</li><li>Client portal</li><li>Basic reporting</li></ul><a class="btn" href="/tool.html?plan=Starter#/register">Choose Starter</a></article><article class="card featured"><h3>Growth</h3><div class="price">₹14,999<small> / month</small></div><p>Up to 30 clients</p><ul><li>Starter features</li><li>Advanced reporting</li><li>Finance dashboard</li><li>Workflow automation (planned)</li></ul><a class="btn" href="/tool.html?plan=Growth#/register">Choose Growth</a></article><article class="card "><h3>Enterprise</h3><div class="price">Custom</div><p>Custom client limits</p><ul><li>Advanced permissions</li><li>White-label portal (planned)</li><li>Custom integrations</li><li>Dedicated support (proposed)</li></ul><a class="btn" href="/tool.html?plan=Enterprise#/register">Choose Enterprise</a></article></div><div class="banner"><h3>AI add-ons</h3><p>Proposed: AI QA Gate from ₹2,999/month; Workflow Auditor from ₹4,999/month (planned). Pricing is subject to validation.</p><a class="btn alt" href="/tool.html#/register">Start Free Trial</a></div></section><section class="wrap"><h2>Compare proposed plans</h2><div class="table-wrap"><table class="feature-table"><thead><tr><th>Feature</th><th>Starter</th><th>Growth</th><th>Enterprise</th></tr></thead><tbody><tr><td>Active clients</td><td>10</td><td>30</td><td>Custom</td></tr><tr><td>SOW, tasks, backlog, client portal</td><td>Included</td><td>Included</td><td>Included</td></tr><tr><td>Advanced reporting & finance</td><td>—</td><td>Proposed</td><td>Proposed</td></tr><tr><td>AI add-ons</td><td>Optional</td><td>Optional</td><td>Custom</td></tr><tr><td>White label & integrations</td><td>—</td><td>—</td><td>Planned</td></tr></tbody></table></div><p class="notice">Indicative plans only; entitlements and payments are not enforced in the demo.</p></section></main><footer><div class="wrap footer-grid"><div><a class="brand logo-full" href="/" aria-label="Sutram home"><img src="/assets/sutram-logo.png" alt="Sutram. The AI-Powered Agency Operating System" width="300" height="90"></a><p>From client promises to verified delivery.</p><small>Demo edition · fictional data only</small></div><div><strong>Product</strong><a href="/platform/">Product tour</a><a href="/services/">Capabilities</a><a href="/pricing/">Pricing</a></div><div><strong>Company</strong><a href="/about/">About Sutram</a><a href="/contact/">Talk to us</a></div><div><strong>Get started</strong><a href="/tool.html#/login">Login ↗</a><a href="/contact/">Contact Sutram ↗</a></div></div></footer></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Plans &amp; Pricing | Sutram Agency Operating System</title>
+  <meta name="description" content="Explore Sutram's agency management plans and intelligence capabilities designed around your agency's operational requirements.">
+  <meta property="og:title" content="Plans & Pricing | Sutram">
+  <meta property="og:image" content="/assets/sutram-logo.png">
+  <link rel="icon" type="image/png" href="/assets/favicon.png">
+  <link rel="stylesheet" href="/site.css">
+  <script src="/site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand-link" href="/"><img src="/assets/sutram-mark-v2.png" alt="Sutram logo" width="34" height="34"><span class="brand-text"><strong>Sutram<i>.</i></strong><small>THE AI-POWERED AGENCY OPERATING SYSTEM</small></span></a>
+      <nav class="nav-center" aria-label="Main navigation">
+        <a class="nav-link" href="/">Home</a><a class="nav-link" href="/about/">About Us</a>
+        <div class="nav-item" data-open="false"><a class="nav-link" href="/platform/" data-dropdown aria-expanded="false">Platform <span class="nav-caret">▾</span></a><div class="nav-dropdown"><a href="/platform/#client-management">Client &amp; Project Management <span>↗</span></a><a href="/platform/#sow-intelligence">SOW Intelligence <span>↗</span></a><a href="/platform/#project-management">Execution &amp; Workflows <span>↗</span></a><a href="/platform/#quality-assurance">AI Quality Assurance <span>↗</span></a><a href="/platform/#sutram-intelligence">Workflow Intelligence <span>↗</span></a><a href="/platform/#reporting">Reporting &amp; Analytics <span>↗</span></a><a href="/platform/#client-portal">Client Portal <span>↗</span></a><a href="/platform/#finance">Finance &amp; Billing <span>↗</span></a></div></div>
+        <div class="nav-item" data-open="false"><a class="nav-link" href="/solutions/" data-dropdown aria-expanded="false">Solutions <span class="nav-caret">▾</span></a><div class="nav-dropdown"><a href="/solutions/#seo">SEO Agencies <span>↗</span></a><a href="/solutions/#geo">GEO &amp; AI Search Agencies <span>↗</span></a><a href="/solutions/#content">Content Marketing Agencies <span>↗</span></a><a href="/solutions/#digital">Digital Marketing Agencies <span>↗</span></a><a href="/solutions/#community">Community &amp; ORM Agencies <span>↗</span></a><a href="/solutions/#leadership">Agency Leadership <span>↗</span></a></div></div>
+        <a class="nav-link" href="/pricing/" aria-current="page">Pricing</a><a class="nav-link" href="/contact/">Contact</a>
+      </nav>
+      <div class="nav-right"><a class="login-link" href="/login/">Log in</a><a class="btn btn-primary btn-sm" href="/signup/">Start Free Trial ↗</a></div>
+      <button class="mobile-toggle" aria-expanded="false" aria-controls="mobile-menu" aria-label="Open menu">☰</button>
+    </div>
+  </header>
+  <div id="mobile-menu" class="mobile-menu"><a href="/">Home</a><a href="/about/">About Us</a><a href="/platform/">Platform</a><a href="/solutions/">Solutions</a><a href="/pricing/">Pricing</a><a href="/contact/">Contact</a><a href="/login/">Log in</a><a class="btn btn-primary" href="/signup/">Start Free Trial ↗</a></div>
+
+  <main id="main">
+    <section class="section">
+      <div class="wrap">
+        <div class="breadcrumb"><a href="/">Home</a> / <span>Pricing</span></div>
+        <p class="eyebrow">Plans &amp; Pricing</p>
+        <h1 class="hero-h1" style="max-width:15ch">Built to grow with your agency.</h1>
+        <p class="section-lead">Choose an operating system that evolves with your business, your clients and your ambitions. Begin with a 14-day self-service trial or configure a plan around your agency's structure.</p>
+
+        <div class="pricing-grid">
+          <div class="pricing-col">
+            <div>
+              <span class="mono" style="font-size:12px;color:var(--red)">01 · FOUNDATION</span>
+              <h2 style="font-size:32px;margin:8px 0">Starter</h2>
+              <div style="margin:14px 0"><strong style="font-family:var(--font-display);font-size:28px;color:var(--black)">Up to ₹5,000</strong> <span class="mono" style="font-size:13px;color:var(--muted)">/ month</span><div class="mono" style="font-size:12.5px;color:var(--red);margin-top:4px">Up to 5 Clients</div></div>
+              <p>Build a stronger operational foundation. For growing agencies looking to bring clients, commitments and execution into one connected workspace.</p>
+            </div>
+            <ul>
+              <li>Client and project management</li>
+              <li>SOW and deliverable tracking</li>
+              <li>Task and workflow management</li>
+              <li>Dependency tracking</li>
+              <li>Client portal</li>
+              <li>Standard reporting</li>
+            </ul>
+            <div style="margin-top:auto"><a class="btn btn-outline" style="width:100%" href="/signup/">Start Free Trial</a></div>
+          </div>
+
+          <div class="pricing-col featured">
+            <div>
+              <span class="mono" style="font-size:12px;color:var(--red)">02 · SCALE</span>
+              <h2 style="font-size:32px;margin:8px 0">Growth</h2>
+              <div style="margin:14px 0"><strong style="font-family:var(--font-display);font-size:28px;color:var(--black)">Up to ₹15,000</strong> <span class="mono" style="font-size:13px;color:var(--muted)">/ month</span><div class="mono" style="font-size:12.5px;color:var(--red);margin-top:4px">Up to 20 Clients</div></div>
+              <p>Operate smarter. Deliver at scale. For established agencies looking to improve operational visibility, quality and efficiency across multiple clients and teams.</p>
+            </div>
+            <ul>
+              <li>Everything in Starter</li>
+              <li>Advanced monthly planning</li>
+              <li>Backlog and closure management</li>
+              <li>Advanced quality workflows</li>
+              <li>Management dashboards</li>
+              <li>Finance and billing visibility</li>
+              <li>Expanded intelligence capabilities</li>
+            </ul>
+            <div style="margin-top:auto"><a class="btn btn-primary" style="width:100%" href="/signup/">Start Free Trial</a></div>
+          </div>
+
+          <div class="pricing-col">
+            <div>
+              <span class="mono" style="font-size:12px;color:var(--red)">03 · CUSTOM</span>
+              <h2 style="font-size:32px;margin:8px 0">Enterprise</h2>
+              <div style="margin:14px 0"><strong style="font-family:var(--font-display);font-size:28px;color:var(--black)">Up to ₹40,000</strong> <span class="mono" style="font-size:13px;color:var(--muted)">/ month</span><div class="mono" style="font-size:12.5px;color:var(--red);margin-top:4px">Up to 50 Clients</div></div>
+              <p>An operating system built around your business. For agencies with complex operations, multiple departments and advanced organizational requirements.</p>
+            </div>
+            <ul>
+              <li>Everything in Growth</li>
+              <li>Advanced organizational permissions</li>
+              <li>Custom workflow configuration</li>
+              <li>Dedicated onboarding</li>
+              <li>Custom integration requirements</li>
+              <li>Enterprise support options</li>
+              <li>White-label capabilities where available</li>
+            </ul>
+            <div style="margin-top:auto"><a class="btn btn-outline" style="width:100%" href="/contact/#enterprise">Talk to Sales</a></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-soft">
+      <div class="wrap">
+        <p class="eyebrow">Premium Intelligence Add-ons</p>
+        <h2 class="section-h2">Add more intelligence as you grow.</h2>
+        <p class="section-lead">Extend your operating system with specialized intelligence capabilities designed around your agency's requirements.</p>
+        <div class="outcomes-list">
+          <div class="outcome-row"><div class="outcome-num">01</div><h3>Sutram QA</h3><p>AI-assisted deliverable evaluation and quality assurance against SOW, brand guidelines and platform rules.</p></div>
+          <div class="outcome-row"><div class="outcome-num">02</div><h3>Sutram Flow</h3><p>Workflow analysis, bottleneck detection and operational improvement intelligence.</p></div>
+          <div class="outcome-row"><div class="outcome-num">03</div><h3>Sutram Insights</h3><p>Advanced Agency Pulse &amp; Delivery Pulse reporting with contextual business insights.</p></div>
+          <div class="outcome-row"><div class="outcome-num">04</div><h3>Sutram Copilot</h3><p>Conversational access to authorized agency, client, task, delivery and financial context.</p></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="wrap">
+        <p class="eyebrow">Feature Comparison</p>
+        <h2 class="section-h2">Compare plan capabilities.</h2>
+        <div class="compare-wrap">
+          <table class="compare-table">
+            <thead><tr><th>Capability</th><th>Starter</th><th>Growth</th><th>Enterprise</th></tr></thead>
+            <tbody>
+              <tr><td>Client management</td><td>Up to 5 Clients</td><td>Up to 20 Clients</td><td>Up to 50 Clients</td></tr>
+              <tr><td>Project management</td><td>Included</td><td>Included</td><td>Included</td></tr>
+              <tr><td>Scope management</td><td>Core SOW</td><td>Full SOW &amp; Amendments</td><td>Custom Rules</td></tr>
+              <tr><td>Monthly planning</td><td>Standard</td><td>Advanced Capacity</td><td>Multi-Department</td></tr>
+              <tr><td>Task management</td><td>Included</td><td>Included</td><td>Custom Templates</td></tr>
+              <tr><td>Dependency management</td><td>Included</td><td>Internal &amp; Client</td><td>Automated Escalation</td></tr>
+              <tr><td>Backlog management</td><td>—</td><td>Included</td><td>Included</td></tr>
+              <tr><td>Quality assurance</td><td>Human Review</td><td>AI + Human Gate</td><td>Custom Checklists</td></tr>
+              <tr><td>Client portal</td><td>Included</td><td>Included</td><td>White-Label Ready</td></tr>
+              <tr><td>Reporting</td><td>Standard</td><td>Agency &amp; Delivery Pulse</td><td>Executive Custom</td></tr>
+              <tr><td>Finance</td><td>—</td><td>Retainers &amp; Reconciliation</td><td>Custom Billing Rules</td></tr>
+              <tr><td>AI capabilities</td><td>Core Analysis</td><td>Expanded Intelligence</td><td>Custom Allowances</td></tr>
+              <tr><td>Permissions</td><td>Role-Based</td><td>Role-Based</td><td>Granular Org Controls</td></tr>
+              <tr><td>Integrations</td><td>Standard</td><td>Standard</td><td>Custom Integrations</td></tr>
+              <tr><td>Support</td><td>Email</td><td>Priority</td><td>Dedicated Onboarding</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-soft">
+      <div class="wrap">
+        <p class="eyebrow">Pricing FAQs</p>
+        <h2 class="section-h2">Questions, answered.</h2>
+        <div class="faq-list">
+          <details><summary>Who is Sutram built for?</summary><p>Sutram is designed for SEO, digital marketing, content, community and growth agencies that manage multiple clients, teams and recurring service commitments.</p></details>
+          <details><summary>How do I get started?</summary><p>Create your agency workspace, add your first client and organize your engagement around its scope of work.</p></details>
+          <details><summary>Can Sutram support multiple services?</summary><p>Sutram is designed around flexible service workflows, allowing agencies to manage different deliverable-based engagements within a connected environment.</p></details>
+          <details><summary>Can my clients access Sutram?</summary><p>Sutram includes a dedicated client experience designed to provide visibility into project progress, deliverables, approvals and reporting.</p></details>
+          <details><summary>How does Sutram use AI?</summary><p>Sutram's intelligence capabilities are designed around contract interpretation, execution planning, quality assurance, reporting and workflow improvement.</p></details>
+          <details><summary>Can I discuss a customized plan?</summary><p>Yes. Contact our team to discuss your agency's requirements and explore the most suitable configuration.</p></details>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-dark">
+      <div class="wrap">
+        <h2 class="section-h2">The right foundation for your next stage of growth.</h2>
+        <p class="section-lead">Find the Sutram plan that aligns with your agency's operational requirements.</p>
+        <div class="hero-actions" style="margin-top:24px"><a class="btn btn-primary" href="/signup/">Start Free Trial</a><a class="btn btn-outline" href="/contact/">Talk to Sales</a></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <div class="footer-top">
+        <div class="footer-brand"><a href="/"><img src="/assets/sutram-logo.png" alt="Sutram" width="220" height="66"></a><p>The AI-Powered Agency Operating System. Connecting commitments, people, execution and business outcomes.</p><p class="mono" style="font-size:12px;color:#fff">From Promise to Performance.</p></div>
+        <div class="footer-col"><strong>Platform</strong><a href="/platform/#client-management">Client Management</a><a href="/platform/#sow-intelligence">SOW Intelligence</a><a href="/platform/#project-management">Project Management</a><a href="/platform/#quality-assurance">Quality Assurance</a><a href="/platform/#sutram-intelligence">Workflow Intelligence</a><a href="/platform/#reporting">Reporting &amp; Insights</a><a href="/platform/#client-portal">Client Portal</a></div>
+        <div class="footer-col"><strong>Solutions</strong><a href="/solutions/#seo">SEO Agencies</a><a href="/solutions/#geo">GEO &amp; AI Search Agencies</a><a href="/solutions/#content">Content Marketing Agencies</a><a href="/solutions/#digital">Digital Marketing Agencies</a><a href="/solutions/#community">Community &amp; ORM Agencies</a><a href="/solutions/#leadership">Agency Leadership</a></div>
+        <div class="footer-col"><strong>Company</strong><a href="/about/">About Us</a><a href="/contact/">Contact</a><a href="/pricing/">Pricing</a><a href="/contact/#enterprise">Enterprise Solutions</a></div>
+        <div class="footer-col"><strong>Account</strong><a href="/login/">Log In</a><a href="/signup/">Start Free Trial</a></div>
+      </div>
+      <div class="footer-bottom"><span>Copyright © Sutram</span><div class="footer-legal"><a href="/privacy/">Privacy Policy</a><a href="/terms/">Terms of Service</a></div></div>
+    </div>
+  </footer>
+</body>
+</html>

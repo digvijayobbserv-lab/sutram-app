@@ -30,7 +30,7 @@ const supabaseOrigin = (() => {
 const connectSrc = process.env.SUTRAM_AUTH_MODE === 'production' && supabaseOrigin.startsWith('https://')
   ? `'self' ${supabaseOrigin}`
   : "'self'";
-const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json', '.ico': 'image/x-icon', '.png': 'image/png' };
+const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json', '.ico': 'image/x-icon', '.png': 'image/png', '.webp': 'image/webp', '.txt': 'text/plain; charset=utf-8', '.xml': 'application/xml; charset=utf-8' };
 
 // One guard for every AI endpoint: same-origin, signed-in agency member (production) or this
 // computer only (local rehearsal), per-agency limits. See server/aiGuard.ts.

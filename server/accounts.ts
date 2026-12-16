@@ -882,7 +882,7 @@ export function createAccountHandler(
           !Number.isInteger(confirmedTotal) || confirmedTotal < body.employees.length) {
         return getError(428, 'Confirm the target agency, employee count and environment before importing.');
       }
-      if (environment === 'staging') {
+      if (environment === 'staging' && env.SUTRAM_ALLOW_EMPLOYEE_IMPORT !== '1') {
         const nonTest = body.employees.filter((raw) => {
           const employee = objectValue(raw);
           return !stagingTestRecord(text(employee.workEmail, 254), text(employee.employeeCode, 80), env.SUTRAM_INVITE_ALLOWLIST);

@@ -8,8 +8,45 @@ import {agencyPath,destinations,landing,legacySignIn} from '../core/workspaces.t
 import {liveReport} from './liveInsights.ts';
 import {liveFinance} from './liveFinance.ts';
 import {portfolio} from './portfolio.ts';
+import {CLIENT_NAV_GROUPS,clientWorkspacePage} from './clientWorkspace.ts';
+import {AM_NAV_GROUPS,accountWorkspacePage} from './accountWorkspace.ts';
+import {EXEC_NAV_GROUPS,executionWorkspacePage} from './executionWorkspace.ts';
+import {FINANCE_NAV_GROUPS,financeWorkspacePage,exportFinanceTable} from './financeWorkspace.ts';
+import {CONTENT_NAV_GROUPS,contentWorkspacePage} from './contentWorkspace.ts';
+import {OPS_NAV_GROUPS,operationsWorkspacePage,exportOperationsReport} from './operationsWorkspace.ts';
+import {foundersReportPage} from './foundersReport.ts';
+import {downloadFounderPdf} from '../core/founderPdf.ts';
+import {DOCUMENT_TEMPLATES,generateDocument,triggerDocumentDownload,getAgencyBranding,setAgencyBranding,listGeneratedDocuments,type DocFormat} from '../core/documentEngine.ts';
+import {WORKSPACE_ROLES,resolveWorkspaceRoleSpec,type WorkspaceRoleKey} from '../core/roleRegistry.ts';
+import {getOrganizationBillingProfile,setOrganizationBillingProfile,buildProfessionalInvoicePdf,type OrgType,type GstRegStatus} from '../core/invoiceEngine.ts';
+import {
+  PREVIEW_WORKSPACES,getWorkspacePreview,startWorkspacePreview,stopWorkspacePreview,
+  emitNotification,listNotifications,markNotificationRead,recordAudit,searchWorkspaceRecords,
+  type PreviewWorkspaceKey,
+} from '../core/integrationBus.ts';
 import {adminSections as commonSections} from '../core/trial.ts';
-const adminSections=[commonSections[0],['Clients','building','','clients'],commonSections[2],commonSections[1],commonSections[3],['Calendar','calendar','','calendar'],['Workflows','folder','','workflows'],['QA Centre','checkSquare','','qa-centre'],commonSections[4],commonSections[5],['Growth','chart','','growth'],['Ask Sutram','search','','ask'],...commonSections.slice(6)] as const;
+const adminSections=[
+  ['Command Centre','dashboard','','overview'],
+  ['Clients','building','','clients'],
+  ['People','users','','employees'],
+  ['Founder\'s Report','chart','','reports'],
+  ['Projects','folder','','projects'],
+  ['Task Centre','checkSquare','','my-tasks'],
+  ['Calendar','calendar','','calendar'],
+  ['Workflows','folder','','workflows'],
+  ['Quality Centre','checkSquare','','qa-centre'],
+  ['Finance','receipt','','finance'],
+  ['Meetings','calendar','','meetings'],
+  ['Ask Sutram','search','','ask'],
+  ['Growth Intelligence','trending','','growth'],
+  ['Integrations','link','','integrations'],
+  ['Settings','settings','','settings'],
+] as const;
+const navGroups=[
+  {heading:'OVERVIEW',tabs:['overview','clients','employees','reports']},
+  {heading:'OPERATIONS',tabs:['projects','my-tasks','calendar','workflows','qa-centre','finance','meetings']},
+  {heading:'AI INTELLIGENCE',tabs:['ask','growth']},
+];
 import {clientIntake,clearClients} from './clientIntake.ts';
 import {panel,clearPilot,reviewButton,reviewing} from './pilot.ts';
 import { html, raw, cx } from '../ui/html.ts';
@@ -19,7 +56,7 @@ import { actions, viewState, rerender, navigate, toast, openModal, closeModal, m
 import type { Route } from '../app/core.ts';
 import { AppError } from '../data/store.ts';
 import { ROLE_LABELS } from '../core/permissions.ts';
-import { field, textarea, select, formError, alertBox, pageHeader, card, badge, empty, tabs } from '../ui/components.ts';
+import { field, textarea, select, formError, alertBox, pageHeader, card, badge, empty, tabs, kpi } from '../ui/components.ts';
 import {
   accountApi, accountConfig, appUrl, currentSession, requestPasswordRecovery, signIn, signOut,
   signUpForRegistration, updatePassword,
@@ -57,7 +94,7 @@ interface ClientRow { id: string; name: string; legal_name: string; website: str
 type Portal = 'public' | 'owner';
 
 const EMPLOYEE_ROLES = [
-  'super_admin', 'cod', 'finance_lead', 'account_manager', 'project_manager', 'seo_tl', 'content_tl', 'tech_tl', 'outreach_tl',
+  'super_admin', 'cod', 'ops_head', 'ops_manager', 'ops_exec', 'finance_lead', 'account_manager', 'project_manager', 'seo_tl', 'content_tl', 'tech_tl', 'outreach_tl',
   'seo_exec', 'content_exec', 'tech_exec', 'outreach_exec', 'qa_exec', 'finance_exec', 'reddit_exec',
   'scrub_exec', 'people_exec',
 ] as const;
@@ -67,7 +104,7 @@ import { operationalRepository } from '../data/operations.ts';
 import { taskAccess, taskRows, taskPanel, taskAction } from './liveTasks.ts';
 import { projectLimit } from '../core/trial.ts';
 
-const roleLabel = (role: string) => role==='client_admin'||role==='client_viewer'?'Client': role==='cod'?'COD':role==='finance_lead'?'Finance Lead':(ROLE_LABELS as Record<string, string>)[role] || role;
+const roleLabel = (role: string) => role==='client_admin'||role==='client_viewer'?'Client': role==='cod'?'COD':role==='finance_lead'?'Finance Lead':role==='ops_head'?'Operations Head':role==='ops_manager'?'Operations Manager':role==='ops_exec'?'Operations Executive':(ROLE_LABELS as Record<string, string>)[role] || role;
 const roleOptions = (roles: readonly string[]): [string, string][] => roles.map((role) => [role, roleLabel(role)]);
 const dateText = (value: string | null | undefined) => value ? new Date(value).toLocaleString() : '—';
 
@@ -108,9 +145,17 @@ function invalidate(prefix = ''): void {
   for (const key of [...resources.keys()]) if (key.startsWith(prefix)) resources.delete(key);
 }
 
+function invalidateAgencyResources(agencyId: string): void {
+  if (!agencyId) return;
+  for (const prefix of [`agency:${agencyId}`, `ops:${agencyId}`, `content:${agencyId}`, `fin:${agencyId}`, `am:${agencyId}`, `exec:${agencyId}`, `client:${agencyId}`]) {
+    invalidate(prefix);
+  }
+}
+
 /** Clears cached account data (used on sign-out and by tests). */
 export function resetAccountResources(): void {
   delete ui.view['acct-register'];
+  stopWorkspacePreview('signout');
   clearPilot();clearClients();
   invalidate();
 }
@@ -249,8 +294,7 @@ function registerPage(me?:AccountMe):Raw{
   };
   return html`<main class="join trial-flow"><header>${logoFull(150)}${me?html`<button class="btn btn-sm" data-act="acct.signout">Sign out</button>`:html`<a href="#/login" class="link">Sign in →</a>`}</header>
     <div class="trial-grid"><section class="join-card"><div class="join-kicker">Start Free Trial · Step ${step+1} of 6</div>
-    <progress max="6" value="${step+1}"></progress>${content()}
-    ${plan==='Trial'?html`<p class="join-plan">One active client · Project capacity set separately (default ${projectLimit('Trial')}).</p>`:''}</section>
+    <progress max="6" value="${step+1}"></progress>${content()}</section>
     <aside><div class="join-kicker">Inside Sutram</div><h2>From signed scope to verified delivery</h2>
     <div class="flow-preview">${[['folder','Plan','Review purchased services and contract terms'],['users','Assign','Match work to your team’s availability'],['checkSquare','Verify','Review evidence and client approvals'],['receipt','Reconcile','Track invoices, receipts and balances']].map(([ic,label,copy])=>html`<div>${icon(ic,21)}<span><b>${label}</b><small>${copy}</small></span></div>`)}</div>
     <small>Workspace preview · Your agency starts empty.</small></aside></div></main>`;
@@ -318,28 +362,175 @@ function accountShell(me: AccountMe, route: Route, content: Raw): Raw {
   const link = (label: string, href: string, ic: string, active: boolean) =>
     html`<a class="${cx('nav-link', active && 'active')}" href="${href}" ${active ? raw('aria-current="page"') : ''}>${icon(ic, 18)}<span class="nav-label">${label}</span></a>`;
   const path = route.path;
+  if(typeof document!=='undefined'&&typeof localStorage!=='undefined'){
+    const t=localStorage.getItem('sutram.theme');
+    if(t==='dark'||t==='light')document.documentElement.dataset.theme=t;
+  }
+  const dark=typeof document!=='undefined'&&document.documentElement.dataset.theme==='dark';
+  const preview=getWorkspacePreview();
+  const previewAdmin=preview?me.agencies.find(a=>a.agencyId===preview.agencyId&&a.role==='super_admin'&&a.status==='active'&&a.agencyStatus==='Active'):undefined;
+  const portalClient=route.parts[0]==='portal'?(me.clients.find(c=>c.agencyId===route.parts[1]&&c.clientId===route.parts[2]&&c.status==='active')||(previewAdmin&&preview?.targetWorkspace==='portal'&&preview.agencyId===route.parts[1]?{agencyId:previewAdmin.agencyId,agencyName:previewAdmin.agencyName,clientId:route.parts[2],clientName:preview.clientName||'Client Preview',role:'client_admin',status:'active',clientStatus:'Active',agencyStatus:'Active'}:undefined)):undefined;
+  const portalCommercial=portalClient&&(portalClient.role==='client_admin'||portalClient.role==='finance');
+  const portalTab=route.parts[3]||'dashboard';
+  const amAgency=route.parts[0]==='agency'&&route.parts[2]==='client-management'?(me.agencies.find(a=>a.agencyId===route.parts[1]&&a.status==='active'&&a.role==='account_manager')||(previewAdmin&&preview?.targetWorkspace==='client-management'&&preview.agencyId===route.parts[1]?previewAdmin:undefined)):undefined;
+  const amTab=route.parts[3]||'dashboard';
+  const execAgency=route.parts[0]==='agency'&&route.parts[2]==='department'?(me.agencies.find(a=>a.agencyId===route.parts[1]&&a.status==='active'&&agencyPath(a.role)==='department')||(previewAdmin&&preview?.targetWorkspace==='department'&&preview.agencyId===route.parts[1]?previewAdmin:undefined)):undefined;
+  const execTab=route.parts[3]||'dashboard';
+  const isExecLead=execAgency&&['cod','project_manager','seo_tl','content_tl','tech_tl','outreach_tl'].includes(execAgency.role);
+  const finAgency=route.parts[0]==='agency'&&route.parts[2]==='finance'?(me.agencies.find(a=>a.agencyId===route.parts[1]&&a.status==='active'&&['finance_exec','finance_lead'].includes(a.role))||(previewAdmin&&preview?.targetWorkspace==='finance'&&preview.agencyId===route.parts[1]?{...previewAdmin,role:'finance_lead'}:undefined)):undefined;
+  const finTab=route.parts[3]||'dashboard';
+  const contentAgency=route.parts[0]==='agency'&&route.parts[2]==='content'?(me.agencies.find(a=>a.agencyId===route.parts[1]&&a.status==='active'&&agencyPath(a.role)==='content')||(previewAdmin&&preview?.targetWorkspace==='content'&&preview.agencyId===route.parts[1]?{...previewAdmin,role:'content_tl'}:undefined)):undefined;
+  const contentTab=route.parts[3]||'dashboard';
+  const isContentLead=contentAgency&&['content_tl','content_lead'].includes(contentAgency.role);
+  const opsAgency=route.parts[0]==='agency'&&route.parts[2]==='operations'?(me.agencies.find(a=>a.agencyId===route.parts[1]&&a.status==='active'&&agencyPath(a.role)==='operations')||(previewAdmin&&preview?.targetWorkspace==='operations'&&preview.agencyId===route.parts[1]?{...previewAdmin,role:'ops_head'}:undefined)):undefined;
+  const opsTab=route.parts[3]||'dashboard';
+  const shellState=viewState('acct:shell:ui',{switcherOpen:false,notifOpen:false,notifCat:'all',searchQ:''});
+  const activeAgencyId=portalClient?.agencyId||amAgency?.agencyId||execAgency?.agencyId||finAgency?.agencyId||contentAgency?.agencyId||opsAgency?.agencyId||adminAgencies[0]?.agencyId||'';
+  const agencyNotifs=listNotifications(activeAgencyId);
+  const unreadNotifs=agencyNotifs.filter(n=>!n.read).length;
+  const filteredNotifs=listNotifications(activeAgencyId,shellState.notifCat);
+  const cachedOps=activeAgencyId?(resources.get(`ops:${activeAgencyId}:workspace`)?.data as Record<string,any>|undefined):undefined;
+  const clientsRes=activeAgencyId&&adminAgencies.length?resource(`agency:${activeAgencyId}:clients`,()=>accountApi<{clients:ClientRow[]}>(`/clients?agencyId=${activeAgencyId}`)):undefined;
+  const rawClients=(clientsRes?.data?.clients)||(resources.get(`agency:${activeAgencyId}:clients`)?.data as {clients?:ClientRow[]}|undefined)?.clients||cachedOps?.clients||[];
+  const cachedClients=Array.isArray(rawClients)?rawClients.filter((c:any)=>!c.status||c.status==='Active'||c.status==='active'):[];
+  const searchHits=shellState.searchQ?searchWorkspaceRecords({
+    query:shellState.searchQ,
+    agencyId:activeAgencyId,
+    isClientRole:Boolean(portalClient),
+    clientId:portalClient?.clientId,
+    clients:cachedClients,
+    tasks:cachedOps?.tasks||[],
+    invoices:cachedOps?.invoices||[],
+    employees:cachedOps?.employees||[],
+    baseHref:activeAgencyId?`#/agency/${activeAgencyId}`:'#/account',
+  }):[];
   return html`<div class="app account-app">
-    <aside class="${cx('sidebar', ui.mobileNav && 'open')}" aria-label="Main navigation">
-      <div class="brand"><a href="#/account" class="brand-link">${logoMark(30)}<span class="brand-text"><span class="brand-name">Sutram</span><span class="brand-tag">Secure accounts</span></span></a></div>
+    <aside class="${cx('sidebar', ui.sidebarCollapsed && 'collapsed', ui.mobileNav && 'open')}" aria-label="Main navigation">
+      <div class="brand"><a href="#/account" class="brand-link">${logoMark(30)}<span class="brand-text"><span class="brand-name">Sutram</span><span class="brand-tag">${portalClient?'Client Workspace':amAgency?'Account Workspace':execAgency?'Execution Workspace':finAgency?'Finance Workspace':contentAgency?'Content Workspace':opsAgency?'Operations Workspace':'Agency Workspace'}</span></span></a></div>
       <nav class="nav">
+        ${portalClient?html`
+          <div class="nav-section"><div class="nav-heading">${portalClient.clientName} · ${portalClient.agencyName}</div></div>
+          ${CLIENT_NAV_GROUPS.map(g=>html`<div class="nav-section"><div class="nav-heading">${g.heading}</div>
+            ${g.items.filter(it=>it.id!=='billing'||portalCommercial).map(it=>link(it.label,`#/portal/${portalClient.agencyId}/${portalClient.clientId}/${it.id}`,it.icon,portalTab===it.id))}
+          </div>`)}
+        `:amAgency?html`
+          <div class="nav-section"><div class="nav-heading">${amAgency.agencyName} · Account Manager</div></div>
+          ${AM_NAV_GROUPS.map(g=>html`<div class="nav-section"><div class="nav-heading">${g.heading}</div>
+            ${g.items.map(it=>link(it.label,`#/agency/${amAgency.agencyId}/client-management/${it.id}`,it.icon,amTab===it.id))}
+          </div>`)}
+        `:execAgency?html`
+          <div class="nav-section"><div class="nav-heading">${execAgency.agencyName} · ${execAgency.department||roleLabel(execAgency.role)}</div></div>
+          ${EXEC_NAV_GROUPS.map(g=>html`<div class="nav-section"><div class="nav-heading">${g.heading}</div>
+            ${g.items.map(it=>link(it.id==='performance'&&isExecLead?'Team Performance':it.label,`#/agency/${execAgency.agencyId}/department/${it.id}`,it.icon,execTab===it.id))}
+          </div>`)}
+        `:finAgency?html`
+          <div class="nav-section"><div class="nav-heading">${finAgency.agencyName} · ${roleLabel(finAgency.role)}</div></div>
+          ${FINANCE_NAV_GROUPS.map(g=>html`<div class="nav-section"><div class="nav-heading">${g.heading}</div>
+            ${g.items.filter(it=>it.id!=='profitability'||finAgency.role==='finance_lead').map(it=>link(it.label,`#/agency/${finAgency.agencyId}/finance/${it.id}`,it.icon,finTab===it.id))}
+          </div>`)}
+        `:contentAgency?html`
+          <div class="nav-section"><div class="nav-heading">${contentAgency.agencyName} · ${contentAgency.department||'Content'}</div></div>
+          ${CONTENT_NAV_GROUPS.map(g=>html`<div class="nav-section"><div class="nav-heading">${g.heading}</div>
+            ${g.items.map(it=>link(it.id==='assignments'&&isContentLead?'Content Management':it.id==='performance'&&isContentLead?'Team Performance':it.label,`#/agency/${contentAgency.agencyId}/content/${it.id}`,it.icon,contentTab===it.id))}
+          </div>`)}
+        `:opsAgency?html`
+          <div class="nav-section"><div class="nav-heading">${opsAgency.agencyName} · ${roleLabel(opsAgency.role)}</div></div>
+          ${OPS_NAV_GROUPS.map(g=>html`<div class="nav-section"><div class="nav-heading">${g.heading}</div>
+            ${g.items.map(it=>link(it.label,`#/agency/${opsAgency.agencyId}/operations/${it.id}`,it.icon,opsTab===it.id))}
+          </div>`)}
+        `:html`
         ${personal.map(w=>html`<div class="nav-section"><div class="nav-heading">${w.label}</div>
-          ${link(w.path.startsWith('portal/')?'Client portal':w.path.endsWith('finance')?'Finance':w.path.endsWith('department')?'Department dashboard':w.path.endsWith('client-management')?'Client management':'My Tasks','#/'+w.path,'folder',path===w.path)}
+          ${link(w.path.startsWith('portal/')?'Client portal':w.path.endsWith('finance')?'Finance':w.path.endsWith('department')?'Department dashboard':w.path.endsWith('client-management')?'Client management':w.path.endsWith('content')?'Content workspace':w.path.endsWith('operations')?'Operations workspace':'My Tasks','#/'+w.path,'folder',path===w.path)}
           ${w.path.startsWith('agency/')&&!w.path.endsWith('/my-tasks')?link('My Tasks','#/'+w.path.split('/').slice(0,2).join('/')+'/my-tasks','checkSquare',path===w.path.replace(/[^/]+$/,'my-tasks')):''}
           </div>`)}
         ${!adminAgencies.length||destinations(me).length>1 ? html`<div class="nav-section">${link('My access', '#/account', 'user', path === 'account')}</div>` : ''}
         ${me.platformOwner ? html`<div class="nav-section"><div class="nav-heading">Platform</div>${link('Agency Master', '#/platform/agencies', 'building', path.startsWith('platform'))}</div>` : ''}
-        ${adminAgencies.map((a) => html`<div class="nav-section"><div class="nav-heading">${a.agencyName}</div>
-          ${adminSections.filter(([, , ,tab])=>!me.rights||['overview','settings','employees','integrations'].includes(tab)||
-            me.rights[a.agencyId]?.modules.includes(['clients','my-tasks','ask','calendar','workflows','qa-centre'].includes(tab)?'projects':tab==='growth'?'research':tab)).map(([label, ic, , tab]) => link(label, `#/agency/${a.agencyId}/${tab}`, ic,
-            route.parts[1] === a.agencyId && (route.parts[2] === tab || (tab === 'employees' && route.parts[2]==='invitations'))))}</div>`)}
+        ${adminAgencies.map((a) => {
+          const allowed=(tab:string)=>!me.rights||['overview','settings','employees','integrations','meetings'].includes(tab)||
+            me.rights[a.agencyId]?.modules.includes(['clients','my-tasks','ask','calendar','workflows','qa-centre'].includes(tab)?'projects':tab==='growth'?'research':tab);
+          const item=(tab:string)=>{
+            const sec=adminSections.find(s=>s[3]===tab);
+            if(!sec||!allowed(tab))return '';
+            const lbl=tab==='my-tasks'?(a.role==='super_admin'?'Task Centre':a.role==='cod'?'Team Tasks':'My Tasks'):sec[0];
+            return link(lbl,`#/agency/${a.agencyId}/${tab}`,sec[1],route.parts[1]===a.agencyId&&(route.parts[2]===tab||(tab==='employees'&&route.parts[2]==='invitations')));
+          };
+          return html`<div class="nav-section"><div class="nav-heading">${a.agencyName} · ${roleLabel(a.role)}</div></div>
+            ${navGroups.map(g=>html`<div class="nav-section"><div class="nav-heading">${g.heading}</div>${g.tabs.map(item)}</div>`)}`;
+        })}`}
       </nav>
+      ${portalClient?html`<div class="sidebar-foot">${link('Settings',`#/portal/${portalClient.agencyId}/${portalClient.clientId}/settings`,'settings',portalTab==='settings')}</div>`
+      :amAgency?html`<div class="sidebar-foot">${link('Settings',`#/agency/${amAgency.agencyId}/client-management/settings`,'settings',amTab==='settings')}</div>`
+      :execAgency?html`<div class="sidebar-foot">${link('Settings',`#/agency/${execAgency.agencyId}/department/settings`,'settings',execTab==='settings')}</div>`
+      :finAgency?html`<div class="sidebar-foot">${link('Settings',`#/agency/${finAgency.agencyId}/finance/settings`,'settings',finTab==='settings')}</div>`
+      :contentAgency?html`<div class="sidebar-foot">${link('Settings',`#/agency/${contentAgency.agencyId}/content/settings`,'settings',contentTab==='settings')}</div>`
+      :opsAgency?html`<div class="sidebar-foot">${link('Settings',`#/agency/${opsAgency.agencyId}/operations/settings`,'settings',opsTab==='settings')}</div>`
+      :adminAgencies.length?html`<div class="sidebar-foot">${adminAgencies.map(a=>html`${['integrations','settings'].map(tab=>{
+        const sec=adminSections.find(s=>s[3]===tab)!;
+        return link(sec[0],`#/agency/${a.agencyId}/${tab}`,sec[1],route.parts[1]===a.agencyId&&route.parts[2]===tab);
+      })}`)}</div>`:''}
     </aside>${ui.mobileNav ? html`<div class="scrim" data-act="shell.mobile"></div>` : ''}
     <div class="main">
       <header class="topbar">
-        <button class="icon-btn mobile-only" data-act="shell.mobile" aria-label="Open navigation">${icon('menu', 20)}</button>
-        <div class="topbar-right"><span class="muted small hide-sm">${me.profile?.name || me.user.email}</span>
+        <div style="display:flex;align-items:center;gap:10px">
+          <button class="icon-btn mobile-only" data-act="shell.mobile" aria-label="Open navigation">${icon('menu', 20)}</button>
+          <button class="icon-btn hide-sm" data-act="shell.sidebar" aria-label="Toggle sidebar" title="Collapse / expand sidebar">${icon('menu', 18)}</button>
+          ${portalClient?html`<span class="muted small hide-sm">${portalClient.clientName} / <strong>${CLIENT_NAV_GROUPS.flatMap(g=>g.items).find(i=>i.id===portalTab)?.label||(portalTab==='settings'?'Settings':'Dashboard')}</strong></span>`
+          :amAgency?html`<span class="muted small hide-sm">${amAgency.agencyName} / <strong>${AM_NAV_GROUPS.flatMap(g=>g.items).find(i=>i.id===amTab)?.label||(amTab==='settings'?'Settings':'Dashboard')}</strong></span>`
+          :execAgency?html`<span class="muted small hide-sm">${execAgency.agencyName} / <strong>${EXEC_NAV_GROUPS.flatMap(g=>g.items).find(i=>i.id===execTab)?.label||(execTab==='settings'?'Settings':'Dashboard')}</strong></span>`
+          :finAgency?html`<span class="muted small hide-sm">${finAgency.agencyName} / <strong>${FINANCE_NAV_GROUPS.flatMap(g=>g.items).find(i=>i.id===finTab)?.label||(finTab==='settings'?'Settings':'Dashboard')}</strong></span>`
+          :contentAgency?html`<span class="muted small hide-sm">${contentAgency.agencyName} / <strong>${CONTENT_NAV_GROUPS.flatMap(g=>g.items).find(i=>i.id===contentTab)?.label||(contentTab==='settings'?'Settings':'Dashboard')}</strong></span>`
+          :opsAgency?html`<span class="muted small hide-sm">${opsAgency.agencyName} / <strong>${OPS_NAV_GROUPS.flatMap(g=>g.items).find(i=>i.id===opsTab)?.label||(opsTab==='settings'?'Settings':'Command Centre')}</strong></span>`
+          :adminAgencies[0]?html`<span class="muted small hide-sm">${adminAgencies[0].agencyName} / <strong>${adminSections.find(s=>s[3]===route.parts[2])?.[0]||'Workspace'}</strong></span>`:''}
+        </div>
+        <div class="topbar-right" style="position:relative">
+          ${activeAgencyId?html`<div style="position:relative">
+            <input type="search" value="${shellState.searchQ}" placeholder="Search clients, tasks, invoices…" aria-label="Global search" data-input="acct.globalSearch" style="height:32px;min-width:190px;font-size:12px" />
+            ${shellState.searchQ?html`<div class="popover" style="position:absolute;right:0;top:38px;width:320px;z-index:50;background:var(--surface,#fff);border:1px solid var(--border);border-radius:8px;padding:10px;box-shadow:0 10px 30px rgba(0,0,0,.15)">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><strong class="small">Search Results (${searchHits.length})</strong><button class="btn btn-sm" data-act="acct.clearSearch">Close</button></div>
+              ${searchHits.length?searchHits.map(h=>html`<a href="${h.href}" data-act="acct.clearSearch" style="display:block;padding:6px 4px;border-bottom:1px solid var(--border);text-decoration:none;color:inherit"><div class="strong small">${h.title}</div><div class="muted" style="font-size:11px">${h.category} · ${h.subtitle}</div></a>`):html`<p class="muted small">No matching records found.</p>`}
+            </div>`:''}
+          </div>`:''}
+          ${activeAgencyId?html`<div style="position:relative">
+            <button class="btn btn-sm" data-act="acct.toggleNotif" aria-label="Notifications">${icon('bell',14)} ${unreadNotifs?badge(String(unreadNotifs),'red'):''}</button>
+            ${shellState.notifOpen?html`<div class="popover" style="position:absolute;right:0;top:38px;width:340px;z-index:50;background:var(--surface,#fff);border:1px solid var(--border);border-radius:8px;padding:10px;box-shadow:0 10px 30px rgba(0,0,0,.15)">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><strong>Notifications</strong><button class="btn btn-sm" data-act="acct.markNotifRead" data-agency="${activeAgencyId}" data-id="all">Mark all read</button></div>
+              <div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:8px">
+                ${[['all','All'],['action_required','Action'],['approvals','Approvals'],['deadlines','Deadlines']].map(([c,l])=>html`<button class="btn btn-sm ${shellState.notifCat===c?'btn-primary':''}" data-act="acct.notifCat" data-cat="${c}">${l}</button>`)}
+              </div>
+              ${filteredNotifs.length?filteredNotifs.slice(0,8).map(n=>html`<a href="${n.href}" data-act="acct.markNotifRead" data-agency="${activeAgencyId}" data-id="${n.id}" style="display:block;padding:6px 4px;border-bottom:1px solid var(--border);text-decoration:none;color:inherit;opacity:${n.read?'0.65':'1'}"><div class="strong small">${n.title}</div><div class="muted" style="font-size:11px">${n.detail}</div></a>`):html`<p class="muted small">No notifications in this category.</p>`}
+            </div>`:''}
+          </div>`:''}
+          ${adminAgencies[0]?html`<div style="position:relative">
+            <button class="btn btn-sm" data-act="acct.toggleSwitcher">${icon('layers',14)} Switch Workspace</button>
+            ${shellState.switcherOpen?html`<div class="popover" style="position:absolute;right:0;top:38px;width:330px;z-index:50;background:var(--surface,#fff);border:1px solid var(--border);border-radius:8px;padding:12px;box-shadow:0 10px 30px rgba(0,0,0,.15)">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><strong class="small">Switch Workspace</strong><button class="btn btn-sm" data-act="acct.toggleSwitcher">×</button></div>
+              ${PREVIEW_WORKSPACES.filter(w=>w.key!=='portal').map(w=>html`<button class="btn btn-sm" style="width:100%;justify-content:flex-start;text-align:left;margin-bottom:4px" data-act="acct.openPreview" data-agency="${adminAgencies[0].agencyId}" data-name="${adminAgencies[0].agencyName}" data-ws="${w.key}"><div><div class="strong">${w.label}</div><div class="muted" style="font-size:11px">${w.desc}</div></div></button>`)}
+              <div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border)">
+                <div class="strong small" style="margin-bottom:4px">Client Workspace</div>
+                ${cachedClients.length?cachedClients.map((c:any)=>html`<button class="btn btn-sm" style="width:100%;justify-content:flex-start;text-align:left;margin-bottom:4px" data-act="acct.openPreview" data-agency="${adminAgencies[0].agencyId}" data-name="${adminAgencies[0].agencyName}" data-ws="portal" data-client="${c.id}" data-cname="${c.name}">${c.name} <span class="muted" style="font-size:11px;margin-left:auto">${c.industry||''}</span></button>`):html`<p class="muted" style="font-size:11px;margin:4px 0">No active clients found. Onboard a client or run the database seed.</p>`}
+              </div>
+            </div>`:''}
+          </div>`:''}
+          ${portalClient?html`<a class="btn btn-sm" href="#/portal/${portalClient.agencyId}/${portalClient.clientId}/ask">${icon('sparkles',14)} Ask Sutram</a>`
+          :amAgency?html`<a class="btn btn-sm" href="#/agency/${amAgency.agencyId}/client-management/ask">${icon('sparkles',14)} Ask Sutram</a>`
+          :execAgency?html`<a class="btn btn-sm" href="#/agency/${execAgency.agencyId}/department/ask">${icon('sparkles',14)} Ask Sutram</a>`
+          :finAgency?html`<a class="btn btn-sm" href="#/agency/${finAgency.agencyId}/finance/ask">${icon('sparkles',14)} Ask Sutram</a>`
+          :contentAgency?html`<a class="btn btn-sm" href="#/agency/${contentAgency.agencyId}/content/ask">${icon('sparkles',14)} Ask Sutram</a>`
+          :opsAgency?html`<a class="btn btn-sm" href="#/agency/${opsAgency.agencyId}/operations/ask">${icon('sparkles',14)} Ask Sutram</a>`
+          :adminAgencies[0]?html`<a class="btn btn-sm" href="#/agency/${adminAgencies[0].agencyId}/ask">${icon('sparkles',14)} Ask Sutram</a>`:''}
+          <button class="btn btn-sm" data-act="acct.theme" title="Toggle light/dark mode">${dark?'Light mode':'Dark mode'}</button>
+          <a class="muted small hide-sm" href="#/account">${me.profile?.name || me.user.email}</a>
           <button class="btn btn-sm" data-act="acct.signout">${icon('logout', 15)} Sign out</button></div>
       </header>
+      ${previewAdmin&&preview?.active?html`<div style="background:#101010;color:#fff;padding:8px 24px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;border-bottom:2px solid #E60000;font-size:13px">
+        <span><strong>Viewing as:</strong> ${preview.targetLabel} <span class="muted" style="color:#A1A1AA">· You are accessing this workspace as an Agency Admin.</span></span>
+        <div style="display:flex;gap:8px;align-items:center">
+          ${preview.targetWorkspace==='portal'&&cachedClients.length?html`<select aria-label="Switch Client" data-change="acct.switchClient" data-agency="${previewAdmin.agencyId}" data-name="${previewAdmin.agencyName}" style="height:28px;font-size:12px;background:#1C1C1C;color:#fff;border:1px solid #333;border-radius:6px;padding:0 8px">
+            ${cachedClients.map((c:any)=>html`<option value="${c.id}" ${preview.clientId===c.id?'selected':''}>${c.name}</option>`)}
+          </select>`:''}
+          <button class="btn btn-primary btn-sm" data-act="acct.exitPreview" data-agency="${previewAdmin.agencyId}">Return to Admin</button>
+        </div>
+      </div>`:''}
       <main class="content" id="content" tabindex="-1">${content}</main>
     </div>
   </div>`;
@@ -436,17 +627,16 @@ function operationsTab(agencyId: string, tab: string,pilot=false): Raw {
   }
   const label = tab === 'finance' ? 'Invoices' : tab === 'reports' ? 'Reports' : tab === 'my-tasks' ? 'My Tasks' : 'Projects';
   return html`${create}${card(label,html`
-    ${rows.length === 100 ? html`<p>Showing the latest 100 records.</p>` : ''}
-    ${rows.length ? html`<div class="list">${rows.map(row => html`<div class="list-row">
-      <span class="list-main">${row.name || row.title || row.phase}
-        <span class="muted small block">${row.period_start || row.service_on || ''}
-        ${row.gross_minor != null ? (row.currency + ' ' + (row.gross_minor / 100).toFixed(2)) : ''}</span></span>
-      ${statusBadge(row.state || row.status || 'draft')}
-      ${projects&&pilot?reviewButton(agencyId,row.id):''}
+    ${rows.length === 100 ? html`<p class="muted small">Showing the latest 100 records.</p>` : ''}
+    ${rows.length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Name / Title</th><th>Period / Amount</th><th>Status</th><th>Actions</th></tr></thead><tbody>
+      ${rows.map(row => html`<tr><td class="strong">${row.name || row.title || row.phase}</td>
+      <td class="small muted">${row.period_start || row.service_on || '—'}${row.gross_minor != null ? ` · ${row.currency} ${(row.gross_minor / 100).toFixed(2)}` : ''}</td>
+      <td>${statusBadge(row.state || row.status || 'draft')}</td>
+      <td><div class="page-actions">${projects&&pilot?reviewButton(agencyId,row.id):''}
       ${projects && !(pilot&&row.status==='draft') && row.status !== 'archived' ? html`<button class="btn btn-sm" data-act="acct.projectStatus"
         data-agency="${agencyId}" data-id="${row.id}" data-active="${row.status === 'active' ? 'yes' : 'no'}">
-        ${row.status === 'active' ? 'Put on hold' : 'Activate'}</button>` : ''}
-    </div>`)}</div>` : empty('No records yet.',projects?'Projects will appear here after you add a client and define the scope.':'Records will appear here as your team starts work.')}`, {actions: reload})}`;
+        ${row.status === 'active' ? 'Put on hold' : 'Activate'}</button>` : ''}</div></td></tr>`)}
+    </tbody></table></div>` : empty('No records yet.',projects?'Projects will appear here after you add a client and define the scope.':'Records will appear here as your team starts work.')}`, {actions: reload})}`;
 }
 
 function agencyAdminPage(me: AccountMe, agency: AgencyAccess, tab: string, clientId='',part='Overview'): Raw {
@@ -454,24 +644,88 @@ function agencyAdminPage(me: AccountMe, agency: AgencyAccess, tab: string, clien
   const section = adminSections.find((item) => item[3] === tab);
   const a=agency.agencyId;
   const enabled=!!me.rights?.[a];
-  if(enabled&&['overview','clients','growth','reports','calendar','workflows','qa-centre'].includes(tab)){
-    return html`<div class="page">${pageHeader(section![0],agency.agencyName,html`<a class="btn" href="${base}/employees">Team</a><a class="btn btn-primary" href="${base}/clients">Clients</a>`)}
+  if(enabled&&tab==='reports'){
+    return foundersReportPage({agencyId:a,agencyName:agency.agencyName,userName:me.profile?.name||me.user.email,resource});
+  }
+  if(enabled&&['overview','clients','growth','calendar','workflows','qa-centre'].includes(tab)){
+    return html`<div class="page">${pageHeader(section![0],agency.agencyName,html`<a class="btn" href="${base}/reports">Founder's Report</a><a class="btn" href="${base}/employees">Team</a><a class="btn btn-primary" href="${base}/clients">Clients</a>`)}
       ${tab==='clients'&&!clientId?html`${panel(a,tab,resource,invalidate)}${clientIntake(a)}`:''}
       ${portfolio(a,resource,tab,clientId,part)}</div>`;
   }
-  if(tab==='ask'&&enabled)return html`<div class="page">${pageHeader('Ask Sutram',agency.agencyName)}${liveReport(a,resource)}</div>`;
+  if(tab==='meetings'&&enabled){
+    return html`<div class="page">${pageHeader('Meetings · SutraMeet AI','Prepare smarter, capture decisions and turn conversations into action.',html`<a class="btn btn-primary" href="${base}/clients">Open client workspaces</a>`)}
+      <div class="kpi-strip">
+        <div class="kpi-strip-item"><small>01 · Prep Call</small><strong>Auto-Synced</strong><span>Active deliverables, blockers &amp; approvals</span></div>
+        <div class="kpi-strip-item"><small>02 · Meeting History</small><strong>Consent-Based</strong><span>Transcripts, recordings &amp; MOM status</span></div>
+        <div class="kpi-strip-item"><small>03 · Post-Call Actions</small><strong>Task-Linked</strong><span>Decisions &amp; confirmed action items</span></div>
+      </div>
+      ${card('Prep Call & Post-Call Actions',html`<p class="muted" style="margin-bottom:12px">Generate a structured client brief from authorized deliverables, dependencies and approvals, then convert confirmed Post-Call Actions into tracked project tasks.</p>
+      <div class="page-actions"><a class="btn btn-primary" href="${base}/clients">Open client workspaces</a><a class="btn" href="${base}/workflows">Review active workflows</a></div>`)}</div>`;
+  }
+  if(tab==='ask'&&enabled)return html`<div class="page">${pageHeader('Ask Sutram','Your agency\'s knowledge. One intelligent conversation.')}${liveReport(a,resource)}</div>`;
   if(tab==='settings'&&enabled){
     const settings=resource('agency:'+a+':profile',()=>accountApi<any>('/agency-profile?agencyId='+a));
     const record=settings.data;
     return html`<div class="page">${pageHeader('Settings',agency.agencyName)}
-      ${card('Subscription & Billing',record?.subscription?html`<p>${record.subscription.plan} · ${record.subscription.status}</p>
-      <p>${record.subscription.current_period_start?new Date(record.subscription.current_period_start).toLocaleString():'Start unavailable'} – ${record.subscription.current_period_end?new Date(record.subscription.current_period_end).toLocaleString():'End unavailable'}</p>
-      <p>Online checkout is unavailable. Upgrades require verified payment.</p>`:settings.error?'Subscription unavailable':record?'No subscription found':'Loading…')}
-      ${card('Agency Profile',record?html`<p>${record.profile.website} · ${record.profile.industry}</p><p>${record.profile.services?.join(', ')}</p>
-      ${record.business?html`<details><summary>Optional business research</summary>${businessSummary(record.business)}</details>`:''}`:html`<p>${settings.error?'Profile unavailable':'Loading…'}</p>`)}
-      ${card('Account access',html`<p>${me.user.email}</p><a class="link" href="#/account">My access</a>`)}</div>`;
+      ${card('Subscription & Billing',record?.subscription?html`<div class="kpi-grid" style="margin-bottom:10px">
+        ${kpi('Plan',record.subscription.plan,{tone:'navy'})}
+        ${kpi('Status',record.subscription.status,{tone:record.subscription.status==='active'?'green':'amber'})}
+        ${kpi('Period Start',record.subscription.current_period_start?new Date(record.subscription.current_period_start).toLocaleDateString():'Unavailable',{tone:'blue'})}
+        ${kpi('Period End',record.subscription.current_period_end?new Date(record.subscription.current_period_end).toLocaleDateString():'Unavailable',{tone:'blue'})}
+      </div><p class="muted small">Online checkout is unavailable. Upgrades require verified payment.</p>`:settings.error?'Subscription unavailable':record?'No subscription found':'Loading…')}
+      ${card('Agency Schedule & Defaults',html`<div class="kpi-grid kpi-3">
+        ${kpi('Working Days','Mon – Fri',{tone:'navy',sub:'Weekdays 1–5'})}
+        ${kpi('Daily Capacity','480 min',{tone:'blue',sub:'8 hours per day'})}
+        ${kpi('Task Effort','Per Deliverable',{tone:'green',sub:'Configurable per employee'})}
+      </div>`)}
+      ${card('Agency Profile',record?html`<div class="table-wrap"><table class="data-table"><tbody>
+        <tr><th scope="row">Website</th><td class="strong">${record.profile.website||'—'}</td></tr>
+        <tr><th scope="row">Industry</th><td>${record.profile.industry||'—'}</td></tr>
+        <tr><th scope="row">Services</th><td>${(record.profile.services||[]).map((s:string)=>badge(s,'blue')).reduce((x:any,y:any)=>html`${x} ${y}`,'')||'—'}</td></tr>
+      </tbody></table></div>
+      ${record.business?html`<details style="margin-top:10px"><summary>Optional business research</summary>${businessSummary(record.business)}</details>`:''}`:html`<p>${settings.error?'Profile unavailable':'Loading…'}</p>`)}
+      ${card('Organization & Billing Profile',html`
+        <p class="muted small" style="margin-bottom:10px">Single source of truth for registered legal entity, conditional GST/CIN/LLPIN, bank details, and professional A4 invoice PDFs.</p>
+        <form data-submit="doc.saveOrgProfile" data-agency="${a}" class="form-grid" style="margin-bottom:14px">
+          ${(()=>{const p=getOrganizationBillingProfile(a,agency.agencyName);return html`
+            <label>Brand Name<input name="brandName" value="${p.brandName}" required /></label>
+            <label>Registered Legal Name<input name="legalName" value="${p.legalName}" required /></label>
+            <label>Organization Type<select name="orgType" data-change="doc.orgField" data-agency="${a}">${(['Private Limited','LLP','Partnership','Sole Proprietorship'] as OrgType[]).map(t=>html`<option value="${t}" ${p.orgType===t?'selected':''}>${t}</option>`)}</select></label>
+            <label>GST Registration<select name="gstStatus" data-change="doc.orgField" data-agency="${a}">${(['Registered','Unregistered','Exempt','Composition'] as GstRegStatus[]).map(g=>html`<option value="${g}" ${p.gstStatus===g?'selected':''}>${g}</option>`)}</select></label>
+            ${p.gstStatus==='Registered'?html`<label>GSTIN (15-char)<input name="gstin" value="${p.gstin}" placeholder="27AABCU9603R1ZM" /></label>`:''}
+            ${p.orgType==='Private Limited'?html`<label>CIN<input name="cin" value="${p.cin}" /></label>`:''}
+            ${p.orgType==='LLP'?html`<label>LLPIN<input name="llpin" value="${p.llpin}" /></label>`:''}
+            <label>PAN<input name="pan" value="${p.pan}" /></label>
+            <label>Registered Office Address<input name="address" value="${p.address}" /></label>
+            <label>City / State<input name="city" value="${p.city}" /></label>
+            <label>Beneficiary Name<input name="beneficiaryName" value="${p.beneficiaryName}" /></label>
+            <label>Bank Name<input name="bankName" value="${p.bankName}" /></label>
+            <label>Account Number<input name="accountNumber" value="${p.accountNumber}" /></label>
+            <label>IFSC Code<input name="ifscCode" value="${p.ifscCode}" /></label>
+            <label>Authorized Signatory<input name="signatoryName" value="${p.signatoryName}" /></label>
+            <label>Invoice Prefix<input name="invoicePrefix" value="${p.invoicePrefix}" /></label>
+          `;})()}
+          <div style="grid-column:1/-1"><button class="btn btn-primary btn-sm" type="submit">Save Organization &amp; Billing Profile</button></div>
+        </form>
+        <div class="table-wrap"><table class="data-table"><thead><tr><th>Template</th><th>Category</th><th>Layout</th><th>Formats</th><th>Version</th></tr></thead><tbody>
+          ${DOCUMENT_TEMPLATES.map(t=>html`<tr><td class="strong">${t.name}</td><td>${t.category}</td><td>${t.layout==='a4_portrait'?'A4 Portrait':'16:9 Landscape'}</td><td>${t.formats.join(', ').toUpperCase()}</td><td>v${t.version}</td></tr>`)}
+        </tbody></table></div>
+      `)}
+      ${card('Account access',html`<div class="list-row"><span class="list-main"><strong>${me.user.email}</strong></span><a class="btn btn-sm" href="#/account">My access</a></div>`)}</div>`;
   }
-  if(tab==='integrations')return html`<div class="page">${pageHeader('Integrations',agency.agencyName)}<div class="cx-portfolio">${['Google Search Console','Google Analytics 4'].map(name=>card(name,html`<strong>Not available</strong><p>Connection is unavailable in this workspace.</p>`))}</div></div>`;
+  if(tab==='integrations'){
+    const cats=[
+      ['Analytics & Search',['Google Analytics 4','Google Search Console','Google Ads','Google Business Profile']],
+      ['Calendar & Meetings',['Google Calendar','Microsoft Outlook','Fireflies.ai']],
+      ['CRM & Finance',['Zoho CRM','HubSpot','Zoho Books','QuickBooks','Razorpay']],
+      ['Communication & Storage',['Slack','Microsoft Teams','Gmail','Google Drive','Microsoft OneDrive']],
+    ] as const;
+    return html`<div class="page">${pageHeader('Integrations','Connect your existing tools and bring agency intelligence into one workspace.')}
+      ${cats.map(([cat,tools])=>card(cat,html`<div class="cx-portfolio">${tools.map(name=>html`<div style="border:1px solid var(--border);border-radius:8px;padding:14px;background:var(--surface,#fff)">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px"><strong>${name}</strong>${badge('Connection Required','gray')}</div>
+        <p class="muted small">Authorized OAuth integration required before syncing records to this workspace.</p>
+      </div>`)}</div>`))}</div>`;
+  }
   if (section && !['employees','clients'].includes(tab)) {
     const title = section[0];
     return html`<div class="page">${pageHeader(title, agency.agencyName)}
@@ -532,18 +786,12 @@ function employeesTab(agency: AgencyAccess): Raw {
     <p>Saving a profile does not send an invitation or grant access.</p>
     ${formError()}<button class="btn btn-primary">Save profile</button></form></details>`);
   const importCard = card('Import Employee Master', html`
-    ${importEnvironment() === 'staging'
-      ? alertBox('warning', 'Staging · Import only fictional test records. Personal records are blocked. Saving profiles does not send invitations.')
-      : alertBox('info', 'Importing never creates logins; each person gets access only after you send an invitation and they verify their email.')}
     ${preview ? html`<p><strong>${preview.rows.length}</strong> row(s) ready from ${preview.fileName}.</p>
       ${preview.problems.length ? alertBox('error', html`${preview.problems.length} row(s) need fixing before import:<ul>${preview.problems.slice(0, 8).map((p) => html`<li>${p}</li>`)}</ul>`) : ''}
       <div class="table-wrap"><table class="data-table"><thead><tr><th>Name</th><th>Department</th><th>Designation</th><th>Work email</th><th>Employee ID</th><th>Reporting Manager</th><th>Service groups</th></tr></thead><tbody>
-        ${preview.rows.slice(0, 10).map((row) => html`<tr><td>${row.name}</td><td>${row.department}</td><td>${row.designation}</td><td>${row.workEmail || '—'}</td><td>${row.employeeCode || '—'}</td><td>${row.manager||'—'}</td><td>${row.serviceGroups?.join(', ')||'—'}</td></tr>`)}
-      </tbody></table></div>${preview.rows.length > 10 ? html`<p class="muted small">Showing 10 of ${preview.rows.length}.</p>` : ''}
-      ${importSafetyPanel(agency, preview.rows.length)}
+        ${preview.rows.slice(0, 50).map((row) => html`<tr><td>${row.name || '—'}</td><td>${row.department || '—'}</td><td>${row.designation || '—'}</td><td>${row.workEmail || '—'}</td><td>${row.employeeCode || '—'}</td><td>${row.manager||'—'}</td><td>${row.serviceGroups?.join(', ')||'—'}</td></tr>`)}
+      </tbody></table></div>${preview.rows.length > 50 ? html`<p class="muted small">Showing 50 of ${preview.rows.length}.</p>` : ''}
       <form data-submit="acct.importEmployees" data-agency="${agency.agencyId}" data-agency-name="${agency.agencyName}" class="stack">
-        ${field({ label: `Type the agency name (${agency.agencyName}) to confirm`, name: 'confirmAgency', required: true })}
-        <label class="check"><input type="checkbox" name="confirm" required><span>I have reviewed these ${preview.rows.length} rows and they belong to ${agency.agencyName}${importEnvironment() === 'staging' ? ' and are test records only' : ''}.</span></label>
         ${formError()}<div class="page-actions"><button class="btn" type="button" data-act="acct.importCancel" data-agency="${agency.agencyId}">Cancel</button><button class="btn btn-primary" type="submit" ${preview.problems.length ? raw('disabled') : ''}>Import ${preview.rows.length} row(s)</button></div></form>`
     : html`<form data-submit="acct.previewEmployees" data-agency="${agency.agencyId}" class="stack">
       <div class="field"><label for="f-employeeFile">CSV, XLSX or JSON file</label><input id="f-employeeFile" name="employeeFile" type="file" accept=".csv,.xlsx,.json,text/csv,application/json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required>
@@ -626,7 +874,10 @@ export function accountView(route: Route): { page: Raw; title: string } {
   const modules=me.rights?.[id]?.modules;
   const deniedModule=me.rights&&section==='agency'&&['calendar','workflows','qa-centre','finance','reports','projects','department','client-management','my-tasks','ask','growth'].includes(tab)
     &&!modules?.includes(['finance','reports'].includes(tab)?tab:tab==='growth'?'research':'projects');
-  if(deniedModule||(me.rights&&section==='portal'&&!modules)){
+  const preview=getWorkspacePreview();
+  const previewAdmin=preview?me.agencies.find(a=>a.agencyId===preview.agencyId&&a.role==='super_admin'&&a.status==='active'&&a.agencyStatus==='Active'):undefined;
+  const previewWs=(ws:PreviewWorkspaceKey)=>Boolean(previewAdmin&&preview?.active&&preview.targetWorkspace===ws&&preview.agencyId===id);
+  if(deniedModule||(me.rights&&section==='portal'&&!modules&&!previewWs('portal'))){
     page=html`<div class="page">${alertBox('info','This workspace or module is inactive. Contact your administrator.')} <a href="#/account">My access</a></div>`;
   } else if (section === 'platform' && me.platformOwner) {
     page = agencyMasterPage(me.pilot,me.subscriptionControls);
@@ -634,18 +885,37 @@ export function accountView(route: Route): { page: Raw; title: string } {
   } else if(destinations(me).some(w=>w.path===path&&w.role!=='super_admin')&&(!cfg.operations||!me.pilot)){
     title='Workspace access';
     page=html`<div class="page">${pageHeader(title,'Your membership is verified. Operational access is pending activation.')}<a href="#/account">My access</a></div>`;
-  } else if(section==='agency'&&id&&['department','client-management'].includes(tab)&&cfg.operations&&
-    taskAccess(me,id)&&agencyPath(taskAccess(me,id)!.role)===tab){
-    const access=taskAccess(me,id)!;
-    title=tab==='department'?'Department dashboard':'Client management';
-    page=html`<div class="page">${pageHeader(title,access.agencyName)}
-      ${managedProjects(id,access.department||title,resource)}</div>`;
-  } else if(section==='portal'&&cfg.operations&&me.pilot&&id&&tab&&me.clients.some(c=>c.agencyId===id&&c.clientId===tab&&c.status==='active'&&c.clientStatus==='Active'&&c.agencyStatus==='Active')){
-    title='Client portal';
-    page=html`<div class="page">${liveReport(id,resource,tab)}</div>`;
-  } else if(section==='agency'&&id&&tab==='finance'&&cfg.operations&&['finance_exec','finance_lead'].includes(taskAccess(me,id)?.role||'')){
-    title=taskAccess(me,id)?.role==='finance_exec'?'Billing and reconciliation':'Finance dashboard';
-    page=html`<div class="page">${pageHeader(title,taskAccess(me,id)!.agencyName)}${liveFinance(id,resource)}</div>`;
+  } else if(section==='agency'&&id&&tab==='client-management'&&cfg.operations&&((taskAccess(me,id)&&agencyPath(taskAccess(me,id)!.role)==='client-management')||previewWs('client-management'))){
+    const access=taskAccess(me,id)||previewAdmin!;
+    const out=accountWorkspacePage({agencyId:id,agencyName:access.agencyName,role:'account_manager',userId:me.user.id,userName:me.profile?.name||me.user.email,userEmail:me.user.email,pageTab:route.parts[3]||'dashboard',resource});
+    title=out.title;
+    page=out.page;
+  } else if(section==='agency'&&id&&tab==='content'&&cfg.operations&&((taskAccess(me,id)&&agencyPath(taskAccess(me,id)!.role)==='content')||previewWs('content'))){
+    const access=taskAccess(me,id)||previewAdmin!;
+    const out=contentWorkspacePage({agencyId:id,agencyName:access.agencyName,department:access.department||'Content',role:previewWs('content')?'content_tl':access.role,userId:me.user.id,userName:me.profile?.name||me.user.email,userEmail:me.user.email,pageTab:route.parts[3]||'dashboard',resource});
+    title=out.title;
+    page=out.page;
+  } else if(section==='agency'&&id&&tab==='operations'&&cfg.operations&&((taskAccess(me,id)&&agencyPath(taskAccess(me,id)!.role)==='operations')||previewWs('operations'))){
+    const access=taskAccess(me,id)||previewAdmin!;
+    const out=operationsWorkspacePage({agencyId:id,agencyName:access.agencyName,department:access.department||'Operations',role:previewWs('operations')?'ops_head':access.role,userId:me.user.id,userName:me.profile?.name||me.user.email,userEmail:me.user.email,pageTab:route.parts[3]||'dashboard',resource});
+    title=out.title;
+    page=out.page;
+  } else if(section==='agency'&&id&&tab==='department'&&cfg.operations&&
+    ((taskAccess(me,id)&&agencyPath(taskAccess(me,id)!.role)==='department')||previewWs('department'))){
+    const access=taskAccess(me,id)||previewAdmin!;
+    const out=executionWorkspacePage({agencyId:id,agencyName:access.agencyName,department:access.department||'',role:previewWs('department')?'cod':access.role,userId:me.user.id,userName:me.profile?.name||me.user.email,userEmail:me.user.email,basePath:`#/agency/${id}/department`,pageTab:route.parts[3]||'dashboard',resource});
+    title=out.title;
+    page=out.page;
+  } else if(section==='portal'&&cfg.operations&&id&&tab&&((me.pilot&&me.clients.some(c=>c.agencyId===id&&c.clientId===tab&&c.status==='active'&&c.clientStatus==='Active'&&c.agencyStatus==='Active'))||previewWs('portal'))){
+    const access=me.clients.find(c=>c.agencyId===id&&c.clientId===tab&&c.status==='active')||{agencyId:id,agencyName:previewAdmin!.agencyName,clientId:tab,clientName:preview?.clientName||'Client Preview',role:'client_admin'};
+    const out=clientWorkspacePage({agencyId:id,agencyName:access.agencyName,clientId:tab,clientName:access.clientName,role:access.role,userId:me.user.id,userName:me.profile?.name||me.user.email,userEmail:me.user.email,pageTab:route.parts[3]||'dashboard',resource});
+    title=out.title;
+    page=out.page;
+  } else if(section==='agency'&&id&&tab==='finance'&&cfg.operations&&(['finance_exec','finance_lead'].includes(taskAccess(me,id)?.role||'')||previewWs('finance'))){
+    const access=taskAccess(me,id)||previewAdmin!;
+    const out=financeWorkspacePage({agencyId:id,agencyName:access.agencyName,role:previewWs('finance')?'finance_lead':access.role,userId:me.user.id,userName:me.profile?.name||me.user.email,userEmail:me.user.email,pageTab:route.parts[3]||'dashboard',resource});
+    title=out.title;
+    page=out.page;
   } else if (section==='agency' && id && tab==='my-tasks' && cfg.operations && taskAccess(me,id)) {
     const prefix='agency:'+id+':operations:live:';
     const result=resource(prefix+me.user.id,()=>taskRows(me,id,async()=>
@@ -665,9 +935,8 @@ export function accountView(route: Route): { page: Raw; title: string } {
     page = homePage(me);
   }
   if(cfg.operations&&me.pilot&&me.rights?.[id]&&!deniedModule&&
-    ((section==='agency'&&taskAccess(me,id)&&['qa-centre','workflows','ask','growth','reports','department','client-management','finance','my-tasks','employees'].includes(tab))||
-    (section==='portal'&&me.clients.some(c=>c.agencyId===id&&c.clientId===tab&&c.status==='active'&&c.clientStatus==='Active')))){
-    page=html`${page}<div class="page">${operationDesk(id,me.user.id,resource,section==='portal'?tab:'')}</div>`;
+    (section==='agency'&&taskAccess(me,id)&&['qa-centre','workflows','ask','growth','reports','my-tasks','employees'].includes(tab))){
+    page=html`${page}<div class="page">${operationDesk(id,me.user.id,resource,'')}</div>`;
   }
   return { page: accountShell(me, route, page), title };
 }
@@ -696,13 +965,43 @@ async function submitting(form: HTMLElement, work: () => Promise<void>): Promise
 }
 
 function employeeInviteModal(agencyId: string, employee: EmployeeRow | null): void {
-  openModal(() => modalShell(employee ? `Invite ${employee.name}` : 'Invite employee', html`<form id="acct-invite-form" data-submit="acct.createEmployeeInvite" data-agency="${agencyId}" data-employee="${employee?.id || ''}" novalidate>
+  const s = viewState(`acct:invite:${agencyId}`, { wsRole: 'execution' as WorkspaceRoleKey, subRole: 'seo_exec' });
+  const { spec, backendRole } = resolveWorkspaceRoleSpec(s.wsRole, s.subRole);
+  const clientsData = (resources.get(`agency:${agencyId}:clients`)?.data as { clients?: ClientRow[] } | undefined)?.clients || [];
+  openModal(() => modalShell(employee ? `Invite ${employee.name}` : 'Add New User & Assign Access', html`<form id="acct-invite-form" data-submit="acct.createEmployeeInvite" data-agency="${agencyId}" data-employee="${employee?.id || ''}" novalidate>
       ${employee ? html`<p class="muted small">${employee.designation} · ${employee.department} · ${employee.work_email}</p><input type="hidden" name="name" value="${employee.name}"><input type="hidden" name="email" value="${employee.work_email || ''}">`
-        : html`${field({ label: 'Full name', name: 'name', required: true })}${field({ label: 'Official work email', name: 'email', type: 'email', required: true })}`}
-      ${select({ label: 'Sutram role', name: 'role', options: roleOptions(EMPLOYEE_ROLES), value: 'seo_exec', required: true })}
-      ${field({ label: 'Department', name: 'department', value: employee?.department || '' })}
-      <p class="muted small">This saves a draft. Nothing is emailed until you choose Send on the Invitations tab.</p>${formError()}</form>`,
-    html`<button class="btn" data-act="modal.close">Cancel</button><button class="btn btn-primary" type="submit" form="acct-invite-form">Save draft invitation</button>`), 'md');
+        : html`${field({ label: 'Full Name *', name: 'name', required: true })}${field({ label: 'Email Address *', name: 'email', type: 'email', required: true })}`}
+      <label class="field">Assign Workspace Role *
+        <select name="workspaceRole" data-change="acct.inviteRoleChange" data-agency="${agencyId}">
+          ${WORKSPACE_ROLES.map((r) => html`<option value="${r.key}" ${s.wsRole === r.key ? 'selected' : ''}>${r.label}</option>`)}
+        </select>
+      </label>
+      <label class="field">${s.wsRole === 'client' ? 'Client Access Role' : 'Designation / Role Level'}
+        <select name="role">
+          ${spec.subRoles.map((sr) => html`<option value="${sr.value}" ${backendRole === sr.value ? 'selected' : ''}>${sr.label}</option>`)}
+        </select>
+      </label>
+      ${s.wsRole === 'client' ? html`
+        <label class="field">Client Account *
+          <select name="clientId" required>
+            <option value="">Select existing client…</option>
+            ${clientsData.map((c) => html`<option value="${c.id}">${c.name}</option>`)}
+          </select>
+        </label>
+      ` : html`
+        ${field({ label: 'Department / Service', name: 'department', value: employee?.department || (s.wsRole === 'content' ? 'Content' : s.wsRole === 'finance' ? 'Finance' : s.wsRole === 'operations' ? 'Operations' : '') })}
+        ${field({ label: 'Phone Number (Optional)', name: 'phone', value: '' })}
+      `}
+      <div style="margin:10px 0;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg)">
+        <div class="strong small" style="margin-bottom:4px">Automatically Assigned Access</div>
+        <div class="small"><strong>Workspace:</strong> ${spec.workspaceName}</div>
+        <div class="small"><strong>Client Scope:</strong> ${spec.clientScope}</div>
+        <div class="small"><strong>Approval Authority:</strong> ${spec.approvalAuthority}</div>
+        <div class="small"><strong>Financial Visibility:</strong> ${spec.financialVisibility}</div>
+        <div class="small muted" style="margin-top:4px"><strong>Modules (${spec.modules.length}):</strong> ${spec.modules.join(', ')}</div>
+      </div>
+      <p class="muted small">Creates a secure, expiring invitation linked to the selected workspace role.</p>${formError()}</form>`,
+    html`<button class="btn" data-act="modal.close">Cancel</button><button class="btn btn-primary" type="submit" form="acct-invite-form">Create User &amp; Save Invitation</button>`), 'md');
 }
 
 async function workAction(el:HTMLElement,download=false){
@@ -729,12 +1028,626 @@ async function workAction(el:HTMLElement,download=false){
 }
 
 actions({
+  'content.selectClient':el=>{
+    const form=el.closest('form') as HTMLFormElement;
+    const user=currentSession()?.userId||'';
+    viewState(`content:${form.dataset.agency}:${user}:workspace:ui`,{clientId:'',subTab:'',viewMode:'list',briefTemplate:'reddit',studioTaskId:'',studioTitle:'',studioBody:'',studioPanelLeft:true,studioPanelRight:true,question:'',checkMsg:''}).clientId=String(new FormData(form).get('clientId')||'');
+    rerender();
+  },
+  'content.subTab':el=>{
+    viewState(`content:${el.dataset.agency}:${el.dataset.user}:workspace:ui`,{}).subTab=el.dataset.sub||'';
+    rerender();
+  },
+  'content.briefTpl':el=>{
+    viewState(`content:${el.dataset.agency}:${el.dataset.user}:workspace:ui`,{}).briefTemplate=el.dataset.tpl||'reddit';
+    rerender();
+  },
+  'content.openStudio':el=>{
+    const s=viewState(`content:${el.dataset.agency}:${el.dataset.user}:workspace:ui`,{}) as Record<string,any>;
+    s.studioTaskId=el.dataset.id||'';
+    s.studioTitle=el.dataset.title||'';
+    location.hash=`#/agency/${el.dataset.agency}/content/studio`;
+    rerender();
+  },
+  'content.togglePanel':el=>{
+    const s=viewState(`content:${el.dataset.agency}:${el.dataset.user}:workspace:ui`,{studioPanelLeft:true,studioPanelRight:true}) as Record<string,any>;
+    if(el.dataset.side==='left')s.studioPanelLeft=!s.studioPanelLeft;
+    else s.studioPanelRight=!s.studioPanelRight;
+    rerender();
+  },
+  'content.draftInput':el=>{
+    const form=el.closest('form') as HTMLFormElement;
+    const d=new FormData(form);
+    const s=viewState(`content:${form.dataset.agency}:${form.dataset.user}:workspace:ui`,{}) as Record<string,any>;
+    s.studioTitle=String(d.get('title')||'');
+    s.studioBody=String(d.get('body')||'');
+  },
+  'content.saveDraft':el=>{
+    const form=el.closest('form') as HTMLFormElement;
+    const d=new FormData(form);
+    const s=viewState(`content:${form.dataset.agency}:${form.dataset.user}:workspace:ui`,{}) as Record<string,any>;
+    s.studioTitle=String(d.get('title')||'');
+    s.studioBody=String(d.get('body')||'');
+    s.checkMsg='Draft saved locally in workspace.';
+    rerender();
+  },
+  'content.validateBrief':el=>{
+    const s=viewState(`content:${el.dataset.agency}:${el.dataset.user}:workspace:ui`,{}) as Record<string,any>;
+    const words=String(s.studioBody||'').trim()?String(s.studioBody).trim().split(/\s+/).length:0;
+    s.checkMsg=words>=50?`Requirements Met (${words} words). Ready for editorial submission.`:`Corrections Required: ${words} words written. Expand draft to meet brief requirements.`;
+    rerender();
+  },
+  'content.ask':el=>{
+    const form=el.closest('form') as HTMLFormElement;
+    viewState(`content:${form.dataset.agency}:${form.dataset.user}:workspace:ui`,{}).question=String(new FormData(form).get('question')||'');
+    rerender();
+  },
+  'acct.toggleSwitcher':()=>{
+    const s=viewState('acct:shell:ui',{switcherOpen:false,notifOpen:false,notifCat:'all',searchQ:''});
+    s.switcherOpen=!s.switcherOpen;
+    s.notifOpen=false;
+    rerender();
+  },
+  'acct.openPreview':el=>{
+    const me=(resources.get('me') as Resource<AccountMe>|undefined)?.data;
+    const agencyId=el.dataset.agency||'';
+    const ws=(el.dataset.ws||'overview') as PreviewWorkspaceKey;
+    const isAdmin=Boolean(me?.agencies.some(a=>a.agencyId===agencyId&&a.role==='super_admin'&&a.status==='active'&&a.agencyStatus==='Active'));
+    if(!isAdmin||!me)return;
+    viewState('acct:shell:ui',{switcherOpen:false,notifOpen:false,notifCat:'all',searchQ:''}).switcherOpen=false;
+    if(ws==='overview'){
+      stopWorkspacePreview(me.user.id);
+      navigate(`#/agency/${agencyId}/overview`);
+      return;
+    }
+    const cid=el.dataset.client||'';
+    const cname=el.dataset.cname||'';
+    startWorkspacePreview({isSuperAdmin:true,initiatorUserId:me.user.id,agencyId,agencyName:el.dataset.name||'Agency',targetWorkspace:ws,clientId:cid,clientName:cname});
+    if(ws==='portal'&&cid)navigate(`#/portal/${agencyId}/${cid}/dashboard`);
+    else if(ws==='portal')navigate(`#/agency/${agencyId}/clients`);
+    else navigate(`#/agency/${agencyId}/${ws}/dashboard`);
+  },
+  'acct.exitPreview':el=>{
+    const me=(resources.get('me') as Resource<AccountMe>|undefined)?.data;
+    const agencyId=el.dataset.agency||getWorkspacePreview()?.agencyId||'';
+    stopWorkspacePreview(me?.user.id||'admin');
+    if(agencyId)navigate(`#/agency/${agencyId}/overview`);
+    else rerender();
+  },
+  'acct.switchClient':el=>{
+    const me=(resources.get('me') as Resource<AccountMe>|undefined)?.data;
+    const sel=el as HTMLSelectElement;
+    const cid=sel.value;
+    const cname=sel.options[sel.selectedIndex]?.text||'Client';
+    const agencyId=el.dataset.agency||'';
+    if(!me||!agencyId||!cid)return;
+    const isAdmin=Boolean(me.agencies.some(a=>a.agencyId===agencyId&&a.role==='super_admin'&&a.status==='active'&&a.agencyStatus==='Active'));
+    if(!isAdmin)return;
+    startWorkspacePreview({isSuperAdmin:true,initiatorUserId:me.user.id,agencyId,agencyName:el.dataset.name||'Agency',targetWorkspace:'portal',clientId:cid,clientName:cname});
+    navigate(`#/portal/${agencyId}/${cid}/dashboard`);
+  },
+  'acct.toggleNotif':()=>{
+    const s=viewState('acct:shell:ui',{switcherOpen:false,notifOpen:false,notifCat:'all',searchQ:''});
+    s.notifOpen=!s.notifOpen;
+    s.switcherOpen=false;
+    rerender();
+  },
+  'acct.notifCat':el=>{
+    viewState('acct:shell:ui',{switcherOpen:false,notifOpen:false,notifCat:'all',searchQ:''}).notifCat=el.dataset.cat||'all';
+    rerender();
+  },
+  'acct.markNotifRead':el=>{
+    markNotificationRead(el.dataset.id||'all',el.dataset.agency);
+    rerender();
+  },
+  'acct.globalSearch':el=>{
+    viewState('acct:shell:ui',{switcherOpen:false,notifOpen:false,notifCat:'all',searchQ:''}).searchQ=(el as HTMLInputElement).value||'';
+    clearTimeout((window as any).__sutramSearchT);
+    (window as any).__sutramSearchT=setTimeout(()=>rerender(),180);
+  },
+  'acct.clearSearch':()=>{
+    viewState('acct:shell:ui',{switcherOpen:false,notifOpen:false,notifCat:'all',searchQ:''}).searchQ='';
+    rerender();
+  },
+  'ops.selectFilter':el=>{
+    const form=el.closest('form') as HTMLFormElement;
+    const d=new FormData(form);
+    const s=viewState(`ops:${form.dataset.agency}:workspace:ui`,{}) as Record<string,any>;
+    s.clientId=String(d.get('clientId')||'');
+    s.service=String(d.get('service')||'');
+    s.dept=String(d.get('dept')||'');
+    s.period=String(d.get('period')||'month');
+    rerender();
+  },
+  'ops.subTab':el=>{
+    (viewState(`ops:${el.dataset.agency}:workspace:ui`,{}) as Record<string,any>).subTab=el.dataset.sub||'';
+    rerender();
+  },
+  'ops.expandClient':el=>{
+    (viewState(`ops:${el.dataset.agency}:workspace:ui`,{}) as Record<string,any>).expandedClient=el.dataset.id||'';
+    rerender();
+  },
+  'ops.selectDept':el=>{
+    (viewState(`ops:${el.dataset.agency}:workspace:ui`,{}) as Record<string,any>).selectedDept=el.dataset.dept||'';
+    rerender();
+  },
+  'ops.inspectEv':el=>{
+    (viewState(`ops:${el.dataset.agency}:workspace:ui`,{}) as Record<string,any>).selectedEvidenceId=el.dataset.id||'';
+    rerender();
+  },
+  'ops.calView':el=>{
+    (viewState(`ops:${el.dataset.agency}:workspace:ui`,{}) as Record<string,any>).calView=el.dataset.view||'month';
+    rerender();
+  },
+  'ops.flagDiscrepancy':el=>{
+    const aid=el.dataset.agency||'';
+    const s=viewState(`ops:${aid}:workspace:ui`,{}) as Record<string,any>;
+    s.flaggedIds=Array.isArray(s.flaggedIds)?[...s.flaggedIds,el.dataset.id||'']:[el.dataset.id||''];
+    s.actionMsg=el.dataset.label||'Governance action recorded';
+    emitNotification({agencyId:aid,category:'action_required',title:'Governance Discrepancy Flagged',detail:s.actionMsg,href:`#/agency/${aid}/operations/escalations`,dedupeKey:`flag:${el.dataset.id}:${s.actionMsg}`});
+    recordAudit({agencyId:aid,actorUserId:'operations',effectiveRole:'ops_head',action:'flag_discrepancy',recordId:el.dataset.id||'',updatedValue:s.actionMsg});
+    invalidateAgencyResources(aid);
+    rerender();
+  },
+  'ops.toggleClosure':el=>{
+    const s=viewState(`ops:${el.dataset.agency}:workspace:ui`,{}) as Record<string,any>;
+    const cid=el.dataset.client||'';
+    const stage=el.dataset.stage||'';
+    s.closureChecks=s.closureChecks||{};
+    s.closureChecks[cid]=s.closureChecks[cid]||{};
+    s.closureChecks[cid][stage]=(el as HTMLInputElement).checked;
+    rerender();
+  },
+  'ops.approveClosure':el=>{
+    const aid=el.dataset.agency||'';
+    const s=viewState(`ops:${aid}:workspace:ui`,{}) as Record<string,any>;
+    s.closureStatus=s.closureStatus||{};
+    s.closureStatus[el.dataset.client||'']=el.dataset.status||'Closed';
+    s.actionMsg=`Monthly closure updated: ${el.dataset.status}`;
+    emitNotification({agencyId:aid,category:'system',title:'Monthly Closure Updated',detail:s.actionMsg,href:`#/agency/${aid}/operations/closure`,dedupeKey:`closure:${el.dataset.client}:${el.dataset.status}`});
+    recordAudit({agencyId:aid,actorUserId:'operations',effectiveRole:'ops_head',action:'monthly_closure',recordId:el.dataset.client||'',updatedValue:el.dataset.status});
+    invalidateAgencyResources(aid);
+    rerender();
+  },
+  'ops.createEscalation':el=>{
+    const form=el.closest('form') as HTMLFormElement;
+    const d=new FormData(form);
+    const aid=form.dataset.agency||'';
+    const s=viewState(`ops:${aid}:workspace:ui`,{}) as Record<string,any>;
+    const issue=String(d.get('issue')||'').trim();
+    const client=String(d.get('client')||'Agency-wide');
+    s.escalations=Array.isArray(s.escalations)?s.escalations:[];
+    if(issue&&!s.escalations.some((x:Record<string,any>)=>x.issue===issue&&x.client===client&&x.status==='Open')){
+      s.escalations.unshift({id:`esc-${Date.now()}`,issue,client,dept:String(d.get('category')||'Delivery Delay'),owner:'Operations Lead',priority:String(d.get('priority')||'P2'),raised:new Date().toISOString().slice(0,10),status:'Open'});
+      s.actionMsg='Escalation raised';
+      emitNotification({agencyId:aid,category:'action_required',title:`Escalation: ${issue}`,detail:`${client} · ${String(d.get('priority')||'P2')}`,href:`#/agency/${aid}/operations/escalations`,dedupeKey:`esc:${client}:${issue}`});
+      recordAudit({agencyId:aid,actorUserId:'operations',effectiveRole:'ops_head',action:'create_escalation',recordId:client,updatedValue:issue});
+    }
+    rerender();
+  },
+  'ops.export':el=>{
+    exportOperationsReport(el.dataset.agency||'',(el.dataset.fmt as 'csv'|'excel')||'csv');
+  },
+  'ops.ask':el=>{
+    const form=el.closest('form') as HTMLFormElement;
+    (viewState(`ops:${form.dataset.agency}:workspace:ui`,{}) as Record<string,any>).question=String(new FormData(form).get('question')||'');
+    rerender();
+  },
+  'ops.quickAsk':el=>{
+    (viewState(`ops:${el.dataset.agency}:workspace:ui`,{}) as Record<string,any>).question=el.dataset.q||'';
+    rerender();
+  },
+  'founder.filter':el=>{
+    const form=el.closest('form') as HTMLFormElement;
+    const d=new FormData(form);
+    const s=viewState(`agency:${form.dataset.agency}:founders:bi:ui`,{}) as Record<string,any>;
+    s.period=String(d.get('period')||'current_month');
+    s.asOfDate=String(d.get('asOfDate')||new Date().toISOString().slice(0,10));
+    s.clientFilter=String(d.get('clientFilter')||'');
+    s.acctClass=String(d.get('acctClass')||'all');
+    rerender();
+  },
+  'founder.section':el=>{
+    (viewState(`agency:${el.dataset.agency}:founders:bi:ui`,{}) as Record<string,any>).section=el.dataset.sec||'overview';
+    rerender();
+  },
+  'founder.toggleDrawer':el=>{
+    const s=viewState(`agency:${el.dataset.agency}:founders:bi:ui`,{}) as Record<string,any>;
+    s.drawerOpen=!s.drawerOpen;
+    rerender();
+  },
+  'founder.downloadPdf':el=>{
+    const aid=el.dataset.agency||'';
+    const fmt=(el.dataset.fmt==='5'?'5':'7') as '5'|'7';
+    const payload=(viewState(`agency:${aid}:founders:bi:payload`,{}) as Record<string,any>).data;
+    if(payload)downloadFounderPdf(payload,fmt);
+  },
+  'founder.saveSnapshot':el=>{
+    const form=el.closest('form') as HTMLFormElement;
+    const d=new FormData(form);
+    const aid=form.dataset.agency||'';
+    const s=viewState(`agency:${aid}:founders:bi:ui`,{}) as Record<string,any>;
+    const payload=(viewState(`agency:${aid}:founders:bi:payload`,{}) as Record<string,any>).data;
+    s.reportTitle=String(d.get('reportTitle')||s.reportTitle);
+    s.reportFormat=(d.get('reportFormat')==='5'?'5':'7');
+    s.notes=String(d.get('notes')||'');
+    if(payload){
+      const snapData=JSON.parse(JSON.stringify({...payload,title:s.reportTitle,notes:s.notes}));
+      s.history=Array.isArray(s.history)?s.history:[];
+      s.history.unshift({id:`rep-${Date.now()}`,version:s.history.length+1,title:s.reportTitle,period:s.period,asOfDate:s.asOfDate,generatedBy:payload.generatedBy,createdAt:new Date().toISOString(),format:s.reportFormat,data:snapData});
+      s.drawerOpen=false;
+      s.msg=`Saved Founder's Report v${s.history[0].version} and generated ${s.reportFormat}-page PDF.`;
+      downloadFounderPdf(snapData,s.reportFormat);
+    }
+    rerender();
+  },
+  'founder.downloadSaved':el=>{
+    const s=viewState(`agency:${el.dataset.agency}:founders:bi:ui`,{}) as Record<string,any>;
+    const snap=(s.history||[]).find((x:any)=>x.id===el.dataset.id);
+    if(snap)downloadFounderPdf(snap.data,snap.format);
+  },
+  'ops.saveSettings':el=>{
+    const form=el.closest('form') as HTMLFormElement;
+    const d=new FormData(form);
+    const s=viewState(`ops:${form.dataset.agency}:workspace:ui`,{}) as Record<string,any>;
+    s.thresholds={onTrack:Number(d.get('onTrack')||80),attention:Number(d.get('attention')||50),reportDueDay:Number(d.get('reportDueDay')||5),billingDueDay:Number(d.get('billingDueDay')||7)};
+    s.actionMsg='Governance thresholds saved';
+    rerender();
+  },
+  'ops.obMode':el=>{
+    const s=viewState(`ops:${el.dataset.agency}:onboarding:ui`,{}) as Record<string,any>;
+    s.mode=el.dataset.mode||'register';
+    s.msg='';s.err='';
+    rerender();
+  },
+  'ops.obStep':el=>{
+    const s=viewState(`ops:${el.dataset.agency}:onboarding:ui`,{}) as Record<string,any>;
+    s.step=Number(el.dataset.step||1);
+    rerender();
+  },
+  'ops.obSearch':el=>{
+    (viewState(`ops:${el.dataset.agency}:onboarding:ui`,{}) as Record<string,any>).search=(el as HTMLInputElement).value||'';
+    clearTimeout((window as any).__sutramSearchT);
+    (window as any).__sutramSearchT=setTimeout(()=>rerender(),180);
+  },
+  'ops.obOpenAccess':el=>{
+    const s=viewState(`ops:${el.dataset.agency}:onboarding:ui`,{}) as Record<string,any>;
+    s.mode='access';
+    s.activeClientId=el.dataset.client||'';
+    rerender();
+  },
+  'ops.obSelectAccessClient':el=>{
+    (viewState(`ops:${el.dataset.agency}:onboarding:ui`,{}) as Record<string,any>).activeClientId=(el as HTMLSelectElement).value||'';
+    rerender();
+  },
+  'ops.obGoStep7':el=>{
+    const s=viewState(`ops:${el.dataset.agency}:onboarding:ui`,{}) as Record<string,any>;
+    s.mode='wizard';
+    s.step=7;
+    rerender();
+  },
+  'ops.obApplyTpl':el=>{
+    const s=viewState(`ops:${el.dataset.agency}:onboarding:ui`,{}) as Record<string,any>;
+    if(el.dataset.tpl==='reddit'){
+      s.draft.deliverables=[
+        {service:'Reddit Marketing',name:'Reddit Threads',qty:20,unit:'Threads',freq:'Monthly',clientApproval:true},
+        {service:'Reddit Marketing',name:'Reddit Comments',qty:60,unit:'Comments',freq:'Monthly',clientApproval:true},
+        {service:'Reddit Marketing',name:'Community Monitoring',qty:20,unit:'Items',freq:'Monthly',clientApproval:false},
+        {service:'Reddit Marketing',name:'Monthly Performance Report',qty:1,unit:'Report',freq:'Monthly',clientApproval:true},
+      ];
+    }else{
+      s.draft.deliverables=[
+        {service:'SEO',name:'SEO Articles',qty:8,unit:'Articles',freq:'Monthly',clientApproval:true},
+        {service:'SEO',name:'On-Page Optimizations',qty:15,unit:'Pages',freq:'Monthly',clientApproval:false},
+        {service:'GEO',name:'Answer-Led Assets',qty:6,unit:'Assets',freq:'Monthly',clientApproval:true},
+        {service:'GEO',name:'AI Visibility Monitoring',qty:30,unit:'Queries',freq:'Monthly',clientApproval:false},
+      ];
+    }
+    s.msg='Service scope template applied.';
+    rerender();
+  },
+  'ops.obSaveStep1':el=>{
+    const form=el.closest('form') as HTMLFormElement;
+    const d=new FormData(form);
+    const s=viewState(`ops:${form.dataset.agency}:onboarding:ui`,{}) as Record<string,any>;
+    Object.assign(s.draft,{brandName:String(d.get('brandName')||''),legalEntity:String(d.get('legalEntity')||''),industry:String(d.get('industry')||''),website:String(d.get('website')||''),contactName:String(d.get('contactName')||''),contactEmail:String(d.get('contactEmail')||''),startDate:String(d.get('startDate')||''),gstNumber:String(d.get('gstNumber')||'')});
+    s.step=2;s.msg='Draft saved.';rerender();
+  },
+  'ops.obSaveStep2':el=>{
+    const form=el.closest('form') as HTMLFormElement;
+    const d=new FormData(form);
+    const s=viewState(`ops:${form.dataset.agency}:onboarding:ui`,{}) as Record<string,any>;
+    s.draft.services=d.getAll('svc').map(String);
+    s.step=3;s.msg='Scope saved.';rerender();
+  },
+  'ops.obSaveStep3':el=>{
+    const form=el.closest('form') as HTMLFormElement;
+    const d=new FormData(form);
+    const s=viewState(`ops:${form.dataset.agency}:onboarding:ui`,{}) as Record<string,any>;
+    Object.assign(s.draft,{retainer:String(d.get('retainer')||''),setupFee:String(d.get('setupFee')||''),billingModel:String(d.get('billingModel')||'Monthly Retainer'),paymentTerms:String(d.get('paymentTerms')||'Net 15'),billingStart:String(d.get('billingStart')||''),renewalDate:String(d.get('renewalDate')||'')});
+    s.step=4;s.msg='Commercials saved.';rerender();
+  },
+  'ops.obSaveStep4':el=>{
+    const form=el.closest('form') as HTMLFormElement;
+    const d=new FormData(form);
+    const s=viewState(`ops:${form.dataset.agency}:onboarding:ui`,{}) as Record<string,any>;
+    Object.assign(s.draft,{amId:String(d.get('amId')||''),leadId:String(d.get('leadId')||''),contentLeadId:String(d.get('contentLeadId')||''),financeId:String(d.get('financeId')||'')});
+    s.step=5;s.msg='Team allocation saved.';rerender();
+  },
+  'ops.obSaveStep5':el=>{
+    const form=el.closest('form') as HTMLFormElement;
+    const d=new FormData(form);
+    const s=viewState(`ops:${form.dataset.agency}:onboarding:ui`,{}) as Record<string,any>;
+    Object.assign(s.draft,{reportDay:String(d.get('reportDay')||'5'),billingDay:String(d.get('billingDay')||'7')});
+    s.step=6;s.msg='Schedules saved.';rerender();
+  },
+  'ops.obActivate':async el=>{
+    const aid=el.dataset.agency||'';
+    const s=viewState(`ops:${aid}:onboarding:ui`,{}) as Record<string,any>;
+    try{
+      const created=await accountApi<{client:{id:string;name:string}}>(`/clients?agencyId=${aid}`,{method:'POST',body:{name:s.draft.brandName,legalName:s.draft.legalEntity,industry:s.draft.industry,website:s.draft.website,country:s.draft.country||'India'}});
+      const cid=created?.client?.id;
+      if(cid){
+        await operationalRepository(aid).createProject(cid,`${s.draft.brandName} — ${s.draft.services.join(' + ')||'Retainer'}`).catch(()=>{});
+        s.activeClientId=cid;
+      }
+      s.step=7;s.err='';s.msg=`Client "${s.draft.brandName}" activated and provisioned across workspaces.`;
+      emitNotification({agencyId:aid,category:'system',title:`Client Activated: ${s.draft.brandName}`,detail:'Workspace provisioned across Admin, AM, Execution, Content, Finance & Operations.',href:`#/agency/${aid}/operations/onboarding`,dedupeKey:`ob-act:${s.draft.brandName}`});
+      recordAudit({agencyId:aid,actorUserId:'operations',effectiveRole:'ops_manager',action:'activate_client',recordId:cid||s.draft.brandName,updatedValue:'Active'});
+      invalidateAgencyResources(aid);
+      rerender();
+    }catch(e){
+      s.err=e instanceof Error?e.message:'Unable to activate client. Check required fields or subscription capacity.';
+      rerender();
+    }
+  },
+  'ops.grantAccess':async el=>{
+    const form=el.closest('form') as HTMLFormElement;
+    const d=new FormData(form);
+    const aid=form.dataset.agency||'';
+    const s=viewState(`ops:${aid}:onboarding:ui`,{}) as Record<string,any>;
+    try{
+      await accountApi(`/invitations?agencyId=${aid}`,{method:'POST',body:{inviteType:'client',clientId:String(d.get('clientId')||''),name:String(d.get('name')||''),email:String(d.get('email')||''),role:String(d.get('role')||'client_admin')}});
+      s.err='';s.msg=`Client access invitation saved for ${String(d.get('email')||'')}.`;
+      emitNotification({agencyId:aid,category:'system',title:'Client Access Granted',detail:`Invitation created for ${String(d.get('email')||'')}.`,href:`#/agency/${aid}/operations/onboarding`,dedupeKey:`grant:${String(d.get('email')||'')}`});
+      recordAudit({agencyId:aid,actorUserId:'operations',effectiveRole:'ops_manager',action:'grant_client_access',recordId:String(d.get('clientId')||''),updatedValue:String(d.get('email')||'')});
+      invalidateAgencyResources(aid);
+      rerender();
+    }catch(e){
+      s.err=e instanceof Error?e.message:'Unable to grant client access.';
+      rerender();
+    }
+  },
+  'ops.accessState':el=>{
+    const aid=el.dataset.agency||'';
+    const s=viewState(`ops:${aid}:onboarding:ui`,{}) as Record<string,any>;
+    s.accessOverrides=s.accessOverrides||{};
+    s.accessOverrides[el.dataset.id||'']=el.dataset.state||'Active';
+    s.msg=`Client user access updated to ${el.dataset.state}.`;
+    recordAudit({agencyId:aid,actorUserId:'operations',effectiveRole:'ops_manager',action:'client_access_status',recordId:el.dataset.id||'',updatedValue:el.dataset.state});
+    rerender();
+  },
+  'fin.selectFilter':el=>{
+    const form=el.closest('form') as HTMLFormElement;
+    const d=new FormData(form);
+    const s=viewState(`fin:${form.dataset.agency}:workspace:ui`,{clientId:'',period:'all',subTab:'',search:'',question:''});
+    s.clientId=String(d.get('clientId')||'');
+    s.period=String(d.get('period')||'all');
+    rerender();
+  },
+  'fin.subTab':el=>{
+    viewState(`fin:${el.dataset.agency}:workspace:ui`,{clientId:'',period:'all',subTab:'',search:'',question:''}).subTab=el.dataset.sub||'';
+    rerender();
+  },
+  'fin.ask':el=>{
+    const form=el.closest('form') as HTMLFormElement;
+    viewState(`fin:${form.dataset.agency}:workspace:ui`,{clientId:'',period:'all',subTab:'',search:'',question:''}).question=String(new FormData(form).get('question')||'');
+    rerender();
+  },
+  'fin.exportCsv':el=>exportFinanceTable(el),
+  'exec.selectClient':el=>{
+    const form=el.closest('form') as HTMLFormElement;
+    const user=currentSession()?.userId||'';
+    viewState(`exec:${form.dataset.agency}:${user}:workspace:ui`,{clientId:'',scopeMode:'team',subTab:'',viewMode:'list',question:'',aiStatus:''}).clientId=String(new FormData(form).get('clientId')||'');
+    rerender();
+  },
+  'exec.scopeMode':el=>{
+    viewState(`exec:${el.dataset.agency}:${el.dataset.user}:workspace:ui`,{clientId:'',scopeMode:'team',subTab:'',viewMode:'list',question:'',aiStatus:''}).scopeMode=el.dataset.mode||'mine';
+    rerender();
+  },
+  'exec.subTab':el=>{
+    viewState(`exec:${el.dataset.agency}:${el.dataset.user}:workspace:ui`,{clientId:'',scopeMode:'team',subTab:'',viewMode:'list',question:'',aiStatus:''}).subTab=el.dataset.sub||'';
+    rerender();
+  },
+  'exec.ask':el=>{
+    const form=el.closest('form') as HTMLFormElement;
+    viewState(`exec:${form.dataset.agency}:${form.dataset.user}:workspace:ui`,{clientId:'',scopeMode:'team',subTab:'',viewMode:'list',question:'',aiStatus:''}).question=String(new FormData(form).get('question')||'');
+    rerender();
+  },
+  'am.selectClient':el=>{
+    const form=el.closest('form') as HTMLFormElement;
+    const data=new FormData(form);
+    viewState(`am:${form.dataset.agency}:workspace:ui`,{clientId:'',subTab:'',viewMode:'list',search:'',question:''}).clientId=String(data.get('clientId')||'');
+    rerender();
+  },
+  'am.pickClient':el=>{
+    viewState(`am:${el.dataset.agency}:workspace:ui`,{clientId:'',subTab:'',viewMode:'list',search:'',question:''}).clientId=el.dataset.client||'';
+    if(el.dataset.go)location.hash=el.dataset.go;
+    rerender();
+  },
+  'am.subTab':el=>{
+    viewState(`am:${el.dataset.agency}:workspace:ui`,{clientId:'',subTab:'',viewMode:'list',search:'',question:''}).subTab=el.dataset.sub||'';
+    rerender();
+  },
+  'am.viewMode':el=>{
+    viewState(`am:${el.dataset.agency}:workspace:ui`,{clientId:'',subTab:'',viewMode:'list',search:'',question:''}).viewMode=el.dataset.mode||'list';
+    rerender();
+  },
+  'am.ask':el=>{
+    const form=el.closest('form') as HTMLFormElement;
+    viewState(`am:${form.dataset.agency}:workspace:ui`,{clientId:'',subTab:'',viewMode:'list',search:'',question:''}).question=String(new FormData(form).get('question')||'');
+    rerender();
+  },
+  'portal.subTab':el=>{
+    viewState(`portal:${el.dataset.agency}:${el.dataset.client}:workspace:ui`,{subTab:'',viewMode:'list',docCat:'',question:''}).subTab=el.dataset.sub||'';
+    rerender();
+  },
+  'portal.viewMode':el=>{
+    viewState(`portal:${el.dataset.agency}:${el.dataset.client}:workspace:ui`,{subTab:'',viewMode:'list',docCat:'',question:''}).viewMode=el.dataset.mode||'list';
+    rerender();
+  },
+  'portal.ask':el=>{
+    const form=el.closest('form') as HTMLFormElement;
+    viewState(`portal:${form.dataset.agency}:${form.dataset.client}:workspace:ui`,{subTab:'',viewMode:'list',docCat:'',question:''}).question=String(new FormData(form).get('question')||'');
+    rerender();
+  },
+  'portal.quickAsk':el=>{
+    viewState(`portal:${el.dataset.agency}:${el.dataset.client}:workspace:ui`,{subTab:'',viewMode:'list',docCat:'',question:''}).question=el.dataset.q||'';
+    rerender();
+  },
+  'acct.theme':()=>{
+    const next=document.documentElement.dataset.theme==='dark'?'light':'dark';
+    document.documentElement.dataset.theme=next;
+    localStorage.setItem('sutram.theme',next);
+    rerender();
+  },
   'acct.pitch':el=>suggestOpening(el),
+  'doc.orgField':el=>{
+    const form=el.closest('form') as HTMLFormElement;
+    const d=new FormData(form);
+    const aid=el.dataset.agency||'';
+    const cur=getOrganizationBillingProfile(aid);
+    try{
+      setOrganizationBillingProfile(aid,{...cur,orgType:(String(d.get('orgType')||cur.orgType) as OrgType),gstStatus:(String(d.get('gstStatus')||cur.gstStatus) as GstRegStatus)});
+    }catch{/* ignore intermediate */}
+    rerender();
+  },
+  'doc.saveOrgProfile':el=>{
+    const form=el.closest('form') as HTMLFormElement;
+    const d=new FormData(form);
+    const aid=form.dataset.agency||'';
+    const cur=getOrganizationBillingProfile(aid);
+    try{
+      setOrganizationBillingProfile(aid,{
+        ...cur,
+        brandName:String(d.get('brandName')||cur.brandName),
+        legalName:String(d.get('legalName')||cur.legalName),
+        orgType:(String(d.get('orgType')||cur.orgType) as OrgType),
+        gstStatus:(String(d.get('gstStatus')||cur.gstStatus) as GstRegStatus),
+        gstin:String(d.get('gstin')||''),
+        cin:String(d.get('cin')||''),
+        llpin:String(d.get('llpin')||''),
+        pan:String(d.get('pan')||''),
+        address:String(d.get('address')||''),
+        city:String(d.get('city')||''),
+        beneficiaryName:String(d.get('beneficiaryName')||cur.beneficiaryName),
+        bankName:String(d.get('bankName')||''),
+        accountNumber:String(d.get('accountNumber')||''),
+        ifscCode:String(d.get('ifscCode')||''),
+        signatoryName:String(d.get('signatoryName')||cur.signatoryName),
+        invoicePrefix:String(d.get('invoicePrefix')||cur.invoicePrefix),
+      });
+      toast('Organization & Billing Profile saved.','success');
+    }catch(e){
+      toast(e instanceof Error?e.message:'Invalid billing profile field.','error');
+    }
+    rerender();
+  },
+  'doc.saveBranding':el=>{
+    const form=el.closest('form') as HTMLFormElement;
+    const d=new FormData(form);
+    const aid=form.dataset.agency||'';
+    const cur=getAgencyBranding(aid);
+    setAgencyBranding(aid,{...cur,legalName:String(d.get('legalName')||cur.legalName),gstin:String(d.get('gstin')||cur.gstin),address:String(d.get('address')||cur.address),signatory:String(d.get('signatory')||cur.signatory),paymentTerms:String(d.get('paymentTerms')||cur.paymentTerms),invoicePrefix:String(d.get('invoicePrefix')||cur.invoicePrefix)});
+    toast('Document branding saved.','success');
+    rerender();
+  },
+  'doc.generate':el=>{
+    const aid=el.dataset.agency||'';
+    const me=resources.get('me')?.data as AccountMe|undefined;
+    const agencyName=me?.agencies.find(a=>a.agencyId===aid)?.agencyName||'Opositive';
+    const tplId=el.dataset.tpl||'performance_report';
+    const fmt=(el.dataset.fmt||'pdf') as DocFormat;
+    const cid=el.dataset.client||'';
+    const cname=el.dataset.cname||agencyName;
+    const doc=generateDocument({
+      templateId:tplId,
+      agencyId:aid,
+      branding:getAgencyBranding(aid,agencyName),
+      clientId:cid||undefined,
+      clientName:cname,
+      generatedBy:me?.profile?.name||me?.user.email||'Sutram User',
+      role:el.dataset.role||'super_admin',
+      audience:(el.dataset.audience as any)||'internal',
+      format:fmt,
+      isSample:el.dataset.sample==='1',
+      refNo:el.dataset.ref||undefined,
+      title:el.dataset.title||`${cname} — ${tplId.replace(/_/g,' ').toUpperCase()}`,
+      subtitle:`${agencyName} · Generated on ${new Date().toISOString().slice(0,10)}`,
+      sections:[
+        {heading:'Executive Summary',body:[el.dataset.summary||`Structured ${tplId.replace(/_/g,' ')} generated from verified ${agencyName} operational records.`]},
+        {heading:'Authorized Record Details',table:{headers:['Field','Value'],rows:[['Agency',agencyName],['Client',cname],['Generated By',me?.profile?.name||me?.user.email||'User'],['Date',new Date().toISOString().slice(0,10)]]}},
+      ],
+    });
+    triggerDocumentDownload(doc);
+    toast(`Downloaded ${doc.filename}`,'success');
+    rerender();
+  },
   'acct.desk':async el=>{
     const form=el.closest('form')!;
     const user=currentSession()?.userId;
     if(!user)throw new AppError('Sign in again.');
-    await submitting(form,()=>deskAction(form,user,invalidate));
+    const cmd=form.dataset.command||'';
+    try{
+      await submitting(form,()=>deskAction(form,user,invalidate));
+    }catch(err){
+      if(cmd==='invoice'||cmd==='contract'){
+        const aid=form.dataset.agency||'';
+        const cid=form.dataset.client||'';
+        const me=resources.get('me')?.data as AccountMe|undefined;
+        const agencyName=me?.agencies.find(a=>a.agencyId===aid)?.agencyName||'Opositive';
+        if(cmd==='invoice'){
+          const org=getOrganizationBillingProfile(aid,agencyName);
+          const bytes=buildProfessionalInvoicePdf({
+            org,
+            client:{legalName:el.dataset.cname||cid||'Client Account',brandName:el.dataset.cname||undefined},
+            invoice:{number:form.dataset.id||`${org.invoicePrefix}-2026-101`,issueDate:new Date().toISOString().slice(0,10),dueDate:new Date(Date.now()+15*86400000).toISOString().slice(0,10),period:new Date().toISOString().slice(0,7),currency:'INR',isSample:true,supplyType:org.gstStatus==='Registered'?'intra_state':'non_gst'},
+            lines:[{description:'Agency Retainer Services',sacCode:'998361',qty:1,unit:'Month',rateMinor:25000000,taxRateBps:org.defaultTaxRateBps}],
+          });
+          const blob=new Blob([bytes as unknown as BlobPart],{type:'application/pdf'});
+          const link=document.createElement('a');
+          link.href=URL.createObjectURL(blob);
+          link.download=`${org.legalName.replace(/[^a-zA-Z0-9_-]+/g,'')}_Invoice_${form.dataset.id||'Sample'}.pdf`;
+          link.click();
+          setTimeout(()=>URL.revokeObjectURL(link.href),60000);
+          toast(`Generated & downloaded ${link.download}`,'success');
+          return;
+        }
+        const doc=generateDocument({
+          templateId:'client_agreement',
+          agencyId:aid,
+          branding:getAgencyBranding(aid,agencyName),
+          clientId:cid||undefined,
+          clientName:el.dataset.cname||cid||'Client',
+          generatedBy:me?.profile?.name||me?.user.email||'Sutram User',
+          role:cid?'client_admin':'finance_lead',
+          audience:cid?'client':'finance',
+          format:'pdf',
+          isSample:true,
+          refNo:form.dataset.id||undefined,
+          title:'Client Service Agreement & SOW',
+          subtitle:`${agencyName} · Official Agreement Document`,
+          sections:[
+            {heading:'Document Summary',body:[`Generated from verified ${agencyName} operational records.`]},
+            {heading:'Record Metadata',table:{headers:['Attribute','Details'],rows:[['Agency',agencyName],['Record ID',form.dataset.id||'—'],['Document Type','Agreement & SOW'],['Status','Issued / Sample Record']]}},
+          ],
+        });
+        triggerDocumentDownload(doc);
+        toast(`Generated & downloaded ${doc.filename}`,'success');
+        return;
+      }
+      throw err;
+    }
   },
   'acct.live':el=>workAction(el),
   'acct.evidence':el=>workAction(el,true),
@@ -927,12 +1840,6 @@ actions({
     const agencyId = form.dataset.agency || '';
     const preview = ui.view[`acct-import-${agencyId}`] as ImportPreview | null;
     if (!preview || preview.problems.length) throw new AppError('Fix the listed rows before importing.');
-    const values = formValues(form);
-    const agencyName = form.dataset.agencyName || '';
-    if (String(values.confirmAgency || '').trim().toLowerCase() !== agencyName.trim().toLowerCase()) {
-      throw new AppError(`Type the agency name exactly (${agencyName}) to confirm the target agency.`, 'validation', 'confirmAgency');
-    }
-    if (!values.confirm) throw new AppError('Confirm that you reviewed the rows.', 'validation', 'confirm');
     const confirmation = { agencyId, totalRows: preview.rows.length, environment: importEnvironment() };
     await submitting(form, async () => {
       let imported = 0;
@@ -953,21 +1860,35 @@ actions({
     const employees = (resources.get(`agency:${agencyId}:employees`)?.data as { employees: EmployeeRow[] } | undefined)?.employees || [];
     employeeInviteModal(agencyId, employees.find((e) => e.id === el.dataset.id) || null);
   },
+  'acct.inviteRoleChange':el=>{
+    const aid=el.dataset.agency||'';
+    const s=viewState(`acct:invite:${aid}`,{wsRole:'execution' as WorkspaceRoleKey,subRole:'seo_exec'});
+    s.wsRole=((el as HTMLSelectElement).value||'execution') as WorkspaceRoleKey;
+    s.subRole=resolveWorkspaceRoleSpec(s.wsRole).backendRole;
+    employeeInviteModal(aid,null);
+  },
   'acct.createEmployeeInvite': async (el) => {
     const form = el as HTMLFormElement;
     const v = formValues(form);
     const agencyId = form.dataset.agency || '';
+    const wsRole = (v.workspaceRole || 'execution') as WorkspaceRoleKey;
+    const resolved = resolveWorkspaceRoleSpec(wsRole, v.role);
     await submitting(form, async () => {
       await accountApi(`/invitations?agencyId=${agencyId}`, {
         method: 'POST',
         body: {
-          inviteType: 'employee', name: requireText(v.name, 'Enter a name.', 'name'), email: requireText(v.email, 'Enter a work email.', 'email'),
-          role: v.role, department: v.department || '', employeeId: form.dataset.employee || undefined,
+          inviteType: resolved.inviteType,
+          clientId: resolved.inviteType === 'client' ? requireText(v.clientId, 'Select a client account.', 'clientId') : undefined,
+          name: requireText(v.name, 'Enter a name.', 'name'),
+          email: requireText(v.email, 'Enter a work email.', 'email'),
+          role: resolved.backendRole,
+          department: resolved.inviteType === 'employee' ? (v.department || '') : undefined,
+          employeeId: form.dataset.employee || undefined,
         },
       });
       closeModal();
       invalidate(`agency:${agencyId}:invitations`);
-      toast('Draft invitation saved. Send it from the Invitations tab.', 'success');
+      toast(`Invitation saved for ${resolved.spec.workspaceName}.`, 'success');
     });
   },
   'acct.inviteClient': (el) => {

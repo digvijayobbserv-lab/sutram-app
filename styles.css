@@ -37,6 +37,51 @@
   --font: 'Inter', 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif;
   --mono: 'JetBrains Mono', 'Cascadia Code', Consolas, ui-monospace, monospace;
 }
+:root[data-theme="dark"] {
+  --bg: #0b0e14;
+  --surface: #141923;
+  --border: #242c3a;
+  --border-strong: #323d4f;
+  --text: #f1f5f9;
+  --text-2: #cbd5e1;
+  --muted: #94a3b8;
+  --gray-50: #1b2230;
+  --red-50: rgba(225, 6, 0, 0.14);
+  --green-50: rgba(22, 163, 74, 0.14);
+  --amber-50: rgba(217, 119, 6, 0.14);
+  --blue-50: rgba(37, 99, 235, 0.14);
+  --sky-50: rgba(2, 132, 199, 0.14);
+  --violet-50: rgba(124, 58, 237, 0.14);
+  --shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+  --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.5);
+}
+:root[data-theme="dark"] .topbar,
+:root[data-theme="dark"] .account-app .card,
+:root[data-theme="dark"] .account-app .kpi,
+:root[data-theme="dark"] .account-app .cx-metrics > div,
+:root[data-theme="dark"] .account-app .cx-portfolio > details { background: var(--surface); color: var(--text); border-color: var(--border); }
+:root[data-theme="dark"] .account-app .data-table th { background: #1a212e; color: var(--text-2); border-color: var(--border); }
+:root[data-theme="dark"] .account-app .data-table td { border-color: var(--border); color: var(--text); }
+:root[data-theme="dark"] .account-app .empty { background: #111620; border-color: var(--border-strong); color: var(--text); }
+:root[data-theme="dark"] .account-app .btn:not(.btn-primary) { background: #1b2230; color: var(--text); border-color: var(--border-strong); }
+:root[data-theme="dark"] .account-app .btn:not(.btn-primary):hover { background: #232c3e; }
+:root[data-theme="dark"] .account-app .kpi-navy,
+:root[data-theme="dark"] .account-app .badge-navy { background: #1e293b; color: #e2e8f0; border-color: #334155; }
+:root[data-theme="dark"] .account-app .kpi-label,
+:root[data-theme="dark"] .account-app .kpi-value,
+:root[data-theme="dark"] .account-app .card-head h3,
+:root[data-theme="dark"] .account-app .cx-metrics strong,
+:root[data-theme="dark"] .account-app h1,
+:root[data-theme="dark"] .account-app h2,
+:root[data-theme="dark"] .account-app h3,
+:root[data-theme="dark"] .account-app h4 { color: var(--text); }
+:root[data-theme="dark"] .account-app .list-row { border-color: var(--border); color: var(--text); }
+:root[data-theme="dark"] .account-app a.list-row:hover { background: #1b2230; }
+:root[data-theme="dark"] .account-app input,
+:root[data-theme="dark"] .account-app select,
+:root[data-theme="dark"] .account-app textarea { background: #0f141d; border-color: var(--border-strong); color: var(--text); }
+:root[data-theme="dark"] .account-app .pdf-client-grid > a,
+:root[data-theme="dark"] .account-app .pdf-client-grid > div { background: #19202c !important; border-color: var(--border-strong) !important; color: var(--text) !important; }
 
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; }
@@ -77,7 +122,8 @@ svg { flex-shrink: 0; }
 .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
 .grid-2-1 { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 16px; align-items: start; }
 .grid-2 > .card, .grid-3 > .card, .grid-2-1 > * { margin: 0; }
-.mobile-only { display: none; }
+.icon-btn.mobile-only,.mobile-only { display: none; }
+@media (max-width: 960px) { .icon-btn.mobile-only { display: inline-flex; } }
 .link { color: var(--blue); font-weight: 500; }
 .link:hover { text-decoration: underline; }
 .link-btn { background: none; border: 0; padding: 0; color: var(--blue); cursor: pointer; font-weight: 500; text-align: left; }
@@ -705,11 +751,11 @@ input:disabled, select:disabled, textarea:disabled { background: var(--gray-50);
 
 /* Account surfaces share these tokens. Showcase and presentation routes retain their themes. */
 :is(.join,.account-login,.account-app,body:has(.account-app) .modal) {
-  --red:#c8102e; --red-600:#aa0d27; --red-50:#fff3f5; --navy:#141414; --navy-700:#303033;
-  --silver:#c0c0c0; --bg:#f5f5f6; --border:#e2e2e5; --border-strong:#c0c0c0;
-  --text:#141414; --muted:#595962; --text-2:#45454d; --radius:14px; --radius-sm:9px;
-  --shadow:0 2px 5px #14141405,0 12px 30px #14141406;
-  color:var(--text);background:var(--bg);font-family:Inter,"Segoe UI",system-ui,sans-serif;
+  --red:#E60000; --red-600:#C40000; --red-50:#fff3f5; --navy:#101010; --navy-700:#262626;
+  --silver:#c0c0c0; --bg:#F7F7F8; --border:#E5E7EB; --border-strong:#d0d5dd;
+  --text:#171717; --muted:#667085; --text-2:#475467; --radius:10px; --radius-sm:7px;
+  --shadow:0 1px 2px rgba(16,24,40,.04);
+  color:var(--text);background:var(--bg);font-family:Inter,"Geist","Segoe UI",system-ui,sans-serif;
 }
 :is(.join,.account-login,.account-app) .link {color:#ad102b;font-weight:600}
 :is(.join,.account-login,.account-app) :focus-visible,body:has(.account-app) .modal :focus-visible {outline:3px solid #2860bc;outline-offset:3px}
@@ -723,8 +769,17 @@ input:disabled, select:disabled, textarea:disabled { background: var(--gray-50);
 .account-app .nav-link {border-radius:9px;color:#ddd;min-height:40px}
 .account-app .nav-link.active {background:#343436;color:white}
 .account-app .card,.account-login .login-card,.join-card {background:white;box-shadow:var(--shadow);border:1px solid var(--border);border-radius:var(--radius)}
-.account-app .data-table th {background:#f8f8f9;color:#48484e;letter-spacing:.035em}
-.account-app .data-table td {padding-block:14px}
+.account-app .data-table th {background:#f8f9fb;color:#475467;letter-spacing:.035em;position:sticky;top:0;z-index:2}
+.account-app .data-table td {padding-block:12px;font-variant-numeric:tabular-nums}
+.kpi-strip { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); background:var(--surface,#fff); border:1px solid var(--border); border-radius:var(--radius); overflow:hidden; margin-bottom:18px; }
+.kpi-strip-item { padding:16px 18px; border-right:1px solid var(--border); }
+.kpi-strip-item:last-child { border-right:0; }
+.kpi-strip-item small { display:block; font-size:12px; color:var(--muted); margin-bottom:6px; }
+.kpi-strip-item strong { display:block; font-size:26px; font-weight:700; letter-spacing:-0.025em; line-height:1.15; font-variant-numeric:tabular-nums; }
+.kpi-strip-item span { display:block; font-size:12px; color:var(--muted); margin-top:4px; }
+:root[data-theme="dark"] .kpi-strip { background:var(--surface); border-color:var(--border); }
+:root[data-theme="dark"] .kpi-strip-item { border-color:var(--border); }
+.sidebar-foot { margin-top:auto; padding:10px; border-top:1px solid rgba(255,255,255,0.08); }
 .account-app :is(.alert,.empty,.skeleton),body:has(.account-app) .modal {border-radius:14px}
 .account-app .badge {font-weight:600;padding:4px 9px}
 .account-app .empty {padding:38px 20px;background:#fafafa;border:1px dashed var(--silver)}
@@ -891,3 +946,73 @@ input:disabled, select:disabled, textarea:disabled { background: var(--gray-50);
 .intake-item{display:grid;grid-template-columns:minmax(0,1fr) 68px 115px 36px;gap:6px;margin-bottom:6px}
 .intake-item input,.intake-item select{width:100%;min-width:0;border:1px solid #c5c9ce;border-radius:7px;padding:8px;background:white;font:inherit}
 @media(max-width:1150px){.intake-item{grid-template-columns:minmax(0,1fr) minmax(0,1.5fr) 36px}.intake-item input:first-child{grid-column:1/-1}}
+
+/* Attractive Dark Mode for authenticated workspace (.account-app) */
+:root[data-theme="dark"] body,
+:root[data-theme="dark"] .account-app,
+:root[data-theme="dark"] body:has(.account-app) .modal {
+  --bg: #0b0f17;
+  --surface: #131a26;
+  --border: #232e42;
+  --border-strong: #334155;
+  --text: #f8fafc;
+  --text-2: #cbd5e1;
+  --muted: #94a3b8;
+  --gray-50: #1b2436;
+  --red: #e11d48;
+  --red-600: #be123c;
+  --red-50: rgba(225, 29, 72, 0.16);
+  --green-50: rgba(34, 197, 94, 0.16);
+  --amber-50: rgba(245, 158, 11, 0.16);
+  --blue-50: rgba(59, 130, 246, 0.16);
+  --sky-50: rgba(14, 165, 233, 0.16);
+  --violet-50: rgba(139, 92, 246, 0.16);
+  --shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+  background: var(--bg);
+  color: var(--text);
+}
+:root[data-theme="dark"] .account-app .sidebar { background: #080b11; border-right: 1px solid var(--border); }
+:root[data-theme="dark"] .account-app .nav-link { color: #cbd5e1; }
+:root[data-theme="dark"] .account-app .nav-link:hover { background: #161f30; color: #fff; }
+:root[data-theme="dark"] .account-app .nav-link.active { background: linear-gradient(90deg, rgba(225, 29, 72, 0.22), rgba(225, 29, 72, 0.06)); color: #fff; border-left: 3px solid var(--red); }
+:root[data-theme="dark"] .account-app .topbar { background: #0f1520; border-bottom: 1px solid var(--border); color: var(--text); }
+:root[data-theme="dark"] .account-app .main,
+:root[data-theme="dark"] .account-app .content,
+:root[data-theme="dark"] .account-app .page { background: var(--bg); color: var(--text); }
+:root[data-theme="dark"] .account-app .card,
+:root[data-theme="dark"] .account-app .cx-metrics > div,
+:root[data-theme="dark"] .account-app .cx-portfolio > details { background: var(--surface); border-color: var(--border); color: var(--text); }
+:root[data-theme="dark"] .account-app .card-head { border-bottom-color: var(--border); color: var(--text); }
+:root[data-theme="dark"] .account-app .kpi { background: #161f30; border: 1px solid var(--border); color: var(--text); }
+:root[data-theme="dark"] .account-app .kpi-navy { background: #182235; color: #f8fafc; border-color: #2b3a55; }
+:root[data-theme="dark"] .account-app .kpi-green { background: rgba(22, 163, 74, 0.14); color: #86efac; border-color: rgba(34, 197, 94, 0.3); }
+:root[data-theme="dark"] .account-app .kpi-blue { background: rgba(37, 99, 235, 0.14); color: #93c5fd; border-color: rgba(59, 130, 246, 0.3); }
+:root[data-theme="dark"] .account-app .kpi-sky { background: rgba(2, 132, 199, 0.14); color: #7dd3fc; border-color: rgba(14, 165, 233, 0.3); }
+:root[data-theme="dark"] .account-app .kpi-amber { background: rgba(217, 119, 6, 0.14); color: #fcd34d; border-color: rgba(245, 158, 11, 0.3); }
+:root[data-theme="dark"] .account-app .kpi-red { background: rgba(225, 29, 72, 0.16); color: #fda4af; border-color: rgba(225, 29, 72, 0.35); }
+:root[data-theme="dark"] .account-app .kpi-violet { background: rgba(124, 58, 237, 0.14); color: #c4b5fd; border-color: rgba(139, 92, 246, 0.3); }
+:root[data-theme="dark"] .account-app .kpi-label,
+:root[data-theme="dark"] .account-app .kpi-sub { color: var(--muted); }
+:root[data-theme="dark"] .account-app .kpi-value { color: #ffffff; }
+:root[data-theme="dark"] .account-app .data-table th { background: #1a2334; color: #cbd5e1; border-color: var(--border); }
+:root[data-theme="dark"] .account-app .data-table td { border-color: var(--border); color: #f1f5f9; }
+:root[data-theme="dark"] .account-app .empty { background: #101622; border-color: var(--border-strong); color: var(--text); }
+:root[data-theme="dark"] .account-app .badge-green { background: rgba(22, 163, 74, 0.2); color: #86efac; border-color: rgba(34, 197, 94, 0.35); }
+:root[data-theme="dark"] .account-app .badge-blue { background: rgba(37, 99, 235, 0.2); color: #93c5fd; border-color: rgba(59, 130, 246, 0.35); }
+:root[data-theme="dark"] .account-app .badge-sky { background: rgba(2, 132, 199, 0.2); color: #7dd3fc; border-color: rgba(14, 165, 233, 0.35); }
+:root[data-theme="dark"] .account-app .badge-amber { background: rgba(217, 119, 6, 0.2); color: #fcd34d; border-color: rgba(245, 158, 11, 0.35); }
+:root[data-theme="dark"] .account-app .badge-red { background: rgba(225, 29, 72, 0.22); color: #fda4af; border-color: rgba(225, 29, 72, 0.4); }
+:root[data-theme="dark"] .account-app .badge-gray { background: #1e293b; color: #cbd5e1; border-color: #334155; }
+:root[data-theme="dark"] .account-app .badge-navy { background: #1e293b; color: #e2e8f0; border-color: #334155; }
+:root[data-theme="dark"] .account-app .btn:not(.btn-primary) { background: #1a2334; color: #f1f5f9; border-color: var(--border-strong); }
+:root[data-theme="dark"] .account-app .btn:not(.btn-primary):hover { background: #233047; }
+:root[data-theme="dark"] .account-app input,
+:root[data-theme="dark"] .account-app select,
+:root[data-theme="dark"] .account-app textarea,
+:root[data-theme="dark"] .account-app .intake-item input,
+:root[data-theme="dark"] .account-app .intake-item select { background: #0d121c; border-color: var(--border-strong); color: #f8fafc; }
+:root[data-theme="dark"] .account-app .intake-drop,
+:root[data-theme="dark"] .account-app .intake-fields section { background: #161f30; border-color: var(--border-strong); color: var(--text); }
+:root[data-theme="dark"] .account-app .link { color: #fb7185; }
+:root[data-theme="dark"] .account-app .progress { background: #1f293d; }
+:root[data-theme="dark"] .account-app .hbar-track { background: #1f293d; }

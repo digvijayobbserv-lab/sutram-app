@@ -1,0 +1,452 @@
+import { html } from '../ui/html.ts';
+import type { Raw } from '../ui/html.ts';
+import { card, empty, badge, progress, alertBox } from '../ui/components.ts';
+import { operationalRepository } from '../data/operations.ts';
+import { accountApi } from '../data/authClient.ts';
+import { viewState, rerender } from '../app/core.ts';
+import { askWorkspace } from '../core/operationalAnswers.ts';
+import type { Collection, OperationRow } from '../core/operations.ts';
+
+type Row = Record<string, any>;
+
+export const EXEC_NAV_GROUPS = [
+  { heading: 'MY WORKSPACE', items: [
+    { id: 'dashboard', label: 'Dashboard', icon: 'dashboard' },
+    { id: 'clients', label: 'Assigned Clients', icon: 'building' },
+    { id: 'tasks', label: 'My Tasks', icon: 'checkSquare' },
+    { id: 'calendar', label: 'Calendar', icon: 'calendar' },
+  ]},
+  { heading: 'EXECUTION & QUALITY', items: [
+    { id: 'deliverables', label: 'Deliverables', icon: 'layers' },
+    { id: 'workflows', label: 'Workflows', icon: 'folder' },
+    { id: 'quality', label: 'Quality Centre', icon: 'shield' },
+    { id: 'documents', label: 'Documents', icon: 'file' },
+    { id: 'performance', label: 'My Performance', icon: 'chart' },
+  ]},
+  { heading: 'AI INTELLIGENCE', items: [
+    { id: 'ask', label: 'Ask Sutram', icon: 'sparkles' },
+  ]},
+] as const;
+
+const fmtDate = (d?: string) => {
+  if (!d || !/^\d{4}-\d{2}-\d{2}/.test(d)) return d || '—';
+  const dt = new Date(d.slice(0, 10) + 'T00:00:00Z');
+  return Number.isNaN(dt.getTime()) ? d : dt.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' });
+};
+
+const deliveryHealth = (expected: number, verified: number) => {
+  if (!expected) return { label: 'Not Yet Due', tone: 'gray', score: null as number | null };
+  const s = Math.round((verified / expected) * 100);
+  if (s >= 100) return { label: 'Target Achieved', tone: 'green', score: s };
+  if (s >= 80) return { label: 'On Track', tone: 'green', score: s };
+  if (s >= 50) return { label: 'Needs Attention', tone: 'amber', score: s };
+  return { label: 'Critical Risk', tone: 'red', score: s };
+};
+
+const isLeadRole = (role: string) => ['cod', 'project_manager', 'seo_tl', 'content_tl', 'tech_tl', 'outreach_tl'].includes(role);
+const isReviewerRole = (role: string) => isLeadRole(role) || role === 'qa_exec';
+
+async function loadExecutionWorkspace(agencyId: string, role: string) {
+  const repo = operationalRepository(agencyId);
+  const review = isReviewerRole(role);
+  async function read(table: Collection, kind?: string, mine = false) {
+    const out: OperationRow[] = [];
+    for (let offset = 0; ; offset += 100) {
+      const batch = await repo.list(table, { offset, kind, mine });
+      if (batch.some((r) => r.agency_id !== agencyId)) throw Error('Tenant mismatch');
+      out.push(...batch);
+      if (batch.length < 100) return out;
+    }
+  }
+  const [projects, clientsRes, tasks, evidence, qaDecisions, reports] = await Promise.all([
+    read('projects'),
+    accountApi<{ clients: Row[] }>(`/clients?agencyId=${agencyId}`).catch(() => ({ clients: [] })),
+    read('work', 'task', !review),
+    read('work', 'evidence', false),
+    read('work', 'qa', false),
+    read('work', 'report', false),
+  ]);
+  const views = (await Promise.all(projects.filter((x) => x.status === 'active').map(async (p) => {
+    try {
+      const res = await accountApi<any>('/workspace', { method: 'POST', body: { a: agencyId, p: p.id, cmd: 'view', d: {} } });
+      return res.result ? { project: p, view: res.result } : null;
+    } catch { return null; }
+  }))).filter((x): x is Row => Boolean(x));
+  const assignedClientIds = new Set(projects.map((p) => p.client_id).filter(Boolean));
+  const clients = (clientsRes.clients || []).filter((c) => assignedClientIds.has(c.id));
+  return { projects, clients, views, tasks, evidence, qaDecisions, reports };
+}
+
+export function executionWorkspacePage(opts: {
+  agencyId: string;
+  agencyName: string;
+  department: string;
+  role: string;
+  userId: string;
+  userName: string;
+  userEmail: string;
+  basePath: string;
+  pageTab: string;
+  resource: any;
+}): { page: Raw; title: string } {
+  const { agencyId, agencyName, department, role, userId, userName, userEmail, basePath, pageTab, resource } = opts;
+  const tab = pageTab || 'dashboard';
+  const isLead = isLeadRole(role);
+  const isReviewer = isReviewerRole(role);
+  const key = `exec:${agencyId}:${userId}:workspace`;
+  const state = viewState(key + ':ui', { clientId: '', scopeMode: isLead ? 'team' : 'mine', subTab: '', viewMode: 'list', question: '', aiStatus: '' });
+  const res = resource(key, () => loadExecutionWorkspace(agencyId, role));
+
+  if (res.status === 'loading' || !res.data) {
+    return {
+      title: `${agencyName} · Execution Workspace`,
+      page: html`<div class="page">${card('Execution Workspace', res.error ? alertBox('error', 'Unable to load assigned execution workspace.') : html`<p class="muted" role="status">Loading your execution plan…</p>`)}</div>`,
+    };
+  }
+
+  const { projects, clients, views, tasks, evidence, qaDecisions, reports } = res.data as Awaited<ReturnType<typeof loadExecutionWorkspace>>;
+  const selectedClient = clients.find((c) => c.id === state.clientId);
+  const scopedProjects = selectedClient ? projects.filter((p) => p.client_id === selectedClient.id) : projects;
+  const scopedPids = new Set(scopedProjects.map((p) => p.id));
+  const scopedViews = views.filter((x) => scopedPids.has(x.project.id));
+  const today = scopedViews[0]?.view.today || new Date().toISOString().slice(0, 10);
+
+  const rawTasks = tasks.filter((t) => scopedPids.has(t.project_id));
+  const visibleTasks = state.scopeMode === 'mine' || !isLead ? rawTasks.filter((t) => t.assignee === userId || t.owner === userId) : rawTasks;
+  const myTasks = rawTasks.filter((t) => t.assignee === userId || t.owner === userId);
+
+  const clientOf = (pid: string) => {
+    const p = projects.find((x) => x.id === pid);
+    return clients.find((c) => c.id === p?.client_id)?.name || 'Assigned Client';
+  };
+  const projectOf = (pid: string) => projects.find((x) => x.id === pid)?.name || 'Project';
+
+  const allDelivery: Row[] = scopedViews.flatMap((x) => (x.view.delivery || []).map((d: Row) => ({ ...d, projectName: x.project.name, projectId: x.project.id, clientName: clientOf(x.project.id) })));
+  const allDeps: Row[] = scopedViews.flatMap((x) => (x.view.work || []).filter((w: Row) => w.kind === 'dependency').map((d: Row) => ({ ...d, projectName: x.project.name, projectId: x.project.id, clientName: clientOf(x.project.id) })));
+
+  const dueToday = visibleTasks.filter((t) => t.due_on === today && t.state !== 'approved');
+  const overdueTasks = visibleTasks.filter((t) => t.due_on && t.due_on < today && t.state !== 'approved');
+  const inProgress = visibleTasks.filter((t) => t.state === 'open');
+  const inReview = visibleTasks.filter((t) => t.state === 'complete');
+  const revisions = visibleTasks.filter((t) => t.state === 'rework');
+  const verifiedTasks = visibleTasks.filter((t) => t.state === 'approved');
+  const dueToDate = allDelivery.filter((d) => !d.due || d.due <= today).reduce((s, d) => s + Number(d.quantity || 1), 0);
+  const verifiedToDate = allDelivery.filter((d) => d.verified && (!d.due || d.due <= today)).reduce((s, d) => s + Number(d.quantity || 1), 0);
+  const dh = deliveryHealth(dueToDate, verifiedToDate);
+  const firstPassPct = verifiedTasks.length + revisions.length ? Math.round((verifiedTasks.length / (verifiedTasks.length + revisions.length)) * 100) : 100;
+
+  const clientBar = html`<section class="card" style="margin-bottom:16px"><div class="card-body" style="padding:12px 16px;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px">
+    <form class="cx-filter" data-agency="${agencyId}" data-change="exec.selectClient" style="margin:0;align-items:center">
+      <label style="display:flex;align-items:center;gap:8px"><span class="small muted">Client Context</span>
+        <select name="clientId">
+          <option value="">All Assigned Clients (${clients.length})</option>
+          ${clients.map((c) => html`<option value="${c.id}" ${state.clientId === c.id ? 'selected' : ''}>${c.name}</option>`)}
+        </select>
+      </label>
+    </form>
+    <div class="page-actions">
+      ${isLead ? html`
+        <button class="btn btn-sm ${state.scopeMode === 'mine' ? 'btn-primary' : ''}" data-act="exec.scopeMode" data-agency="${agencyId}" data-user="${userId}" data-mode="mine">My Work</button>
+        <button class="btn btn-sm ${state.scopeMode === 'team' ? 'btn-primary' : ''}" data-act="exec.scopeMode" data-agency="${agencyId}" data-user="${userId}" data-mode="team">Team Work</button>
+      ` : ''}
+      <button class="btn btn-sm" data-act="acct.refresh" data-prefix="${key}">Refresh</button>
+    </div>
+  </div></section>`;
+
+  const statusBadge = (t: Row) => t.state === 'approved' ? badge('Verified', 'green')
+    : t.state === 'complete' ? badge('In Review', 'sky')
+    : t.state === 'rework' ? badge('Corrections Required', 'red')
+    : t.due_on && t.due_on < today ? badge('Overdue', 'red')
+    : badge('In Progress', 'blue');
+
+  const priorityBadge = (t: Row) => t.state === 'rework' || (t.due_on && t.due_on <= today) ? badge('P1 · Critical', 'red')
+    : t.due_on ? badge('P2 · High', 'amber') : badge('P3 · Standard', 'gray');
+
+  // 1. DASHBOARD
+  if (tab === 'dashboard') {
+    const priorities = [...visibleTasks.filter((t) => t.state !== 'approved')]
+      .sort((a, b) => (a.state === 'rework' ? -1 : 0) - (b.state === 'rework' ? -1 : 0) || (a.due_on || '9999').localeCompare(b.due_on || '9999'))
+      .slice(0, 6);
+
+    const copilot = html`<section class="card" style="background:#101010;color:#fff;border-color:#262626;margin-top:16px">
+      <div class="card-head" style="border-bottom-color:#262626"><div><h3 style="color:#fff">Work smarter. Deliver better.</h3><span class="small" style="color:#a3a3a3">AI Execution Copilot · Daily priorities &amp; quality guidance</span></div><a class="btn btn-sm btn-primary" href="${basePath}/ask">Ask Sutram →</a></div>
+      <div class="card-body"><div class="list">
+        ${revisions.length ? html`<a class="list-row" style="border-color:#262626;color:#f5f5f5" href="${basePath}/quality"><span class="badge badge-red">Corrections Required</span><span class="list-main">${revisions.length} submission(s) returned with reviewer feedback.</span></a>` : ''}
+        ${overdueTasks.length ? html`<a class="list-row" style="border-color:#262626;color:#f5f5f5" href="${basePath}/tasks"><span class="badge badge-red">Overdue Risk</span><span class="list-main">${overdueTasks.length} task(s) are past their due date. Prioritize evidence submission.</span></a>` : ''}
+        ${allDeps.filter((d) => d.state !== 'approved').length ? html`<a class="list-row" style="border-color:#262626;color:#f5f5f5" href="${basePath}/workflows"><span class="badge badge-amber">Dependency Blocker</span><span class="list-main">${allDeps.filter((d) => d.state !== 'approved').length} pending dependency item(s) affecting execution.</span></a>` : ''}
+        ${!revisions.length && !overdueTasks.length ? html`<div class="list-row" style="border-color:#262626;color:#f5f5f5"><span class="badge badge-green">On Track</span><span class="list-main">You're up to date with today's execution priorities.</span></div>` : ''}
+      </div></div>
+    </section>`;
+
+    return {
+      title: `${agencyName} · Execution Dashboard`,
+      page: html`<div class="page">
+        <div class="page-head"><div><h1 style="margin:0">${isLead ? 'Department execution at a glance.' : 'Your execution plan at a glance.'}</h1><p class="muted">Execute with clarity. Deliver with confidence. · ${userName}</p></div></div>
+        ${clientBar}
+        <div class="kpi-strip">
+          <div class="kpi-strip-item"><small>Assigned Clients</small><strong>${clients.length}</strong><span>${department || 'Execution'}</span></div>
+          <div class="kpi-strip-item"><small>Active Tasks</small><strong>${inProgress.length + revisions.length}</strong><span>${inReview.length} in review</span></div>
+          <div class="kpi-strip-item"><small>Due Today</small><strong>${dueToday.length}</strong><span>${fmtDate(today)}</span></div>
+          <div class="kpi-strip-item"><small>Overdue Tasks</small><strong style="color:${overdueTasks.length ? 'var(--red)' : 'inherit'}">${overdueTasks.length}</strong><span>Immediate focus</span></div>
+          <div class="kpi-strip-item"><small>Verified Deliverables</small><strong style="color:var(--green)">${verifiedTasks.length}</strong><span>Completed &amp; approved</span></div>
+          <div class="kpi-strip-item"><small>First-Pass Quality</small><strong>${firstPassPct}%</strong><span>Approval rate</span></div>
+        </div>
+        ${card('My Execution Pipeline', html`<div class="kpi-strip" style="margin:0">
+          <div class="kpi-strip-item"><small>To Do / In Progress</small><strong>${inProgress.length}</strong><span>Active execution</span></div>
+          <div class="kpi-strip-item"><small>Corrections Required</small><strong style="color:${revisions.length ? 'var(--red)' : 'inherit'}">${revisions.length}</strong><span>Revision loop</span></div>
+          <div class="kpi-strip-item"><small>In Review</small><strong>${inReview.length}</strong><span>Quality gate</span></div>
+          <div class="kpi-strip-item"><small>Verified</small><strong style="color:var(--green)">${verifiedTasks.length}</strong><span>Approved delivery</span></div>
+          <div class="kpi-strip-item"><small>Blocked</small><strong>${allDeps.filter((d) => d.state !== 'approved').length}</strong><span>Dependencies</span></div>
+        </div>`)}
+        <div class="grid-2" style="margin-top:16px">
+          ${card('Focus on what matters today.', priorities.length ? html`<div class="list">${priorities.map((t) => html`<a class="list-row" href="${basePath}/tasks"><span class="list-main"><strong>${t.title}</strong><span class="muted small"> · ${clientOf(t.project_id)} · ${fmtDate(t.due_on)}</span></span>${priorityBadge(t)}</a>`)}</div>` : empty("You're up to date with today's assignments", 'No pending tasks due right now.'), { pad: false })}
+          ${card('Blockers & Dependencies', allDeps.length ? html`<div class="list">${allDeps.slice(0, 5).map((d) => html`<div class="list-row"><span class="list-main"><strong>${d.title}</strong><span class="muted small"> · ${d.clientName}</span></span>${badge(d.state === 'approved' ? 'Resolved' : 'Action Required', d.state === 'approved' ? 'green' : 'amber')}</div>`)}</div>` : empty('No active blockers', 'All client and internal dependencies are clear.'), { pad: false })}
+        </div>
+        ${copilot}
+      </div>`,
+    };
+  }
+
+  // 2. ASSIGNED CLIENTS
+  if (tab === 'clients') {
+    return {
+      title: `${agencyName} · Assigned Clients`,
+      page: html`<div class="page">
+        <div class="page-head"><div><h1 style="margin:0">Assigned Clients</h1><p class="muted">Understand the clients, services and commitments you are responsible for.</p></div></div>
+        ${clientBar}
+        ${card('Client Scope & Deliverables (Non-Commercial)', clients.length ? html`<div class="table-wrap"><table class="data-table">
+          <thead><tr><th>Client</th><th>Industry / Website</th><th>Active Projects</th><th>Deliverables</th></tr></thead>
+          <tbody>${clients.map((c) => html`<tr><td class="strong">${c.name}</td><td class="small">${c.industry || '—'} · ${c.website || '—'}</td>
+            <td>${projects.filter((p) => p.client_id === c.id).length}</td>
+            <td>${allDelivery.filter((d) => d.clientName === c.name).length || rawTasks.filter((t) => clientOf(t.project_id) === c.name).length}</td></tr>`)}</tbody>
+        </table></div>` : empty('No assigned clients yet'))}
+      </div>`,
+    };
+  }
+
+  // 3. MY TASKS (with Evidence Submission & AI Quality Check)
+  if (tab === 'tasks') {
+    const sub = state.subTab || 'all';
+    const filtered = sub === 'today' ? dueToday : sub === 'upcoming' ? visibleTasks.filter((t) => t.due_on > today && t.state !== 'approved') : sub === 'completed' ? verifiedTasks : visibleTasks;
+    return {
+      title: `${agencyName} · ${isLead ? 'Task Management' : 'My Tasks'}`,
+      page: html`<div class="page">
+        <div class="page-head"><div><h1 style="margin:0">${isLead ? 'Task Management' : 'My Tasks'}</h1><p class="muted">Manage your responsibilities, deadlines and execution progress.</p></div></div>
+        ${clientBar}
+        <div class="kpi-strip">
+          <div class="kpi-strip-item"><small>Assigned</small><strong>${visibleTasks.length}</strong><span>In view</span></div>
+          <div class="kpi-strip-item"><small>Due Today</small><strong>${dueToday.length}</strong><span>${fmtDate(today)}</span></div>
+          <div class="kpi-strip-item"><small>In Progress</small><strong>${inProgress.length}</strong><span>Active</span></div>
+          <div class="kpi-strip-item"><small>In Review</small><strong>${inReview.length}</strong><span>Quality gate</span></div>
+          <div class="kpi-strip-item"><small>Corrections Required</small><strong style="color:${revisions.length ? 'var(--red)' : 'inherit'}">${revisions.length}</strong><span>Needs rework</span></div>
+          <div class="kpi-strip-item"><small>Completed</small><strong style="color:var(--green)">${verifiedTasks.length}</strong><span>Verified</span></div>
+        </div>
+        <nav class="page-actions" style="margin-bottom:14px">
+          ${[['all', 'All Tasks'], ['today', 'Today'], ['upcoming', 'Upcoming'], ['completed', 'Completed']].map(([id, lbl]) =>
+            html`<button class="btn btn-sm ${sub === id ? 'btn-primary' : ''}" data-act="exec.subTab" data-agency="${agencyId}" data-user="${userId}" data-sub="${id}">${lbl}</button>`)}
+        </nav>
+        ${card('Task Execution & Proof of Work', filtered.length ? html`<div class="table-wrap"><table class="data-table">
+          <thead><tr><th>Task</th><th>Client / Project</th><th>Priority</th><th>Due Date</th><th>Status</th><th>Submit Proof of Work</th></tr></thead>
+          <tbody>${filtered.map((t) => {
+            const lastEv = evidence.find((e) => e.parent_id === t.id);
+            const fb = lastEv && qaDecisions.find((d) => d.parent_id === lastEv.id);
+            const canSubmit = (t.assignee === userId || t.owner === userId) && ['open', 'rework'].includes(t.state || '');
+            return html`<tr>
+              <td class="strong">${t.title}${fb ? html`<span class="muted small block">Feedback: ${fb.title}</span>` : ''}</td>
+              <td class="small">${clientOf(t.project_id)} · ${projectOf(t.project_id)}</td>
+              <td>${priorityBadge(t)}</td>
+              <td style="white-space:nowrap">${fmtDate(t.due_on)}</td>
+              <td>${statusBadge(t)}</td>
+              <td>${canSubmit ? html`<form data-submit="acct.live" data-agency="${agencyId}" data-id="${t.id}" data-command="submit" class="workspace-form" style="margin:0">
+                <label>Evidence summary<input name="title" required maxlength="300"></label>
+                <label>Attachment<input type="file" name="file" accept="application/pdf,image/png,image/jpeg" required></label>
+                <button class="btn btn-sm btn-primary" type="submit">Submit for Review</button>
+              </form>` : lastEv ? badge('Evidence Submitted', 'green') : '—'}</td>
+            </tr>`;
+          })}</tbody>
+        </table></div>` : empty("You're up to date with today's assignments"))}
+      </div>`,
+    };
+  }
+
+  // 4. CALENDAR
+  if (tab === 'calendar') {
+    const events = visibleTasks.filter((t) => t.due_on).sort((a, b) => a.due_on.localeCompare(b.due_on));
+    return {
+      title: `${agencyName} · Calendar`,
+      page: html`<div class="page">
+        <div class="page-head"><div><h1 style="margin:0">Calendar</h1><p class="muted">Plan your work around deadlines, dependencies and delivery commitments.</p></div></div>
+        ${clientBar}
+        ${card('Deadlines & Milestones', events.length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Due Date</th><th>Task</th><th>Client</th><th>Category</th></tr></thead><tbody>
+          ${events.map((t) => html`<tr><td style="white-space:nowrap">${fmtDate(t.due_on)}</td><td class="strong">${t.title}</td><td>${clientOf(t.project_id)}</td>
+            <td>${t.due_on < today && t.state !== 'approved' ? badge('Overdue Item', 'red') : t.state === 'complete' ? badge('Review Deadline', 'amber') : badge('Execution Task', 'blue')}</td></tr>`)}
+        </tbody></table></div>` : empty('No scheduled deadlines'))}
+      </div>`,
+    };
+  }
+
+  // 5. DELIVERABLES
+  if (tab === 'deliverables') {
+    return {
+      title: `${agencyName} · Deliverables`,
+      page: html`<div class="page">
+        <div class="page-head"><div><h1 style="margin:0">Deliverables</h1><p class="muted">Understand how your execution contributes to client commitments.</p></div></div>
+        ${clientBar}
+        <div class="kpi-strip">
+          <div class="kpi-strip-item"><small>Expected to Date</small><strong>${dueToDate}</strong><span>As of ${fmtDate(today)}</span></div>
+          <div class="kpi-strip-item"><small>Verified</small><strong style="color:var(--green)">${verifiedToDate}</strong><span>Approved delivery</span></div>
+          <div class="kpi-strip-item"><small>Delivery Health</small><strong>${dh.score != null ? `${dh.score}%` : dh.label}</strong><span>${dh.label}</span></div>
+          <div class="kpi-strip-item"><small>Revisions Required</small><strong style="color:${revisions.length ? 'var(--red)' : 'inherit'}">${revisions.length}</strong><span>Corrections needed</span></div>
+        </div>
+        ${card('Deliverable Tracker', allDelivery.length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Deliverable</th><th>Client</th><th style="text-align:right">Qty</th><th>Due Date</th><th>Status</th></tr></thead><tbody>
+          ${allDelivery.map((d) => html`<tr><td class="strong">${d.title}</td><td>${d.clientName}</td><td style="text-align:right">${d.quantity || 1}</td><td>${fmtDate(d.due)}</td><td>${d.verified ? badge('Verified', 'green') : d.due < today ? badge('Delayed', 'red') : badge('In Progress', 'blue')}</td></tr>`)}
+        </tbody></table></div>` : empty('No deliverables scheduled yet'))}
+      </div>`,
+    };
+  }
+
+  // 6. WORKFLOWS
+  if (tab === 'workflows') {
+    const stages = [
+      ['1. Planned', visibleTasks.filter((t) => t.state === 'open' && !t.due_on).length],
+      ['2. In Execution', inProgress.length],
+      ['3. Corrections Required', revisions.length],
+      ['4. Quality Review', inReview.length],
+      ['5. Verified Delivery', verifiedTasks.length],
+    ];
+    return {
+      title: `${agencyName} · Workflows`,
+      page: html`<div class="page">
+        <div class="page-head"><div><h1 style="margin:0">Workflows</h1><p class="muted">Follow a clear execution process from task assignment to verified delivery.</p></div></div>
+        ${clientBar}
+        ${card('Execution Stages', html`<div class="kpi-strip">${stages.map(([lbl, cnt]) => html`<div class="kpi-strip-item"><small>${lbl}</small><strong>${cnt}</strong></div>`)}</div>`)}
+        ${card('Active Workflow Tasks', visibleTasks.length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Task</th><th>Client</th><th>Due Date</th><th>Stage</th></tr></thead><tbody>
+          ${visibleTasks.map((t) => html`<tr><td class="strong">${t.title}</td><td>${clientOf(t.project_id)}</td><td>${fmtDate(t.due_on)}</td><td>${statusBadge(t)}</td></tr>`)}
+        </tbody></table></div>` : empty('No workflow tasks assigned'))}
+      </div>`,
+    };
+  }
+
+  // 7. QUALITY CENTRE
+  if (tab === 'quality') {
+    const pendingReview = isReviewer ? evidence.filter((e) => e.created_by !== userId && e.file_id && !qaDecisions.some((d) => d.parent_id === e.id) && tasks.some((t) => t.id === e.parent_id && t.state === 'complete')) : [];
+    const sub = state.subTab || (isReviewer && pendingReview.length ? 'review' : 'mine');
+    return {
+      title: `${agencyName} · Quality Centre`,
+      page: html`<div class="page">
+        <div class="page-head"><div><h1 style="margin:0">Quality Centre</h1><p class="muted">Improve delivery quality through structured validation, review and approval.</p></div></div>
+        ${clientBar}
+        <div class="kpi-strip">
+          <div class="kpi-strip-item"><small>Submitted for Review</small><strong>${inReview.length}</strong><span>In quality queue</span></div>
+          <div class="kpi-strip-item"><small>Corrections Required</small><strong style="color:${revisions.length ? 'var(--red)' : 'inherit'}">${revisions.length}</strong><span>Revision needed</span></div>
+          ${isReviewer ? html`<div class="kpi-strip-item"><small>Awaiting Your Review</small><strong>${pendingReview.length}</strong><span>Independent QA</span></div>` : ''}
+          <div class="kpi-strip-item"><small>Verified</small><strong style="color:var(--green)">${verifiedTasks.length}</strong><span>Approved</span></div>
+        </div>
+        <nav class="page-actions" style="margin-bottom:14px">
+          <button class="btn btn-sm ${sub === 'mine' ? 'btn-primary' : ''}" data-act="exec.subTab" data-agency="${agencyId}" data-user="${userId}" data-sub="mine">My Submissions</button>
+          ${isReviewer ? html`<button class="btn btn-sm ${sub === 'review' ? 'btn-primary' : ''}" data-act="exec.subTab" data-agency="${agencyId}" data-user="${userId}" data-sub="review">Review Required (${pendingReview.length})</button>` : ''}
+        </nav>
+        ${sub === 'review' && isReviewer ? card('Independent Quality Review', pendingReview.length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Project</th><th>Submission</th><th>Evidence</th><th>Decision</th></tr></thead><tbody>
+          ${pendingReview.map((e) => html`<tr><td class="strong">${projectOf(e.project_id)}</td><td>${e.title}</td>
+            <td><button class="btn btn-sm" type="button" data-act="acct.evidence">Download Evidence</button></td>
+            <td><form data-submit="acct.live" data-agency="${agencyId}" data-id="${e.id}" data-command="review" class="page-actions">
+              <select name="decision" required><option value="">Choose</option><option value="approved">Approve</option><option value="rework">Request Corrections</option></select>
+              <input name="title" placeholder="Feedback note" required maxlength="300">
+              <button class="btn btn-sm btn-primary" type="submit">Save Decision</button>
+            </form></td></tr>`)}
+        </tbody></table></div>` : empty("You're all caught up", 'No submissions awaiting your review.'))
+        : card('My Submissions & Feedback', myTasks.filter((t) => ['complete', 'rework', 'approved'].includes(t.state || '')).length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Task</th><th>Client</th><th>Status</th><th>Reviewer Feedback</th></tr></thead><tbody>
+          ${myTasks.filter((t) => ['complete', 'rework', 'approved'].includes(t.state || '')).map((t) => {
+            const ev = evidence.find((e) => e.parent_id === t.id);
+            const fb = ev && qaDecisions.find((d) => d.parent_id === ev.id);
+            return html`<tr><td class="strong">${t.title}</td><td>${clientOf(t.project_id)}</td><td>${statusBadge(t)}</td><td class="small">${fb ? fb.title : '—'}</td></tr>`;
+          })}
+        </tbody></table></div>` : empty('No submissions yet', 'Quality insights will appear once your submitted work has been reviewed.'))}
+      </div>`,
+    };
+  }
+
+  // 8. DOCUMENTS (Non-commercial only)
+  if (tab === 'documents') {
+    const docs = [
+      ...reports.filter((r) => scopedPids.has(r.project_id)).map((r) => ({ name: r.title, client: clientOf(r.project_id), cat: 'Performance Reports', date: r.period_start })),
+      ...evidence.filter((e) => scopedPids.has(e.project_id)).map((e) => ({ name: e.title, client: clientOf(e.project_id), cat: 'Execution Evidence', date: e.created_at?.slice(0, 10) })),
+    ];
+    return {
+      title: `${agencyName} · Documents`,
+      page: html`<div class="page">
+        <div class="page-head"><div><h1 style="margin:0">Documents</h1><p class="muted">Access briefs, approved strategies, evidence and reports for your assigned work.</p></div></div>
+        ${clientBar}
+        ${card('Execution Document Library', docs.length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Document</th><th>Client</th><th>Category</th><th>Updated On</th></tr></thead><tbody>
+          ${docs.map((d) => html`<tr><td class="strong">${d.name}</td><td>${d.client}</td><td>${badge(d.cat, 'gray')}</td><td>${fmtDate(d.date)}</td></tr>`)}
+        </tbody></table></div>` : empty('No documents available yet'))}
+      </div>`,
+    };
+  }
+
+  // 9. MY PERFORMANCE / TEAM PERFORMANCE
+  if (tab === 'performance') {
+    const onTime = verifiedTasks.filter((t) => !t.due_on || (t.updated_at && t.updated_at.slice(0, 10) <= t.due_on)).length;
+    const onTimePct = verifiedTasks.length ? Math.round((onTime / verifiedTasks.length) * 100) : 100;
+    return {
+      title: `${agencyName} · ${isLead ? 'Team Performance' : 'My Performance'}`,
+      page: html`<div class="page">
+        <div class="page-head"><div><h1 style="margin:0">${isLead ? 'Team Performance' : 'My Performance'}</h1><p class="muted">Understand execution contribution, quality consistency and delivery blockers.</p></div></div>
+        ${clientBar}
+        <div class="kpi-strip">
+          <div class="kpi-strip-item"><small>Assigned Tasks</small><strong>${visibleTasks.length}</strong><span>In view</span></div>
+          <div class="kpi-strip-item"><small>Verified Delivery</small><strong style="color:var(--green)">${verifiedTasks.length}</strong><span>Completed &amp; approved</span></div>
+          <div class="kpi-strip-item"><small>On-Time Completion</small><strong>${onTimePct}%</strong><span>Within due date</span></div>
+          <div class="kpi-strip-item"><small>First-Pass Quality</small><strong>${firstPassPct}%</strong><span>Approved without rework</span></div>
+          <div class="kpi-strip-item"><small>External Blockers</small><strong>${allDeps.filter((d) => d.state !== 'approved').length}</strong><span>Client / external dependencies</span></div>
+        </div>
+        ${card('Dependency & Blocker Attribution', html`<p class="muted small">Client-side dependencies and external approvals are tracked separately from internal execution delays.</p>`)}
+      </div>`,
+    };
+  }
+
+  // 10. ASK SUTRAM
+  if (tab === 'ask') {
+    const v = scopedViews[0]?.view;
+    const answer = state.question && v ? askWorkspace(v, state.question) : '';
+    return {
+      title: `${agencyName} · Ask Sutram`,
+      page: html`<div class="page">
+        <div class="page-head"><div><h1 style="margin:0">How can I help you execute better today?</h1><p class="muted">Permission-controlled execution intelligence for your assigned clients and tasks.</p></div></div>
+        ${clientBar}
+        ${card('Ask Sutram', html`
+          <form class="workspace-form" data-submit="exec.ask" data-agency="${agencyId}" data-user="${userId}">
+            <label>Question<input name="question" type="text" required placeholder="e.g., Which of my tasks are overdue? What deliverables are due this week?" value="${state.question || ''}"></label>
+            <button class="btn btn-primary" type="submit">Ask Sutram</button>
+          </form>
+          ${answer ? html`<div style="margin-top:12px;padding:14px;border-left:3px solid var(--red);background:var(--bg);border-radius:6px;white-space:pre-line">${answer}</div>` : ''}
+          <div class="page-actions" style="margin-top:14px">
+            <span class="badge badge-gray">What tasks should I prioritize today?</span>
+            <span class="badge badge-gray">Which of my tasks are overdue?</span>
+            <span class="badge badge-gray">Which dependencies are blocking my work?</span>
+          </div>
+        `)}
+      </div>`,
+    };
+  }
+
+  // 11. SETTINGS
+  return {
+    title: `${agencyName} · Settings`,
+    page: html`<div class="page">
+      <div class="page-head"><div><h1 style="margin:0">Settings</h1><p class="muted">Manage your profile, preferences and workspace experience.</p></div></div>
+      ${card('My Profile & Access Summary', html`<div class="table-wrap"><table class="data-table"><tbody>
+        <tr><th scope="row">Name</th><td class="strong">${userName}</td></tr>
+        <tr><th scope="row">Email</th><td>${userEmail}</td></tr>
+        <tr><th scope="row">Agency</th><td>${agencyName}</td></tr>
+        <tr><th scope="row">Department / Role</th><td>${department || 'Execution'} · ${badge(role, 'blue')}</td></tr>
+        <tr><th scope="row">Assigned Clients</th><td>${clients.map((c) => c.name).join(', ') || 'None'}</td></tr>
+      </tbody></table></div>`)}
+      ${card('Appearance & Security', html`<div class="page-actions">
+        <button class="btn" data-act="acct.theme">Toggle Light / Dark Mode</button>
+        <a class="btn" href="#/account">My Access</a>
+        <button class="btn" data-act="acct.signout">Sign Out</button>
+      </div>`)}
+    </div>`,
+  };
+}

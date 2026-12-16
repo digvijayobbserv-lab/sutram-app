@@ -61,7 +61,7 @@ export function checkBusiness(p:SitePage){
 }
 const categories=[/about|our-company|who-we-are/,/contact|locations/,/faq|frequently-asked/,/privacy/,/terms|legal/,/industries|sectors/,/services\/?$|solutions\/?$/,/seo|marketing|service|solutions|products/,/portfolio|case-stud/,/company|our-story|our-team/];
 export const issue=(e:any)=>{
- if(e instanceof WebsiteError)return e.message;
+ if(e instanceof WebsiteError||e?.name==='ResearchError')return e.message;
  if(/certificate|cert_|tls|ssl|self.signed/i.test(e.code+' '+e.message))return 'The HTTPS certificate could not be verified.';
  if(/resolve|address/.test(e.message))return 'The domain did not resolve to a safe public address.';
  if(/redirect/.test(e.message))return 'Too many redirects. Check the final website address.';
@@ -79,7 +79,7 @@ export async function crawl(site:URL,progress=(stage:number)=>{},manual=false,fe
  const policy=(url:URL)=>policies.get(url.origin);
  async function get(target:URL,kind:'robots'|'html'|'xml'|'logo'){
    const seen=new Set<string>();
-   const max=Math.min(kind==='html'?800000:kind==='logo'?95000:250000,4500000-bytes-reserved);
+   const max=Math.min(kind==='html'?3000000:kind==='logo'?95000:250000,8000000-bytes-reserved);
    if(max<=0||blocked)throw new WebsiteError('Research budget reached.');
    const deadline=AbortSignal.any([signal,AbortSignal.timeout(12500)]);
    const check=(next:URL)=>{

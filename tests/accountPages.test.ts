@@ -105,7 +105,7 @@ test('Employee Master escapes imported names and offers invitations only for unl
   assert.doesNotMatch(page, /<script>alert/);
   assert.equal((page.match(/data-act="acct.inviteEmployee" data-agency="[^"]+" data-id="e1"/g) || []).length, 1);
   assert.doesNotMatch(page, /data-id="e2"/);
-  assert.match(page, /Import only fictional test records/);
+  assert.doesNotMatch(page, /Import only fictional test records/);
 });
 
 test('a non-admin employee cannot open agency administration, and nobody but the owner sees Agency Master', async () => {
@@ -137,7 +137,7 @@ test('"Forgot password?" opens the reset form in place and never navigates to an
   }
 });
 
-test('bulk import shows the target agency, record count and staging status, and needs the agency name typed', async () => {
+test('bulk import shows the clean preview table and import action without extra staging prompts', async () => {
   auth.configureAuth({ mode: 'production', supabaseUrl: 'https://ref.supabase.co', anonKey: 'anon', environment: 'staging' });
   signInAs(adminMe);
   render('account');
@@ -148,13 +148,10 @@ test('bulk import shows the target agency, record count and staging status, and 
     rows: [1, 2, 3].map((n) => ({ name: `Test Employee ${n}`, department: 'SEO', designation: 'Executive', workEmail: `t${n}@example.com`, employeeCode: `TEST-00${n}`, sourceKey: `test-00${n}` })),
   };
   const page = render(`agency/${AGENCY}/employees`);
-  assert.match(page, /Confirm this import/);
-  assert.match(page, new RegExp(`Target agency:</strong> ${adminMe.agencies[0].agencyName}`));
-  assert.match(page, new RegExp(AGENCY));
-  assert.match(page, /Employee records:<\/strong> 3/);
-  assert.match(page, /STAGING, for testing only/);
-  assert.match(page, /name="confirmAgency"/);
-  assert.match(page, /are test records only/);
+  assert.match(page, /3<\/strong> row\(s\) ready from sample-test-employees\.csv/);
+  assert.match(page, /Import 3 row\(s\)/);
+  assert.doesNotMatch(page, /name="confirmAgency"/);
+  assert.doesNotMatch(page, /STAGING, for testing only/);
   ui.view[`acct-import-${AGENCY}`] = null;
 });
 

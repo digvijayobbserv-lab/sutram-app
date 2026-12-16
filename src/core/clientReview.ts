@@ -2,7 +2,7 @@
 export function websiteFields(result:any){
  const p=result.profile;
  return {name:p.companyName.value||'',industry:p.industry.value||'',business:p.overview.value||'',
-   offers:p.productsServices.value?.join(', ')||'',country:p.business.facts.country.values[0]||''};
+   offers:p.productsServices.value?.join(', ')||p.business?.facts?.targets?.values?.join(', ')||'',country:p.business.facts.country.values[0]||''};
 }
 export function contractFields(result:any){
  const f=result.facts;
@@ -26,9 +26,10 @@ export function reviewedItems(lines:Line[]){
  });
 }
 export function hundredths(raw:string){
- if(raw==='')return null;
- if(!/^\d+(\.\d{1,2})?$/.test(raw))throw Error('Use positive amounts with at most two decimal places.');
- const [whole,part='']=raw.split('.');
+ const clean=String(raw||'').trim().replace(/,/g,'').replace(/\s*%$/,'');
+ if(clean==='')return null;
+ if(!/^\d+(\.\d{1,2})?$/.test(clean))throw Error('Use positive amounts with at most two decimal places.');
+ const [whole,part='']=clean.split('.');
  const value=Number(whole+part.padEnd(2,'0'));
  if(!Number.isSafeInteger(value))throw Error('Amount exceeds the supported range.');
  return String(value);

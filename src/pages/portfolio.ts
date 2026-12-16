@@ -1,5 +1,7 @@
 import {html} from '../ui/html.ts';
-import {card,empty,alertBox,field,select} from '../ui/components.ts';
+import {card,empty,alertBox,field,select,badge,kpi,progress} from '../ui/components.ts';
+import {donut,hbars,barChart,C} from '../ui/charts.ts';
+import {icon} from '../ui/icons.ts';
 import {actions,viewState,rerender} from '../app/core.ts';
 import {accountApi} from '../data/authClient.ts';
 import {operationalRepository} from '../data/operations.ts';
@@ -9,7 +11,7 @@ import {summarize} from '../core/portfolioMetrics.ts';
 
 type Row=Record<string,any>;
 const root=(a:string)=>'agency:'+a+':operations:portfolio';
-const filters=(a:string)=>viewState(root(a)+':filter',{period:'current',from:'',to:'',search:'',status:'',client:'',employee:'',department:''});
+const filters=(a:string)=>viewState(root(a)+':filter',{period:'90d',from:'',to:'',search:'',status:'',client:'',employee:'',department:'',wfView:'board'});
 actions({
  'portfolio.export':el=>{
    const rows=Array.from(el.closest('[data-pulse]')!.querySelectorAll('tr'),tr=>Array.from(tr.cells,c=>c.textContent));
@@ -29,6 +31,17 @@ actions({
  'portfolio.filter':el=>{
  const f=filters(el.dataset.agency!);
  Object.assign(f,Object.fromEntries(new FormData(el as HTMLFormElement)));rerender();
+},
+ 'portfolio.select':el=>{
+ const form=el.closest('form') as HTMLFormElement;
+ const f=filters(form.dataset.agency!);
+ Object.assign(f,Object.fromEntries(new FormData(form)));rerender();
+},
+ 'portfolio.pickClient':el=>{
+ filters(el.dataset.agency!).client=el.dataset.client||'';rerender();
+},
+ 'portfolio.wfView':el=>{
+ filters(el.dataset.agency!).wfView=el.dataset.view||'board';rerender();
 }});
 
 async function load(a:string){
@@ -49,25 +62,71 @@ async function load(a:string){
  return {clients:clients.clients,projects,team:team.employees};
 }
 const metrics=(rows:any[][])=>html`<div class="cx-metrics">${rows.map(([label,value])=>html`<div><small>${label}</small><strong>${value}</strong></div>`)}</div>`;
+const ownerLabel=(t:Row,staff:Row[],team:Row[])=>{
+ const hit=staff.find(s=>s.user===t.owner)||team.find(s=>s.user_id===t.owner);
+ return hit?`${hit.name}${hit.department?` · ${hit.department}`:''}`:'Unassigned';
+};
+const fmtDate=(d?:string)=>{
+ if(!d||!/^\d{4}-\d{2}-\d{2}/.test(d))return d||'—';
+ const dt=new Date(d.slice(0,10)+'T00:00:00Z');
+ return Number.isNaN(dt.getTime())?d:dt.toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric',timeZone:'UTC'});
+};
+const taskBadge=(t:Row,today:string)=>{
+ if(t.state==='approved')return badge('Approved','green');
+ if(t.state==='complete')return badge('Awaiting Quality Review','sky');
+ if(t.state==='rework')return badge('Revision Required','red');
+ if(t.due&&t.due<today)return badge('Overdue','red');
+ if(t.ready===false)return badge('Blocked by Dependency','amber');
+ return badge('In Progress','gray');
+};
+const taskDep=(t:Row,delivery:Row[])=>{
+ if(t.kind==='dependency')return badge('Client / External','amber');
+ if(t.state==='complete')return badge('Quality Review','sky');
+ if(t.state==='rework')return badge('Revision Required','red');
+ if(t.ready===false)return badge('Prerequisite','amber');
+ if(delivery.some(d=>d.task===t.id&&d.verified&&!d.accepted))return badge('Client Approval','amber');
+ return '—';
+};
+const taskTable=(rows:Row[],staff:Row[],team:Row[],delivery:Row[],today:string,withProject=false)=>rows.length
+ ?html`<div class="table-wrap"><table class="data-table"><thead><tr>${withProject?html`<th>Project</th>`:''}<th>Task / Deliverable</th><th>Owner (Aligned)</th><th>QA / Stage</th><th>Due Date</th><th>Status</th><th>Dependency / Evidence</th></tr></thead><tbody>
+ ${rows.map(t=>{
+   const del=delivery.find(d=>d.task===t.id);
+   const qaStage=t.state==='approved'?'AI + Human QA Approved':t.state==='complete'?'Awaiting Quality Review':t.state==='rework'?'Revision Required':'Execution / Prep';
+   const ev=del?.proof||del?.candidate?badge('Evidence Linked','green'):del?.verified?badge('Verified '+fmtDate(del.verified),'green'):taskDep(t,delivery);
+   return html`<tr>${withProject?html`<td>${t.project||'—'}</td>`:''}<td class="strong">${t.title}${t.frequency?html`<span class="muted small block">${t.frequency}${t.effort?` · ${t.effort} min`:''}</span>`:''}</td><td>${ownerLabel(t,staff,team)}</td><td class="small">${qaStage}</td><td style="white-space:nowrap">${fmtDate(t.due)}</td><td>${taskBadge(t,today)}</td><td>${ev}</td></tr>`;
+ })}
+ </tbody></table></div>`:empty('No tasks in this view','Tasks appear here once a project scope is approved and scheduled.');
 export function portfolio(a:string,resource:any,tab:string,clientId='',part='Overview'){
  const res=resource(root(a),()=>load(a));
  if(!res.data)return res.error?alertBox('error','The authorized portfolio could not be loaded.'):html`<p role="status">Loading portfolio…</p>`;
  const {clients,projects,team}=res.data as {clients:Row[];projects:Row[];team:Row[]};
  const today=projects.find(p=>p.view)?.view.today||new Date().toISOString().slice(0,10);
  const f=filters(a),month=today.slice(0,8)+'01';
- const from=f.period==='custom'?f.from:f.period==='week'?new Date(Date.parse(today)-6*86400000).toISOString().slice(0,10):month;
+ const from=f.period==='custom'?f.from:f.period==='90d'?new Date(Date.parse(today)-89*86400000).toISOString().slice(0,10):f.period==='week'?new Date(Date.parse(today)-6*86400000).toISOString().slice(0,10):month;
  const to=f.period==='custom'?f.to:f.period==='month'?new Date(Date.UTC(+today.slice(0,4),+today.slice(5,7),0)).toISOString().slice(0,10):today;
  const base='#/agency/'+a+'/clients';
- const filter=html`<form class="cx-filter" data-agency="${a}" data-submit="portfolio.filter">
- ${select({name:'period',label:'Period',value:f.period,options:[['current','Month to date'],['week','Last 7 days'],['month','Calendar month'],['custom','Custom dates']]})}
- ${field({name:'from',label:'Custom start',type:'date',value:f.from})}${field({name:'to',label:'Custom end',type:'date',value:f.to})}
+ const selectedId=clientId||f.client;
+ const selectedClient=clients.find(c=>c.id===selectedId);
+ const filter=html`<section class="card" style="margin-bottom:16px"><div class="card-body" style="padding:12px 16px">
+ <form class="cx-filter" data-agency="${a}" data-submit="portfolio.filter" data-change="portfolio.select" style="margin:0;align-items:flex-end">
+ ${!clientId?select({name:'client',label:'Client',value:f.client,options:[['','All clients ('+clients.length+')'],...clients.map(c=>[c.id,c.name])]}):''}
+ ${select({name:'period',label:'Period',value:f.period,options:[['90d','Last 90 days'],['current','Month to date'],['week','Last 7 days'],['month','Calendar month'],['custom','Custom dates']]})}
+ ${f.period==='custom'?html`${field({name:'from',label:'Custom start',type:'date',value:f.from})}${field({name:'to',label:'Custom end',type:'date',value:f.to})}`:''}
  ${tab==='clients'&&!clientId?html`${field({name:'search',label:'Search clients',value:f.search})}${select({name:'status',label:'Status',value:f.status,options:[['','All'],['Active','Active'],['Inactive','Inactive']]})}`:''}
- ${tab==='reports'?html`${select({name:'client',label:'Client',value:f.client,options:[['','All clients'],...clients.map(c=>[c.id,c.name])]})}
+ ${tab==='reports'?html`
  ${select({name:'department',label:'Delivery department',value:f.department,options:[['','All departments'],...Array.from(new Set(team.map(t=>t.department).filter(Boolean)),d=>[d,d])]})}
  ${select({name:'employee',label:'Delivery employee',value:f.employee,options:[['','All employees'],...team.filter(t=>t.user_id).map(t=>[t.user_id,t.name])]})}`:''}
- <button class="btn">Apply</button><button type="button" class="btn" data-act="acct.refresh" data-prefix="agency:${a}:">Refresh</button></form>`;
+ <div class="page-actions" style="margin:0">
+   ${f.period==='custom'?html`<button class="btn btn-primary">Apply</button>`:''}
+   <button type="button" class="btn" data-act="acct.refresh" data-prefix="agency:${a}:">${icon('refresh',14)} Refresh</button>
+   ${!clientId&&selectedClient?html`<a class="btn btn-primary" href="${base}/${selectedClient.id}">Open Client 360</a>
+   <button type="button" class="btn" data-act="portfolio.pickClient" data-agency="${a}" data-client="">All clients</button>`:''}
+ </div></form>
+ ${!clientId&&selectedClient?html`<div style="margin-top:8px;display:flex;align-items:center;gap:8px"><span class="muted small">Showing data for:</span>${badge(selectedClient.name,'blue')}<span class="muted small">${selectedClient.industry||selectedClient.website||''}</span></div>`:''}
+ </div></section>`;
  if(!from||!to||from>to)return html`${filter}${alertBox('error','Choose a valid start and end date.')}`;
  const active=projects.filter(p=>p.view);
+ const activeScoped=active.filter(p=>!selectedClient||p.client_id===selectedClient.id);
  const staff=Array.from(new Map(active.flatMap(p=>p.view.staff||[]).map(s=>[s.id,s] as const)).values());
  if(tab==='calendar'){
    const scheduled=staff.filter(s=>s.minutes!=null);
@@ -76,73 +135,255 @@ export function portfolio(a:string,resource:any,tab:string,clientId='',part='Ove
    ${field({name:'first_day',label:'From',type:'date',required:true,value:today})}
    ${field({name:'last_day',label:'Through',type:'date',required:true,value:today})}
    ${select({name:'fraction',label:'Leave',options:[['full','Full day'],['half','Half day']]})}
-   <button class="btn btn-primary">Record leave</button><output role="status"></output></form>`:empty('No scheduled staff','Assign staff and configure their working hours first.')}
-   <button class="btn" data-act="acct.refresh" data-prefix="agency:${a}:">Refresh</button>
-   ${staff.map(s=>html`<p>${s.name} · ${s.free==null?'Schedule unavailable':s.free+' minutes free today across all projects'}</p>`)}`)}`;
+   <button class="btn btn-primary">Record leave</button><output role="status"></output></form>`:empty('Configure team working hours','Configure team working hours to start planning your schedule.')}
+   <div style="margin:12px 0"><button class="btn" data-act="acct.refresh" data-prefix="agency:${a}:">Refresh</button></div>
+   ${staff.length?html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Employee</th><th>Department</th><th>Free Today</th><th>Status</th></tr></thead><tbody>
+   ${staff.map(s=>html`<tr><td class="strong">${s.name}</td><td>${s.department||'—'}</td><td>${s.free==null?'Unavailable':`${s.free} min`}</td><td>${s.free==null?badge('Schedule unavailable','gray'):s.free>0?badge('Available','green'):badge('Full / Leave','amber')}</td></tr>`)}
+   </tbody></table></div>`:''}`)}`;
  }
  if(tab==='workflows'||tab==='qa-centre'){
-   const queue=active.flatMap(p=>(p.view.work||[]).filter(t=>tab==='workflows'||t.kind==='task'&&['complete','rework'].includes(t.state)).map(t=>({...t,project:p.name})));
-   return card(tab==='workflows'?'Project workflow':'Evidence review and rework',html`${queue.length?queue.map(t=>html`<p>${t.project} · ${t.title} · ${t.due||'No deadline'} · ${t.state==='complete'?'Awaiting QA':t.state} ${t.frequency||''} ${t.ready===false&&t.state==='open'?'Blocked':''}</p>`):'No matching work.'}`);
+   const queue=activeScoped.flatMap(p=>(p.view.work||[]).filter((t:Row)=>tab==='workflows'||(t.kind==='task'&&['complete','rework'].includes(t.state))).map((t:Row)=>({...t,project:p.name})));
+   const allDelivery=activeScoped.flatMap(p=>p.view.delivery||[]);
+   if(tab==='qa-centre'){
+     const awaiting=queue.filter(t=>t.state==='complete');
+     const rev=queue.filter(t=>t.state==='rework');
+     return html`${filter}
+     <div class="kpi-strip">
+       <div class="kpi-strip-item"><small>Awaiting Quality Review</small><strong>${awaiting.length}</strong><span>Pending human gate</span></div>
+       <div class="kpi-strip-item"><small>Revision Required</small><strong style="color:var(--red)">${rev.length}</strong><span>Returned to owner</span></div>
+       <div class="kpi-strip-item"><small>Awaiting Client Approval</small><strong>${allDelivery.filter(d=>d.verified&&!d.accepted).length}</strong><span>Post-QA sign-off</span></div>
+       <div class="kpi-strip-item"><small>Verified Delivered</small><strong>${allDelivery.filter(d=>d.verified).length}</strong><span>Total verified units</span></div>
+     </div>
+     ${card('Quality Centre · Action Required',queue.length?taskTable(queue,staff,team,allDelivery,today,true):empty('You\'re up to date','New submissions will appear here when they require your review.'))}`;
+   }
+   const cols=[
+     {title:'In Progress',items:queue.filter(t=>t.kind==='task'&&t.state==='open'&&t.ready!==false)},
+     {title:'Blocked by Dependency',items:queue.filter(t=>t.kind==='dependency'||(t.kind==='task'&&t.state==='open'&&t.ready===false))},
+     {title:'Awaiting Quality Review',items:queue.filter(t=>t.kind==='task'&&t.state==='complete')},
+     {title:'Revision Required',items:queue.filter(t=>t.kind==='task'&&t.state==='rework')},
+     {title:'Approved',items:queue.filter(t=>t.kind==='task'&&t.state==='approved')},
+   ];
+   const clientApprovals=allDelivery.filter(d=>d.verified&&!d.accepted).length;
+   const stages=[
+     ['1. Scope & Setup',activeScoped.length,'navy'],
+     ['2. In Execution',cols[0].items.length,'blue'],
+     ['3. Blocked / Deps',cols[1].items.length,'amber'],
+     ['4. AI & Human QA',cols[2].items.length,'sky'],
+     ['5. Rework Loop',cols[3].items.length,'red'],
+     ['6. Client Approval',clientApprovals,'amber'],
+     ['7. Verified Delivery',cols[4].items.length,'green'],
+   ] as const;
+   const viewBtn=(id:string,lbl:string)=>html`<button type="button" class="btn btn-sm ${f.wfView===id?'btn-primary':''}" data-act="portfolio.wfView" data-agency="${a}" data-view="${id}">${lbl}</button>`;
+   const optimizeCard=card('SutraOptimize AI · Bottleneck & QA Audit',html`<div class="kpi-grid">
+     ${kpi('Overdue',queue.filter(t=>t.due&&t.due<today&&t.state!=='approved').length,{tone:'red'})}
+     ${kpi('Rework Loop',cols[3].items.length,{tone:cols[3].items.length?'red':'green'})}
+     ${kpi('Blocked / Deps',cols[1].items.length,{tone:cols[1].items.length?'amber':'green'})}
+     ${kpi('Awaiting Client',clientApprovals,{tone:clientApprovals?'amber':'green'})}
+   </div>`,{actions:html`<div class="page-actions">${viewBtn('board','Pipeline & Kanban')}${viewBtn('list','List')}${viewBtn('calendar','Calendar')}${viewBtn('timeline','Timeline')}</div>`});
+   const byDate=Array.from(queue.reduce((map,t)=>{const d=t.due||'Unscheduled';if(!map.has(d))map.set(d,[]);map.get(d)!.push(t);return map;},new Map<string,Row[]>())).sort(([x],[y])=>x.localeCompare(y));
+   const calView=card('Workflow Calendar',byDate.length?html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Due Date</th><th>Scheduled Tasks</th></tr></thead><tbody>
+     ${byDate.map(([d,items])=>html`<tr><td class="strong" style="white-space:nowrap">${d}</td><td>${items.map(t=>html`<div style="margin:4px 0">${taskBadge(t,today)} <strong>${t.title}</strong> <span class="muted small">· ${t.project} · ${ownerLabel(t,staff,team)}</span></div>`)}</td></tr>`)}
+   </tbody></table></div>`:empty('No scheduled tasks'));
+   const tlView=card('Workflow Timeline',queue.length?html`<div class="list">${queue.slice().sort((a,b)=>(a.due||'9999').localeCompare(b.due||'9999')).map(t=>html`<div class="list-row"><span class="mono small">${t.due||'—'}</span><span class="list-main"><strong>${t.title}</strong><span class="muted small"> · ${t.project} · ${ownerLabel(t,staff,team)}</span></span>${taskBadge(t,today)}</div>`)}</div>`:empty('No timeline tasks'),{pad:false});
+   return html`${filter}${optimizeCard}
+   ${f.wfView==='list'?card('All workflow tasks & dependencies',taskTable(queue,staff,team,allDelivery,today,true))
+     :f.wfView==='calendar'?calView
+     :f.wfView==='timeline'?tlView
+     :html`${card('Opositive WorkOS · Client Lifecycle Pipeline',html`<div class="cx-metrics">${stages.map(([lbl,cnt])=>html`<div><small>${lbl}</small><strong>${cnt}</strong></div>`)}</div>`)}
+   ${card('Workflow Board (Kanban)',html`<div class="kanban" style="grid-template-columns:repeat(5,minmax(210px,1fr))">${cols.map(col=>html`<div style="background:var(--gray-50,#f8fafc);border:1px solid var(--border,#e5e7eb);border-radius:10px;padding:10px">
+     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><strong class="small">${col.title}</strong>${badge(String(col.items.length),col.title==='Approved'?'green':col.title==='Rework Required'?'red':col.title==='Awaiting QA'?'sky':'gray')}</div>
+     <div class="kb-list" style="padding:0">${col.items.length?col.items.slice(0,12).map(t=>html`<div style="background:var(--surface,#fff);border:1px solid var(--border,#e5e7eb);border-radius:8px;padding:10px">
+       <div class="strong small" style="margin-bottom:4px">${t.title}</div>
+       <div class="muted small">${t.project}</div>
+       <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;gap:4px;flex-wrap:wrap"><span class="small muted">${ownerLabel(t,staff,team)}</span>${t.due?badge(t.due,t.due<today&&t.state!=='approved'?'red':'gray'):''}</div>
+     </div>`):html`<p class="muted small">Empty</p>`}</div></div>`)}</div>`,{pad:false})}
+   ${card('All workflow tasks & dependencies',taskTable(queue,staff,team,allDelivery,today,true))}`}`;
  }
  if(tab==='reports'){
    const list=active.filter(p=>!f.client||p.client_id===f.client);
    const match=(t:Row)=>(!f.employee||t.owner===f.employee)&&(!f.department||team.some(s=>s.user_id===t.owner&&s.department===f.department));
    const work=list.flatMap(p=>p.view.work||[]).filter(match);
    const delivery=list.flatMap(p=>p.view.delivery||[]).filter(d=>!(f.department||f.employee)||work.some(t=>t.id===d.task));
-   const report=(title:string,rows:any[][])=>card(title,html`<div data-pulse><button class="btn" data-act="portfolio.export">Export CSV</button>
-    <table><tbody><tr><th>${title}</th><td>${from} through ${to}</td></tr>${rows.map(([k,v])=>html`<tr><th scope="row">${k}</th><td>${v}</td></tr>`)}</tbody></table></div>`);
-   const agency=clients.filter(c=>!f.client||c.id===f.client).flatMap(c=>{
+   const filteredClients=clients.filter(c=>!f.client||c.id===f.client);
+   const healthClass=(exp:number,ver:number)=>{
+     if(!exp)return {label:'Not Yet Due',tone:'gray',score:null as number|null};
+     const s=Math.round((ver/exp)*100);
+     if(s>=100)return {label:'Target Achieved',tone:'green',score:s};
+     if(s>=80)return {label:'On Track',tone:'green',score:s};
+     if(s>=50)return {label:'Needs Attention',tone:'amber',score:s};
+     return {label:'Critical Risk',tone:'red',score:s};
+   };
+   const agencyRows=filteredClients.map(c=>{
      const x=summarize(list.filter(p=>p.client_id===c.id),from,to,today);
-     return [[c.name,!x.active.length?'No active project':x.late.length?'At Risk':x.approvals.length?'Needs Attention':'On Track'],
-     [c.name+' · Verified / due',x.period.verified+' / '+x.period.contracted],...x.totals.map(([k,v])=>[c.name+' · '+k,v]),
-     [c.name+' · Next review',x.late.length?'Review overdue tasks':x.approvals.length?'Follow up on approvals':'No overdue tasks or pending approvals in scope']];
+     const h=x.active.length?healthClass(x.period.contracted,x.period.verified):{label:'Insufficient Data',tone:'gray',score:null as number|null};
+     const pct=h.score??0;
+     const fin=x.totals.map(([k,v])=>`${k}: ${v}`).join(' · ')||'—';
+     const next=x.late.length?'Review overdue tasks':x.approvals.length?'Follow up on approvals':'On schedule';
+     return {c,x,h,pct,fin,next};
    });
-   return html`${filter}<p>Active projects · Delivery by due date and current QA status. Employee and department filters apply to Delivery Pulse only.</p>
-   ${report('Agency Pulse',agency.length?agency:[['Clients',0]])}
-   ${report('Delivery Pulse',[...deliveryPulse(work,delivery,from,to),...staff.filter(s=>match({owner:s.user})&&list.some(p=>p.view.staff?.some(t=>t.id===s.id))).map(s=>[s.name+' · '+s.department+' · free today across projects',s.free==null?'Unavailable':s.free+' min'])])}`;
+   const pulseRows=deliveryPulse(work,delivery,from,to);
+   const staffRows=staff.filter(s=>match({owner:s.user})&&list.some(p=>p.view.staff?.some(t=>t.id===s.id)));
+   return html`${filter}<p class="muted small" style="margin:8px 0 14px">Reporting period: ${fmtDate(from)} – ${fmtDate(to)}. Delivery Health Score = Actual Verified Delivery to Date ÷ Expected Delivery to Date × 100.</p>
+   ${card('Report 01 · Agency Performance & Client Delivery Health',html`<div data-pulse><div class="page-actions" style="margin-bottom:12px"><button class="btn" data-act="portfolio.export">Export CSV</button></div>
+    <div class="table-wrap"><table class="data-table"><thead><tr><th>Client</th><th>Services</th><th>Expected to Date</th><th>Verified to Date</th><th>Delivery Health</th><th>Overdue / Approvals</th><th>Finance Summary</th><th>Next Action</th></tr></thead><tbody>
+    ${agencyRows.length?agencyRows.map(({c,x,h,pct,fin,next})=>html`<tr><td class="strong"><a class="link" href="${base}/${c.id}">${c.name}</a></td><td class="small">${x.services.join(', ')||'—'}</td><td style="text-align:right">${x.period.contracted}</td><td style="text-align:right">${x.period.verified}</td><td><div style="min-width:140px">${badge(h.score==null?h.label:`${h.score}% · ${h.label}`,h.tone)}${h.score!=null?progress(Math.min(pct,100),{tone:pct>=80?'green':pct>=50?'amber':'red',size:'sm'}):''}</div></td><td class="small">${x.late.length} overdue · ${x.approvals.length} approvals</td><td class="small">${fin}</td><td class="small">${next}</td></tr>`):html`<tr><td colspan="8">No clients in scope (0)</td></tr>`}
+    </tbody></table></div></div>`)}
+   ${card('Report 02 · Department & Delivery Performance',html`<div data-pulse><div class="page-actions" style="margin-bottom:12px"><button class="btn" data-act="portfolio.export">Export CSV</button></div>
+    <div class="kpi-strip">${pulseRows.map(([k,v])=>html`<div class="kpi-strip-item"><small>${k}</small><strong>${v}</strong></div>`)}</div>
+    ${staffRows.length?html`<h4 style="margin:16px 0 8px">Team Capacity Across Selected Projects</h4><div class="table-wrap"><table class="data-table"><thead><tr><th>Employee</th><th>Department</th><th style="text-align:right">Free Today</th><th>Status</th></tr></thead><tbody>
+    ${staffRows.map(s=>html`<tr><td class="strong">${s.name}</td><td>${s.department||'—'}</td><td style="text-align:right">${s.free==null?'Unavailable':`${s.free} min`}</td><td>${s.free==null?badge('Unavailable','gray'):s.free>0?badge('Available','green'):badge('Full / Leave','amber')}</td></tr>`)}
+    </tbody></table></div>`:''}</div>`)}`;
  }
  const client=clients.find(c=>c.id===clientId);
  if(clientId&&!client)return alertBox('error','Client unavailable.');
- const scoped=client?projects.filter(p=>p.client_id===client.id):projects;
+ const scoped=selectedClient?projects.filter(p=>p.client_id===selectedClient.id):projects;
  const m=summarize(scoped,from,to,today);
- const overview=html`${metrics([...(client?[]:[['Active clients',clients.filter(c=>c.status==='Active').length],['Team members',team.length]]),
- ['Active projects',m.active.length],['Pending tasks',m.tasks.length],['Overdue',m.late.length],['Planned effort',m.tasks.some(t=>t.effort==null)?'Unavailable':m.tasks.reduce((n,t)=>n+t.effort,0)+' min'],
- ['Verified / due',m.period.verified+' / '+m.period.contracted],['Awaiting acceptance',m.approvals.length],['Open opportunities',m.pipeline.length],...m.totals])}
- <p class="small muted">Tasks and delivery by due date · Invoices by issue date · Other totals reflect current records.</p>`;
- const projectList=html`${scoped.length?scoped.map(p=>html`<div class="cx-line"><strong>${p.name}</strong><span>${p.status} ${p.view?.work?.some(t=>t.kind==='task'&&t.due&&t.due<today&&!['approved','cancelled'].includes(t.state))?'· At risk':''}</span>
- <a href="#/agency/${a}/projects" class="link" data-act="portfolio.scope" data-id="${a}/${p.id}">Review scope</a></div>`):empty('No projects yet','Start with a client and save a project draft.') }`;
- const growth=()=>m.pipeline.length?m.pipeline.map(g=>html`<p>${g.target_service} · ${g.state}</p><details><summary>Evidence</summary>${g.finding} · ${g.source}</details>`):empty('No documented opportunities');
- if(tab==='growth')return card('Growth opportunities',html`${growth()}`);
- if(tab==='overview')return html`${filter}${overview}${card('Project health',projectList)}`;
+ const delivPct=m.period.contracted?Math.round((m.period.verified/m.period.contracted)*100):0;
+ const overview=html`<div class="kpi-strip">
+   ${client?'':html`<div class="kpi-strip-item"><small>Active Clients</small><strong>${clients.filter(c=>c.status==='Active').length}</strong><span>${team.length} team members</span></div>`}
+   <div class="kpi-strip-item"><small>Active Projects</small><strong>${m.active.length}</strong><span>${scoped.length} total</span></div>
+   <div class="kpi-strip-item"><small>Verified Delivery</small><strong>${delivPct}%</strong><span>${m.period.verified} / ${m.period.contracted} units</span></div>
+   <div class="kpi-strip-item"><small>Overdue Work</small><strong style="color:${m.late.length?'var(--red)':'inherit'}">${m.late.length}</strong><span>${m.tasks.length} open tasks</span></div>
+   <div class="kpi-strip-item"><small>Client Approvals</small><strong>${m.approvals.length}</strong><span>Awaiting acceptance</span></div>
+   <div class="kpi-strip-item"><small>Growth Opportunities</small><strong>${m.pipeline.length}</strong><span>Active pipeline</span></div>
+ </div>`;
+ const projectList=scoped.length?html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Project</th><th>Status</th><th>Delivery Progress</th><th>Overdue</th><th>Client Approvals</th><th></th></tr></thead><tbody>
+ ${scoped.map(p=>{
+   const pm=summarize([p],from,to,today);
+   const pct=pm.period.contracted?Math.round((pm.period.verified/pm.period.contracted)*100):0;
+   return html`<tr><td class="strong">${p.name}</td><td>${badge(p.status,p.status==='active'?'green':'gray')}</td><td><div style="min-width:140px">${progress(pct,{tone:pct>=85?'green':pct>=50?'blue':'amber',size:'sm'})}<span class="muted small">${pm.period.verified} / ${pm.period.contracted} (${pct}%)</span></div></td><td>${pm.late.length?badge(`${pm.late.length} overdue`,'red'):'0'}</td><td>${pm.approvals.length?badge(`${pm.approvals.length} pending`,'amber'):'0'}</td><td><a href="#/agency/${a}/projects" class="btn btn-sm" data-act="portfolio.scope" data-id="${a}/${p.id}">Review scope</a></td></tr>`;
+ })}</tbody></table></div>`:empty('No projects yet','Start with a client and save a project draft.');
+ const growth=()=>m.pipeline.length?html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Target Service</th><th>Stage</th><th>Evidence & Source</th></tr></thead><tbody>
+ ${m.pipeline.map(g=>html`<tr><td class="strong">${g.target_service}</td><td>${badge(g.state,g.state==='won'?'green':g.state==='lost'?'red':'blue')}</td><td class="small">${g.finding} <span class="muted">(${g.source})</span></td></tr>`)}
+ </tbody></table></div>`:empty('No documented opportunities');
+ if(tab==='growth')return html`${filter}${card('Growth Intelligence',html`${growth()}`)}`;
+ if(tab==='overview'){
+   const allWork=scoped.flatMap(p=>p.view?.work||[]).filter((t:Row)=>t.kind==='task');
+   const allDeps=scoped.flatMap(p=>p.view?.work||[]).filter((t:Row)=>t.kind==='dependency');
+   const approvedCnt=allWork.filter((t:Row)=>t.state==='approved').length;
+   const qaCnt=allWork.filter((t:Row)=>t.state==='complete').length;
+   const reworkCnt=allWork.filter((t:Row)=>t.state==='rework').length;
+   const openCnt=allWork.filter((t:Row)=>t.state==='open').length;
+   const depts=Array.from(new Set(team.map(e=>e.department).filter(Boolean))).slice(0,6);
+   const deptSeries=depts.map(d=>{
+     const uids=new Set(team.filter(e=>e.department===d&&e.user_id).map(e=>e.user_id));
+     const dw=allWork.filter(t=>uids.has(t.owner));
+     return {dept:d==='Account Management'?'Acct Mgmt':d,open:dw.filter(t=>t.state!=='approved').length,done:dw.filter(t=>t.state==='approved').length};
+   });
+   const visiblePortfolioClients=selectedClient?[selectedClient]:clients;
+   const attentionClients=visiblePortfolioClients.map(c=>{
+     const cm=summarize(projects.filter(p=>p.client_id===c.id),from,to,today);
+     return {c,cm,health:!cm.active.length?'No active project':cm.late.length?'At Risk':cm.approvals.length?'Needs Attention':'On Track'};
+   }).filter(x=>x.health!=='On Track');
+   const upcoming=m.tasks.filter(t=>t.due>=today&&t.state!=='approved').sort((a,b)=>a.due.localeCompare(b.due)).slice(0,6);
+   const clientGrid=card('Current Clients',clients.length?html`<div class="pdf-client-grid">${clients.map(c=>{
+     const cm=summarize(projects.filter(p=>p.client_id===c.id),from,to,today);
+     const pct=cm.period.contracted?Math.round((cm.period.verified/cm.period.contracted)*100):0;
+     const isSel=f.client===c.id;
+     return html`<div style="border:${isSel?'2px solid var(--accent,#dc2626)':'1px solid var(--border,#e5e7eb)'};background:${isSel?'#fff5f5':'#fff'};border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;gap:8px">
+       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><strong style="font-size:14px">${c.name}</strong>${isSel?badge('Selected','red'):badge(c.status,c.status==='Active'?'green':'gray')}</div>
+       <div class="muted small">${c.industry||c.website||'Active client'} · ${cm.period.verified}/${cm.period.contracted} units</div>
+       <div>${progress(pct,{tone:pct>=85?'green':pct>=50?'blue':'amber',size:'sm'})}</div>
+       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:2px">
+         <button type="button" class="btn btn-sm ${isSel?'btn-primary':''}" data-act="portfolio.pickClient" data-agency="${a}" data-client="${isSel?'':c.id}">${isSel?'Show All':'Filter Dashboard'}</button>
+         <a class="link small" href="${base}/${c.id}">Client 360 →</a>
+       </div>
+     </div>`;
+   })}</div>`:empty('No clients yet','Onboard your first client to see live delivery.'),{actions:html`<a class="btn btn-sm btn-primary" href="${base}">All Clients</a>`});
+   const charts3=html`<div class="grid-3" style="margin:16px 0">
+     ${card('Workflow Status Breakdown',donut({ariaLabel:'Workflow status breakdown',center:String(allWork.length),sub:'Tasks',segments:[
+       {label:'Approved',value:approvedCnt,color:C.green},
+       {label:'Awaiting QA',value:qaCnt,color:C.sky},
+       {label:'Rework',value:reworkCnt,color:C.red},
+       {label:'In Progress',value:openCnt,color:C.amber},
+     ]}))}
+     ${card('Dependencies & Approvals',donut({ariaLabel:'Dependencies and approvals',center:String(allDeps.length+m.approvals.length),sub:'Open',segments:[
+       {label:'Client Approvals',value:m.approvals.length,color:C.amber},
+       {label:'External / Client Deps',value:allDeps.length,color:C.red},
+       {label:'Awaiting QA',value:qaCnt,color:C.blue},
+     ]}))}
+     ${card('Department Workload',deptSeries.length?barChart({ariaLabel:'Department workload',height:200,labels:deptSeries.map(d=>d.dept),series:[
+       {name:'Open tasks',color:C.navy,values:deptSeries.map(d=>d.open)},
+       {name:'Approved',color:C.green,values:deptSeries.map(d=>d.done)},
+     ]}):empty('No department tasks yet'))}
+   </div>`;
+   const charts2=html`<div class="grid-2" style="margin:16px 0">
+     ${card('Client Delivery Progress (%)',visiblePortfolioClients.length?hbars(visiblePortfolioClients.map(c=>{
+       const cm=summarize(projects.filter(p=>p.client_id===c.id),from,to,today);
+       const pct=cm.period.contracted?Math.round((cm.period.verified/cm.period.contracted)*100):0;
+       return {label:c.name,value:pct,max:100,suffix:'%',color:pct>=85?C.green:pct>=50?C.blue:C.red,sub:`(${cm.period.verified}/${cm.period.contracted})`};
+     })):empty('No clients yet','Add a client to track delivery.'))}
+     ${card('Attention & Pending Approvals',attentionClients.length||m.approvals.length?html`<div class="list">
+       ${attentionClients.map(x=>html`<a class="list-row" href="${base}/${x.c.id}"><span class="list-main"><strong>${x.c.name}</strong><span class="muted small"> · ${x.cm.late.length} overdue · ${x.cm.approvals.length} approvals</span></span>${badge(x.health,x.health==='At Risk'?'red':'amber')}</a>`)}
+       ${m.approvals.slice(0,5).map(d=>html`<div class="list-row"><span class="list-main">${d.title}<span class="muted small"> · Due ${d.due}</span></span>${badge('Client Approval','amber')}</div>`)}
+     </div>`:empty('All clients on track','No overdue work or pending approvals.'),{pad:false})}
+   </div>`;
+   const deadlinesCard=card('Upcoming Deadlines',upcoming.length?html`<div class="list">${upcoming.map(t=>html`<div class="list-row"><span class="list-main"><strong>${t.title}</strong><span class="muted small"> · ${ownerLabel(t,staff,team)}</span></span>${badge(t.due,'blue')}</div>`)}</div>`:empty('No upcoming deadlines'),{pad:false});
+   const teamTable=team.length?html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Employee</th><th>Department</th><th>Designation</th><th>Service Groups</th><th>Login</th></tr></thead><tbody>
+   ${team.map(e=>html`<tr><td class="strong">${e.name}</td><td>${e.department}</td><td>${e.designation}</td><td>${(e.service_groups||[]).join(', ')||'—'}</td><td>${e.user_id?badge('Active','green'):badge('Pending invite','gray')}</td></tr>`)}
+   </tbody></table></div>`:empty('No team members yet','Add or import employees in the Team tab.');
+   const intelItems:{kind:string;text:string;href:string}[]=[];
+   if(m.late.length)intelItems.push({kind:'Rule-Based Alert',text:`${m.late.length} overdue deliverable/task(s) need immediate attention or reassignment.`,href:`#/agency/${a}/workflows`});
+   if(m.approvals.length)intelItems.push({kind:'Rule-Based Alert',text:`${m.approvals.length} verified deliverable(s) are waiting for client approval to unlock next steps.`,href:`#/agency/${a}/qa-centre`});
+   if(reworkCnt)intelItems.push({kind:'AI Insight',text:`${reworkCnt} submission(s) returned from Quality Review require revision.`,href:`#/agency/${a}/qa-centre`});
+   if(m.pipeline.length)intelItems.push({kind:'AI Insight',text:`${m.pipeline.length} growth opportunity(ies) identified in Growth Intelligence.`,href:`#/agency/${a}/growth`});
+   if(!intelItems.length&&m.active.length)intelItems.push({kind:'AI Insight',text:'All active projects are on track with no overdue deliverables or quality bottlenecks.',href:`#/agency/${a}/reports`});
+   const intelPanel=html`<section class="card" style="background:#101010;color:#fff;border-color:#262626;margin-bottom:16px">
+     <div class="card-head" style="border-bottom-color:#262626"><div><h3 style="color:#fff">Sutram Intelligence</h3><span class="small" style="color:#a3a3a3">Understand what matters. Know what needs attention. Decide what happens next.</span></div><span class="badge badge-red">Live Workspace</span></div>
+     <div class="card-body"><div class="list">${intelItems.map(item=>html`<a class="list-row" style="border-color:#262626;color:#f5f5f5" href="${item.href}"><span class="badge ${item.kind==='Rule-Based Alert'?'badge-amber':'badge-red'}">${item.kind}</span><span class="list-main">${item.text}</span><span class="small" style="color:#a3a3a3">Open →</span></a>`)}</div></div>
+   </section>`;
+   const portfolioTable=card('Client Portfolio',visiblePortfolioClients.length?html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Client</th><th>Service</th><th style="text-align:right">Expected</th><th style="text-align:right">Verified</th><th>Client Health</th><th style="text-align:right">Pending Approvals</th><th>Action</th></tr></thead><tbody>
+   ${visiblePortfolioClients.map(c=>{
+     const cm=summarize(projects.filter(p=>p.client_id===c.id),from,to,today);
+     const pct=cm.period.contracted?Math.round((cm.period.verified/cm.period.contracted)*100):0;
+     const health=!cm.active.length?'Insufficient Data':cm.late.length?'Critical Risk':cm.approvals.length?'Needs Attention':'On Track';
+     const tone=health==='On Track'?'green':health==='Needs Attention'?'amber':health==='Critical Risk'?'red':'gray';
+     return html`<tr><td class="strong">${c.name}</td><td class="small">${cm.services.join(', ')||'—'}</td><td style="text-align:right">${cm.period.contracted}</td><td style="text-align:right">${cm.period.verified} (${pct}%)</td><td>${badge(health,tone)}</td><td style="text-align:right">${cm.approvals.length}</td><td><a class="btn btn-sm" href="${base}/${c.id}">Client 360 →</a></td></tr>`;
+   })}</tbody></table></div>`:empty('No clients yet','Onboard your first client to track delivery.'),{actions:html`<a class="btn btn-sm btn-primary" href="${base}">All Clients</a>`});
+   const finCard=m.totals.length?card('Business Performance',html`<div class="kpi-strip">${m.totals.map(([k,v])=>html`<div class="kpi-strip-item"><small>${k}</small><strong>${v}</strong></div>`)}</div>`):'';
+   return html`${filter}${overview}${intelPanel}${portfolioTable}${charts3}${charts2}
+   <div class="grid-2" style="margin-bottom:16px">${card('Project health & delivery',projectList)}${deadlinesCard}</div>
+   ${finCard}
+   ${card('Team & Bandwidth',teamTable)}`;
+ }
  if(client){
    const labels=['Overview','Business Intelligence','Contract and Scope','Projects','Tasks','Delivery','Reports','Finance','Growth','Client Users'];
    const tabs=labels.map(x=>html`<a class="btn ${part===x?'btn-primary':''}" href="${base}/${client.id}/${x.replaceAll(' ','-')}">${x}</a>`);
    const report=part==='Reports'?resource(root(a)+':reports',()=>operationalRepository(a).list('work',{kind:'report'})):null;
-   return html`<a href="${base}" class="link">← All clients</a><h2>${client.name}</h2><p>${client.website} · ${client.industry}</p><nav class="page-actions">${tabs}</nav>
-   ${filter}${card(part,html`${part==='Overview'?html`${overview}<p>Purchased services · ${m.services.join(', ')||'No current scope'}</p>${projectList}`:
-     part==='Finance'?m.totals.length?metrics(m.totals):'No authorized financial data':
+   const allDelivery=scoped.flatMap(p=>p.view?.delivery||[]);
+   const publishedReports=report?.data?.filter(r=>scoped.some(p=>p.id===r.project_id)&&r.state==='published')||[];
+   return html`<a href="${base}" class="link">← All clients</a><div class="page-head" style="margin:8px 0 12px"><div><h2 style="margin:0">${client.name} ${badge(client.status,client.status==='Active'?'green':'gray')}</h2><p class="muted small" style="margin:4px 0 0">${client.website||'No website'} · ${client.industry||'Industry pending'}</p></div></div><nav class="page-actions" style="margin-bottom:14px">${tabs}</nav>
+   ${filter}${card(part,html`${part==='Overview'?html`${overview}<p style="margin:14px 0 8px"><strong>Purchased services:</strong> ${m.services.length?m.services.map(s=>badge(s,'blue')).reduce((x,y)=>html`${x} ${y}`):badge('No current scope','gray')}</p>${projectList}`:
+     part==='Finance'?m.totals.length?html`<div class="kpi-grid">${m.totals.map(([k,v])=>kpi(String(k),String(v),{tone:/Outstanding|overdue/i.test(String(k))?'amber':'navy'}))}</div>`:empty('No authorized financial data'):
      part==='Growth'?growth():part==='Client Users'?invite(a,client):
-     part==='Tasks'?m.tasks.length?m.tasks.map(t=>html`<p>${t.title} · ${t.due} · ${t.state}</p>`):'No tasks in this period':
-     part==='Delivery'?html`<p>${m.period.verified} of ${m.period.contracted} due units verified</p>${m.approvals.map(d=>html`<p>${d.title} · Awaiting approval</p>`)}`:
-     part==='Reports'?report.data?.filter(r=>scoped.some(p=>p.id===r.project_id)&&r.state==='published').map(r=>html`<p>${r.title} · ${r.period_start}</p>`).reduce((a,b)=>html`${a}${b}`,null)||'No published reports available':
+     part==='Tasks'?taskTable(m.tasks,staff,team,allDelivery,today):
+     part==='Delivery'?html`<div style="margin-bottom:14px">${progress(delivPct,{tone:delivPct>=85?'green':delivPct>=50?'blue':'amber'})}<p class="muted small" style="margin-top:6px">${m.period.verified} of ${m.period.contracted} due units verified (${delivPct}%)</p></div>${allDelivery.length?html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Deliverable</th><th>Qty</th><th>Due</th><th>Status</th><th>Client Acceptance</th></tr></thead><tbody>${allDelivery.map(d=>html`<tr><td class="strong">${d.title}</td><td>${d.quantity}</td><td>${d.due}</td><td>${d.verified?badge('Verified '+d.verified,'green'):d.due<today?badge('Overdue','red'):badge('Pending','amber')}</td><td>${d.accepted?badge('Accepted','green'):d.verified?badge('Awaiting Client','amber'):'—'}</td></tr>`)}</tbody></table></div>`:empty('No deliverables recorded')}`:
+     part==='Reports'?publishedReports.length?html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Report Title</th><th>Period Start</th><th>Status</th></tr></thead><tbody>${publishedReports.map(r=>html`<tr><td class="strong">${r.title}</td><td>${r.period_start}</td><td>${badge('Published','green')}</td></tr>`)}</tbody></table></div>`:empty('No published reports available'):
      part==='Business Intelligence'||part==='Contract and Scope'?html`${projectList}${scoped.map(p=>{
        const review=resource(root(a)+':review:'+p.id,async()=>(await accountApi<any>('/pilot',{method:'POST',body:{a,p:p.id,cmd:'load',d:{}}})).result);
        const d=review.data?.draft;
-       return d?html`<h3>${p.name} · ${review.data.approved_at?'Approved':'Draft'}</h3>
-        ${part==='Business Intelligence'?d.profile?.business?businessSummary(d.profile.business):'No reviewed research':
-         html`<p>${d.services.map(x=>x.service).join(', ')||'No purchased scope'} · ${d.terms.start} – ${d.terms.end}</p>
-          <details><summary>Contract sources</summary><pre class="cx-source">${JSON.stringify(d.analysis?.evidence||{},null,2)}</pre></details>`}`:'';
+       return d?html`<div style="margin-top:16px"><h3>${p.name} ${badge(review.data.approved_at?'Approved':'Draft',review.data.approved_at?'green':'amber')}</h3>
+        ${part==='Business Intelligence'?d.profile?.business?businessSummary(d.profile.business):empty('No reviewed research'):
+         html`<div class="kpi-grid" style="margin:10px 0">${kpi('Purchased Services',d.services.map(x=>x.service).join(', ')||'None',{tone:'blue'})}${kpi('Contract Period',`${d.terms.start||'—'} – ${d.terms.end||'—'}`,{tone:'navy'})}</div>
+          <details><summary>Contract sources</summary><pre class="cx-source">${JSON.stringify(d.analysis?.evidence||{},null,2)}</pre></details>`}</div>`:'';
      })}`:projectList}`)}`;
  }
  const visible=clients.filter(c=>(!f.status||c.status===f.status)&&(c.name+' '+c.website).toLowerCase().includes(f.search.toLowerCase()));
  return html`${filter}<div class="cx-portfolio">${visible.length?visible.map(c=>{
    const x=summarize(projects.filter(p=>p.client_id===c.id),from,to,today);
-   return card(c.name,html`<p>${c.website||c.industry} · ${c.status}</p><p>${x.services.join(' · ')||'No purchased services yet'}</p>
-   <p>${x.active.length} active projects · ${x.period.verified}/${x.period.contracted} verified · ${x.late.length} overdue</p>
-   <p>${x.approvals.length} approvals · ${x.pipeline.length} opportunities</p>
-   ${x.tasks.filter(t=>t.due>=today).sort((a,b)=>a.due.localeCompare(b.due)).slice(0,2).map(t=>html`<p>${t.due} · ${t.title}</p>`)}
-   ${x.totals.filter(([k])=>/fee|Outstanding/.test(k)).map(([k,v])=>html`<p>${k} · ${v}</p>`)}
-   <a class="btn btn-primary" href="${base}/${c.id}">Open workspace</a> ${invite(a,c)}`);
+   const pct=x.period.contracted?Math.round((x.period.verified/x.period.contracted)*100):0;
+   const fin=x.totals.filter(([k])=>/fee|Outstanding/i.test(String(k)));
+   return card(c.name,html`<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px"><span class="muted small">${c.website||c.industry||'—'}</span>${badge(c.status,c.status==='Active'?'green':'gray')}</div>
+   <div style="margin-bottom:10px">${x.services.length?x.services.map(s=>badge(s,'blue')).reduce((a,b)=>html`${a} ${b}`):badge('No purchased services','gray')}</div>
+   <div style="margin-bottom:10px">${progress(pct,{tone:pct>=85?'green':pct>=50?'blue':'amber',size:'sm'})}<span class="muted small">${x.period.verified}/${x.period.contracted} verified (${pct}%)</span></div>
+   <div class="cx-metrics" style="margin-bottom:10px">
+     <div><small>Projects</small><strong>${x.active.length}</strong></div>
+     <div><small>Overdue</small><strong>${x.late.length}</strong></div>
+     <div><small>Approvals</small><strong>${x.approvals.length}</strong></div>
+     ${fin.map(([k,v])=>html`<div><small>${k}</small><strong>${v}</strong></div>`)}
+   </div>
+   ${x.tasks.filter(t=>t.due>=today).sort((a,b)=>a.due.localeCompare(b.due)).slice(0,2).map(t=>html`<p class="small muted" style="margin:2px 0">${t.due} · ${t.title}</p>`)}
+   <div class="page-actions" style="margin-top:12px"><a class="btn btn-primary" href="${base}/${c.id}">Open workspace</a> ${invite(a,c)}</div>`);
  }):empty('No matching clients','Add a client or adjust the filters.')}</div>`;
 }
 function invite(a:string,c:Row){return html`<button class="btn" data-act="acct.inviteClient" data-agency="${a}" data-id="${c.id}" data-name="${c.name}">Invite client user</button>`;}

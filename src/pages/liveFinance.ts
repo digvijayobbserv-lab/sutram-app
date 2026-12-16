@@ -1,6 +1,6 @@
 import { html } from '../ui/html.ts';
 import type { Raw } from '../ui/html.ts';
-import { card, kpi } from '../ui/components.ts';
+import { badge, card, empty, kpi } from '../ui/components.ts';
 import { operationalRepository } from '../data/operations.ts';
 import type { Collection, OperationRow } from '../core/operations.ts';
 
@@ -33,7 +33,9 @@ function money(currency:string|undefined,n:unknown) {
   const value=typeof n==='bigint'?n:integer(n);
   if(value===null||!currency)return 'Unavailable';
   const v=value<0n?-value:value;
-  return currency+' '+(value<0n?'-':'')+(v/100n).toLocaleString('en-IN')+'.'+String(v%100n).padStart(2,'0');
+  const sym=currency==='INR'?'₹':currency+' ';
+  const frac=v%100n;
+  return (value<0n?'-':'')+sym+(v/100n).toLocaleString('en-IN')+(frac?'.'+String(frac).padStart(2,'0'):'');
 }
 function total(rows:OperationRow[],key:string) {
   let amount=0n;
@@ -61,31 +63,38 @@ export function liveFinance(agencyId:string,resource:any):Raw {
   const milestones=new Map(dependencies.map(d=>[d.id,d]));
   const currencies=[...new Set(balances.map(b=>b.currency))];
   return html`${card('Finance',html`
-    <p>Read-only · Issued and historical invoices with verified payments only in totals. Drafts and schedules carry no receivable.</p>
+    <p class="muted small" style="margin-bottom:12px">Read-only · Issued and historical invoices with verified payments only in totals. Drafts and schedules carry no receivable.</p>
     ${currencies.length?currencies.map(currency=>{
       const group=balances.filter(b=>b.currency===currency);
-      return html`<div class="kpi-grid kpi-4">${[['Issued gross','gross_minor'],['Verified cash','received_minor'],
-        ['Verified TDS','withheld_minor'],['Outstanding','outstanding_minor']].map(([label,column])=>
-        kpi(label,money(currency,total(group,column))))}</div>`;
-    }):'No visible published balances.'}`,{actions:refresh})}
+      const out=total(group,'outstanding_minor');
+      return html`<div class="kpi-strip">
+        <div class="kpi-strip-item"><small>Total Invoiced</small><strong>${money(currency,total(group,'gross_minor'))}</strong><span>Issued &amp; historical</span></div>
+        <div class="kpi-strip-item"><small>Verified Collections</small><strong style="color:var(--green)">${money(currency,total(group,'received_minor'))}</strong><span>Reconciled receipts</span></div>
+        <div class="kpi-strip-item"><small>Verified TDS</small><strong>${money(currency,total(group,'withheld_minor'))}</strong><span>Withholding credits</span></div>
+        <div class="kpi-strip-item"><small>Outstanding Receivables</small><strong style="color:${out&&out>0n?'var(--red)':'var(--green)'}">${money(currency,out)}</strong><span>Balance due</span></div>
+      </div>`;
+    }):empty('No visible published balances','Approved invoices and verified payments will appear here.')}`,{actions:refresh})}
     ${card('Billing schedules',schedules.length?html`<div class="table-wrap"><table class="data-table">
-      <thead><tr><th>Project</th><th>Service date</th><th>Bill date</th><th>Phase</th><th>Taxable</th><th>GST / TDS</th><th>Ledger status</th></tr></thead>
+      <thead><tr><th>Project</th><th>Service date</th><th>Bill date</th><th>Phase</th><th style="text-align:right">Taxable</th><th>GST / TDS</th><th>Ledger status</th></tr></thead>
       <tbody>${schedules.map(row=>{
         const invoice=billed.get(row.id);
         const pending=gates.filter(g=>g.schedule_id===row.id&&g.project_id===row.project_id)
           .map(g=>milestones.get(String(g.dependency_id))).filter(d=>d?.state!=='complete');
         const status=invoice?.state||(pending.length?'Blocked · '+pending.map(d=>d?.title||'Check dependency').join(', '):'Scheduled');
-        return html`<tr><td>${names.get(row.project_id!)||'Unavailable'}</td><td>${row.service_on}</td><td>${row.bill_on}</td>
-          <td>${row.phase}</td><td>${money(row.currency,row.base_minor)}</td><td>${rate(row.gst_bps)} / ${rate(row.tds_bps)}</td><td>${status}</td></tr>`;
-      })}</tbody></table></div>`:'No visible schedules.')}
+        const tone=invoice?.state==='historical'||invoice?.state==='issued'?'green':pending.length?'red':invoice?.state==='draft'?'amber':'blue';
+        return html`<tr><td class="strong">${names.get(row.project_id!)||'Unavailable'}</td><td>${row.service_on}</td><td>${row.bill_on}</td>
+          <td>${row.phase}</td><td style="text-align:right">${money(row.currency,row.base_minor)}</td><td>${rate(row.gst_bps)} / ${rate(row.tds_bps)}</td><td>${badge(status,tone)}</td></tr>`;
+      })}</tbody></table></div>`:empty('No visible schedules','Approve a client contract schedule to generate billing milestones.'))}
     ${card('Invoices',invoices.length?html`<div class="table-wrap"><table class="data-table">
-      <thead><tr><th>Project</th><th>Invoice</th><th>State</th><th>Due</th><th>Gross</th><th>Expected TDS</th><th>Cash / TDS verified</th><th>Outstanding</th></tr></thead>
+      <thead><tr><th>Project</th><th>Invoice</th><th>State</th><th>Due</th><th style="text-align:right">Gross</th><th style="text-align:right">Expected TDS</th><th style="text-align:right">Cash / TDS verified</th><th style="text-align:right">Outstanding</th></tr></thead>
       <tbody>${invoices.map(row=>{
         const b=receipts.get(row.id);
         const settled=row.state==='historical'&&b&&b.currency===row.currency&&b.project_id===row.project_id;
-        return html`<tr><td>${names.get(row.project_id!)||'Unavailable'}</td><td>${row.external_no||row.phase} · ${row.invoice_on}</td>
-          <td>${row.state==='historical'?'Issued / historical':row.state}</td><td>${row.due_on}</td><td>${money(row.currency,row.gross_minor)}</td><td>${money(row.currency,row.expected_tds_minor)}</td>
-          <td>${settled?money(row.currency,b.received_minor)+' / '+money(row.currency,b.withheld_minor):'—'}</td>
-          <td>${settled?money(row.currency,b.outstanding_minor):'—'}</td></tr>`;
-      })}</tbody></table></div>`:'No visible invoices.')}`;
+        const stateLabel=row.state==='historical'?'Issued / historical':row.state;
+        const tone=row.state==='historical'||row.state==='issued'?'green':row.state==='draft'?'amber':'gray';
+        return html`<tr><td class="strong">${names.get(row.project_id!)||'Unavailable'}</td><td>${row.external_no||row.phase} · ${row.invoice_on}</td>
+          <td>${badge(stateLabel,tone)}</td><td>${row.due_on}</td><td style="text-align:right">${money(row.currency,row.gross_minor)}</td><td style="text-align:right">${money(row.currency,row.expected_tds_minor)}</td>
+          <td style="text-align:right">${settled?money(row.currency,b.received_minor)+' / '+money(row.currency,b.withheld_minor):'—'}</td>
+          <td class="strong" style="text-align:right">${settled?money(row.currency,b.outstanding_minor):'—'}</td></tr>`;
+      })}</tbody></table></div>`:empty('No visible invoices','Eligible drafts and issued invoices will appear here.'))}`;
 }

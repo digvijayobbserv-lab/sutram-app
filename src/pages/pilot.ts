@@ -140,7 +140,8 @@ function wizard(a:string,p:string,s:any,r:any,resource:any){
   const due=day?d.tasks.filter((j:any)=>j.due===day):[];
   const suggestions=team?.data?proposeTeam(due,team.data):[];
   const research=s.modules.includes('research');
-  const choices=s.catalogue.flatMap((v:any)=>v.packages.map((pack:any)=>v.service+' / '+pack.name));
+  const availableCatalogue=services.map(svc=>s.catalogue.find((x:any)=>x.service===svc)||template(svc));
+  const choices=availableCatalogue.flatMap((v:any)=>v.packages.map((pack:any)=>v.service+' / '+pack.name));
   return card(r.approved_at?'Approved scope':'Client onboarding · revision '+(r.revision||0),html`
     <button class="btn" data-act="pilot.close">Back to projects</button>
     ${r.approved_at?html`<button class="btn" data-act="pilot.amend" data-agency="${a}" data-project="${p}" data-revision="${r.revision}">Start signed amendment</button>${approvedScope(a,p,r,resource)}`:html`<form data-agency="${a}" data-project="${p}" data-submit="pilot.save">
@@ -241,7 +242,8 @@ async function run(el:HTMLElement){
     });
   });
   if(action==='add'){
-    for(const cat of s.catalogue) for(const pack of cat.packages) if(v.choice===cat.service+' / '+pack.name){
+    const availableCatalogue=services.map(svc=>s.catalogue.find((x:any)=>x.service===svc)||template(svc));
+    for(const cat of availableCatalogue) for(const pack of cat.packages) if(v.choice===cat.service+' / '+pack.name){
       if(d.services.some((x:any)=>x.service===cat.service)) throw new AppError('Remove this service first.');
       const chosen=d.supersedes?[]:d.reviewedItems?.filter((_:any,i:number)=>v['use'+i]);
       if(!d.supersedes&&d.reviewedItems?.length&&!chosen.length)throw new AppError('Select the contracted deliverables for this package.');
@@ -275,6 +277,11 @@ async function run(el:HTMLElement){
   state.set(key+p,saved);
   if(action==='approve'){
     await call(a,'approve',{revision:saved.revision},p);
+    try{
+      const day=d.terms?.start||new Date().toISOString().slice(0,10);
+      await accountApi('/workspace',{method:'POST',body:{a,p,cmd:'repeat',d:{day}}});
+      await accountApi('/workspace',{method:'POST',body:{a,p,cmd:'allocate',d:{}}});
+    }catch{}
     selected='';
   }
   if(action==='approve'){

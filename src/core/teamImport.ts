@@ -12,18 +12,20 @@ export function previewTeam(table:RosterFileTable,existing:{source_key:string;em
  };
  for(const e of existing)for(const ref of [e.name,e.employee_code,e.work_email])if(ref)bind(ref,e.source_key);
  const seen=new Set<string>();
- const rows=table.rows.map((row,i)=>{
+ const rows=table.rows.flatMap((row,i)=>{
    const at=(k:keyof RosterFileTable['mapping'])=>cell(table,row,k);
    const name=at('name'),department=at('team'),designation=at('jobTitle'),employeeCode=at('employeeCode'),workEmail=identity(at('officialEmail'));
+   if(!name&&!department&&!designation&&!employeeCode&&!workEmail&&!at('manager'))return [];
    const sourceKey=identity(employeeCode||workEmail),prefix='Row '+(i+table.headerRow+2);
-   if(!name||!department||!designation||!sourceKey)problems.push(prefix+' needs name, department, designation and an employee ID or email.');
+   const missing=[!name&&'name',!department&&'department',!designation&&'designation',!sourceKey&&'employee ID or email'].filter(Boolean);
+   if(missing.length)problems.push(`${prefix}${name?` (${name})`:''} is missing: ${missing.join(', ')}.`);
    if(workEmail&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(workEmail))problems.push(prefix+' has an invalid email.');
    for(const id of new Set([identity(employeeCode),workEmail].filter(Boolean))){
      if(seen.has(id)||[...(people.get(id)||[])].some(key=>key!==sourceKey))problems.push(prefix+' has a duplicate or conflicting identity.');
      seen.add(id);bind(id,sourceKey);
    }
    bind(name,sourceKey);
-   return {name,department,designation,workEmail,employeeCode,sourceKey,manager:at('manager'),managerKey:'',serviceGroups:at('serviceGroup').split(/[,;]/).map(x=>x.trim()).filter(Boolean)};
+   return [{name,department,designation,workEmail,employeeCode,sourceKey,manager:at('manager'),managerKey:'',serviceGroups:at('serviceGroup').split(/[,;]/).map(x=>x.trim()).filter(Boolean)}];
  });
  const mapped=new Map(rows.map(r=>[r.sourceKey,r]));
  function resolve(value:string){

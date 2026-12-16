@@ -186,7 +186,7 @@ async function parseXlsx(buffer: ArrayBuffer): Promise<RosterFileTable> {
       row[col] = text;
     }
     return Array.from({ length: row.length }, (_, i) => row[i] || '');
-  }).filter((row) => row.some(Boolean));
+  }).filter((row) => row.some((c) => cellText(c).length > 0));
   }
   const employees=byName('employees');
   if(!employees&&sheets.length>1)throw Error('Choose a workbook with an Employees worksheet.');
@@ -219,7 +219,7 @@ export function detectRosterTable(rows: string[][]): RosterFileTable {
   if (headerRow < 0) throw new Error('Could not identify a header row. Add column headings or choose another sheet.');
   return {
     headers: rows[headerRow].map((value, i) => value || `Column ${i + 1}`),
-    rows: rows.slice(headerRow + 1).filter((row) => row.some(Boolean)).map((row) => row.map(cellText)),
+    rows: rows.slice(headerRow + 1).map((row) => row.map(cellText)).filter((row) => row.some(Boolean)),
     headerRow,
     mapping,
   };
