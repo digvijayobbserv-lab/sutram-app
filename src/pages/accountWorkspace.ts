@@ -135,11 +135,11 @@ export function accountWorkspacePage(opts: {
   const scopedPids = new Set(scopedProjects.map((p) => p.id));
   const today = scopedViews[0]?.view.today || new Date().toISOString().slice(0, 10);
 
-  const allDelivery: Row[] = scopedViews.flatMap((x) => (x.view.delivery || []).map((d: Row) => ({ ...d, projectName: x.project.name, projectId: x.project.id, clientId: x.project.client_id, clientName: clients.find((c) => c.id === x.project.client_id)?.name || 'Client', currency: x.view.currency })));
-  const allWork: Row[] = scopedViews.flatMap((x) => (x.view.work || []).map((w: Row) => ({ ...w, projectName: x.project.name, projectId: x.project.id, clientId: x.project.client_id, clientName: clients.find((c) => c.id === x.project.client_id)?.name || 'Client' })));
+  const allDelivery: Row[] = scopedViews.flatMap((x) => (Array.isArray(x.view?.delivery) ? x.view.delivery : []).map((d: Row) => ({ ...d, projectName: x.project.name, projectId: x.project.id, clientId: x.project.client_id, clientName: clients.find((c) => c.id === x.project.client_id)?.name || 'Client', currency: x.view.currency })));
+  const allWork: Row[] = scopedViews.flatMap((x) => (Array.isArray(x.view?.work) ? x.view.work : []).map((w: Row) => ({ ...w, projectName: x.project.name, projectId: x.project.id, clientId: x.project.client_id, clientName: clients.find((c) => c.id === x.project.client_id)?.name || 'Client' })));
   const allDeps = allWork.filter((w) => w.kind === 'dependency');
   const allTasks = allWork.filter((w) => w.kind === 'task');
-  const allGrowth: Row[] = scopedViews.flatMap((x) => (x.view.growth || x.view.pipeline || []).map((g: Row) => ({ ...g, projectName: x.project.name, projectId: x.project.id, clientName: clients.find((c) => c.id === x.project.client_id)?.name || 'Client', currency: x.view.currency })));
+  const allGrowth: Row[] = scopedViews.flatMap((x) => (Array.isArray(x.view?.growth) ? x.view.growth : Array.isArray(x.view?.pipeline) ? x.view.pipeline : []).map((g: Row) => ({ ...g, projectName: x.project.name, projectId: x.project.id, clientName: clients.find((c) => c.id === x.project.client_id)?.name || 'Client', currency: x.view.currency })));
   const scopedReports = reports.filter((r) => scopedPids.has(r.project_id));
   const scopedInvoices = invoices.filter((i) => scopedPids.has(i.project_id) && i.state !== 'draft');
   const scopedBalances = balances.filter((b) => scopedPids.has(b.project_id) && scopedInvoices.some((i) => i.id === b.id));
