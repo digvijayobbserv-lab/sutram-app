@@ -54,6 +54,7 @@ export default async function handler(req, res) {
       path.startsWith('/api/execution/') ||
       path.startsWith('/api/growth/') ||
       path.startsWith('/api/intelligence/') ||
+      path.startsWith('/api/integrations/') ||
       path === '/api/ai/check-scope-creep'
     ) {
       out = await handleAccounts(webReq);

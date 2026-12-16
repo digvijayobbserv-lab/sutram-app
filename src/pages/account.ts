@@ -729,17 +729,35 @@ function agencyAdminPage(me: AccountMe, agency: AgencyAccess, tab: string, clien
       ${card('Account access',html`<div class="list-row"><span class="list-main"><strong>${me.user.email}</strong></span><a class="btn btn-sm" href="#/account">My access</a></div>`)}</div>`;
   }
   if(tab==='integrations'){
+    const intStatus=resource(`integrations:status:${agency.agencyId}`,async()=>{
+      const sess=currentSession();
+      const res=await fetch(`/api/integrations/status?agencyId=${encodeURIComponent(agency.agencyId)}`,{
+        headers:sess?.accessToken?{Authorization:'Bearer '+sess.accessToken}:{},
+      });
+      return res.ok?await res.json():{teamsConfigured:false,resendConfigured:false,googleConfigured:false};
+    })||{teamsConfigured:false,resendConfigured:false,googleConfigured:false};
     const cats=[
-      ['Analytics & Search',['Google Analytics 4','Google Search Console','Google Ads','Google Business Profile']],
+      ['Communication & Storage',['Microsoft Teams','Resend Email','Google Drive','Slack','Gmail','Microsoft OneDrive']],
       ['Calendar & Meetings',['Google Calendar','Microsoft Outlook','Fireflies.ai']],
+      ['Analytics & Search',['Google Analytics 4','Google Search Console','Google Ads','Google Business Profile']],
       ['CRM & Finance',['Zoho CRM','HubSpot','Zoho Books','QuickBooks','Razorpay']],
-      ['Communication & Storage',['Slack','Microsoft Teams','Gmail','Google Drive','Microsoft OneDrive']],
     ] as const;
+    const toolMeta=(name:string)=>{
+      if(name==='Microsoft Teams')return {ready:Boolean(intStatus.teamsConfigured),label:intStatus.teamsConfigured?'Webhook Ready':'Connection Required',action:'integration.teams.test',btn:'Send Test Alert',desc:'Real-time workflow, churn, and scope-creep alerts via TEAMS_WEBHOOK_URL.'};
+      if(name==='Resend Email')return {ready:Boolean(intStatus.resendConfigured),label:intStatus.resendConfigured?'API Key Ready':'Connection Required',action:'integration.email.test',btn:'Send Test Email',desc:'Transactional approval, report release, and invoice emails via RESEND_API_KEY.'};
+      if(name==='Google Calendar'||name==='Google Drive')return {ready:Boolean(intStatus.googleConfigured),label:intStatus.googleConfigured?'OAuth Ready':'Connection Required',action:'integration.google.connect',btn:'Authorize Google',desc:'Google Workspace OAuth 2.0 integration via GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET.'};
+      if(name==='Google Analytics 4'||name==='Google Search Console')return {ready:Boolean(intStatus.googleConfigured),label:intStatus.googleConfigured?'OAuth Ready':'Connection Required',action:'',btn:'',desc:'Google OAuth credentials configured on server; analytics property mapping pending.'};
+      return {ready:false,label:'Connection Required',action:'',btn:'',desc:'Authorized OAuth integration required before syncing records to this workspace.'};
+    };
     return html`<div class="page">${pageHeader('Integrations','Connect your existing tools and bring agency intelligence into one workspace.')}
-      ${cats.map(([cat,tools])=>card(cat,html`<div class="cx-portfolio">${tools.map(name=>html`<div style="border:1px solid var(--border);border-radius:8px;padding:14px;background:var(--surface,#fff)">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px"><strong>${name}</strong>${badge('Connection Required','gray')}</div>
-        <p class="muted small">Authorized OAuth integration required before syncing records to this workspace.</p>
-      </div>`)}</div>`))}</div>`;
+      ${cats.map(([cat,tools])=>card(cat,html`<div class="cx-portfolio">${tools.map(name=>{
+        const m=toolMeta(name);
+        return html`<div style="border:1px solid var(--border);border-radius:8px;padding:14px;background:var(--surface,#fff)">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px"><strong>${name}</strong>${badge(m.label,m.ready?'green':'gray')}</div>
+          <p class="muted small" style="margin-bottom:${m.action?'10px':'0'}">${m.desc}</p>
+          ${m.action?html`<button class="btn btn-sm" type="button" data-action="${m.action}" data-agency="${agency.agencyId}">${m.btn}</button>`:''}
+        </div>`;
+      })}</div>`))}</div>`;
   }
   if (section && !['employees','clients'].includes(tab)) {
     const title = section[0];
@@ -1249,6 +1267,40 @@ actions({
     invalidate(`exec:${a}:`);invalidate(`am:${a}:`);
     toast(`URL status: ${st.replace(/_/g,' ')}`,st==='live'?'success':st==='removed'?'error':'warning');
     rerender();
+  },
+  'integration.teams.test':async el=>{
+    const a=el.dataset.agency||'';
+    const sess=currentSession();
+    const res=await fetch('/api/integrations/teams/test',{
+      method:'POST',
+      headers:{'Content-Type':'application/json',...(sess?.accessToken?{Authorization:'Bearer '+sess.accessToken}:{})},
+      body:JSON.stringify({agencyId:a}),
+    });
+    const data=await res.json().catch(()=>({}));
+    if(!res.ok)throw new AppError(data.error||'Teams webhook test failed.');
+    toast('Microsoft Teams alert sent successfully.','success');
+  },
+  'integration.email.test':async el=>{
+    const a=el.dataset.agency||'';
+    const sess=currentSession();
+    const res=await fetch('/api/integrations/email/test',{
+      method:'POST',
+      headers:{'Content-Type':'application/json',...(sess?.accessToken?{Authorization:'Bearer '+sess.accessToken}:{})},
+      body:JSON.stringify({agencyId:a}),
+    });
+    const data=await res.json().catch(()=>({}));
+    if(!res.ok)throw new AppError(data.error||'Resend email test failed.');
+    toast(`Test email sent via Resend to ${data.to||'your email'}.`,'success');
+  },
+  'integration.google.connect':async el=>{
+    const a=el.dataset.agency||'';
+    const sess=currentSession();
+    const res=await fetch(`/api/integrations/google/auth-url?agencyId=${encodeURIComponent(a)}`,{
+      headers:sess?.accessToken?{Authorization:'Bearer '+sess.accessToken}:{},
+    });
+    const data=await res.json().catch(()=>({}));
+    if(!res.ok||!data.authUrl)throw new AppError(data.error||'Could not start Google OAuth.');
+    window.open(data.authUrl,'_blank','noopener');
   },
   'am.checkScopeCreep':async el=>{
     const form=el.closest('form') as HTMLFormElement;

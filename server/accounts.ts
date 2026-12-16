@@ -20,6 +20,13 @@ import {
   computeChurnRadar,
   generateChurnRecoveryPlan,
 } from './phase2Intel.ts';
+import {
+  getIntegrationStatus,
+  sendTeamsWebhook,
+  sendResendEmail,
+  buildGoogleOAuthUrl,
+  exchangeGoogleOAuthCode,
+} from './integrations.ts';
 
 type AccountEnv = Record<string, string | undefined>;
 type Fetcher = typeof fetch;
@@ -1047,6 +1054,105 @@ export function createAccountHandler(
         return response(200, { radar });
       } catch (e) {
         return getError(500, e instanceof Error ? e.message : 'Churn radar calculation failed.');
+      }
+    }
+
+    if (pathname === '/api/integrations/status' && req.method === 'GET') {
+      const user = await requireUser(req);
+      if (user instanceof Response) return user;
+      const agencyId = String(url.searchParams.get('agencyId') || '');
+      if (agencyId && UUID.test(agencyId)) {
+        if (!await approved(user, agencyId) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
+      }
+      return response(200, getIntegrationStatus(env));
+    }
+
+    if (pathname === '/api/integrations/teams/test' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 8192);
+        if (body instanceof Response) return body;
+        const agencyId = String((body as any).agencyId || '');
+        if (!UUID.test(agencyId)) return getError(400, 'Choose a valid agency.');
+        if (!await approved(user, agencyId) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
+        const webhookUrl = String(env.TEAMS_WEBHOOK_URL || '').trim();
+        if (!webhookUrl) return getError(400, 'TEAMS_WEBHOOK_URL is not configured on the server.');
+        const result = await sendTeamsWebhook({
+          webhookUrl,
+          title: String((body as any).title || 'Sutram Agency OS — Teams Connected'),
+          text: String((body as any).text || `Verified by ${user.email} from Sutram Integrations.`),
+        });
+        return response(200, result);
+      } catch (e) {
+        return getError(502, e instanceof Error ? e.message : 'Teams webhook delivery failed.');
+      }
+    }
+
+    if (pathname === '/api/integrations/email/test' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 8192);
+        if (body instanceof Response) return body;
+        const agencyId = String((body as any).agencyId || '');
+        if (!UUID.test(agencyId)) return getError(400, 'Choose a valid agency.');
+        if (!await approved(user, agencyId) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
+        const apiKey = String(env.RESEND_API_KEY || '').trim();
+        if (!apiKey) return getError(400, 'RESEND_API_KEY is not configured on the server.');
+        const to = String((body as any).to || user.email || '').trim();
+        const result = await sendResendEmail({
+          apiKey,
+          from: String(env.RESEND_FROM_EMAIL || '').trim() || undefined,
+          to,
+          subject: String((body as any).subject || 'Sutram Agency OS — Email Integration Verified'),
+        });
+        return response(200, result);
+      } catch (e) {
+        return getError(502, e instanceof Error ? e.message : 'Email delivery via Resend failed.');
+      }
+    }
+
+    if (pathname === '/api/integrations/google/auth-url' && req.method === 'GET') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const agencyId = String(url.searchParams.get('agencyId') || '');
+        if (!UUID.test(agencyId)) return getError(400, 'Choose a valid agency.');
+        if (!await approved(user, agencyId) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
+        const clientId = String(env.GOOGLE_CLIENT_ID || '').trim();
+        if (!clientId || !String(env.GOOGLE_CLIENT_SECRET || '').trim()) {
+          return getError(400, 'GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET not configured on the server.');
+        }
+        const origin = new URL(req.url).origin;
+        const redirectUri = `${origin}/api/integrations/google/callback`;
+        const authUrl = buildGoogleOAuthUrl({ clientId, redirectUri, state: agencyId });
+        return response(200, { ok: true, authUrl, redirectUri });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'Could not build Google OAuth URL.');
+      }
+    }
+
+    if (pathname === '/api/integrations/google/callback' && req.method === 'GET') {
+      const code = String(url.searchParams.get('code') || '');
+      const agencyId = String(url.searchParams.get('state') || '');
+      const origin = new URL(req.url).origin;
+      const targetBase = UUID.test(agencyId)
+        ? `${origin}/tool.html#/agency/${agencyId}/integrations`
+        : `${origin}/tool.html`;
+      if (!code) {
+        return Response.redirect(`${targetBase}?google=error`, 302);
+      }
+      try {
+        await exchangeGoogleOAuthCode({
+          clientId: String(env.GOOGLE_CLIENT_ID || '').trim(),
+          clientSecret: String(env.GOOGLE_CLIENT_SECRET || '').trim(),
+          code,
+          redirectUri: `${origin}/api/integrations/google/callback`,
+        });
+        return Response.redirect(`${targetBase}?google=connected`, 302);
+      } catch {
+        return Response.redirect(`${targetBase}?google=error`, 302);
       }
     }
 
