@@ -1,6 +1,5 @@
 node_modules/
 dist/
-api/_compiled/
 .env
 .env.local
 .env.*.local
