@@ -902,9 +902,14 @@ export function accountView(route: Route): { page: Raw; title: string } {
     page=html`<div class="page">${pageHeader(title,'Your membership is verified. Operational access is pending activation.')}<a href="#/account">My access</a></div>`;
   } else if(section==='agency'&&id&&tab==='client-management'&&cfg.operations&&((taskAccess(me,id)&&agencyPath(taskAccess(me,id)!.role)==='client-management')||previewWs('client-management'))){
     const access=taskAccess(me,id)||previewAdmin!;
-    const out=accountWorkspacePage({agencyId:id,agencyName:access.agencyName,role:'account_manager',userId:me.user.id,userName:me.profile?.name||me.user.email,userEmail:me.user.email,pageTab:route.parts[3]||'dashboard',resource});
-    title=out.title;
-    page=out.page;
+    try{
+      const out=accountWorkspacePage({agencyId:id,agencyName:access.agencyName,role:'account_manager',userId:me.user.id,userName:me.profile?.name||me.user.email,userEmail:me.user.email,pageTab:route.parts[3]||'dashboard',resource});
+      title=out.title;
+      page=out.page;
+    }catch(err){
+      title=`${access.agencyName} · Account Workspace`;
+      page=html`<div class="page">${alertBox('error',err instanceof Error?err.message:'Account Workspace failed to render.')}</div>`;
+    }
   } else if(section==='agency'&&id&&tab==='content'&&cfg.operations&&((taskAccess(me,id)&&agencyPath(taskAccess(me,id)!.role)==='content')||previewWs('content'))){
     const access=taskAccess(me,id)||previewAdmin!;
     const out=contentWorkspacePage({agencyId:id,agencyName:access.agencyName,department:access.department||'Content',role:previewWs('content')?'content_tl':access.role,userId:me.user.id,userName:me.profile?.name||me.user.email,userEmail:me.user.email,pageTab:route.parts[3]||'dashboard',resource});

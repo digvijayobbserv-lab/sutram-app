@@ -78,14 +78,17 @@ async function loadAccountWorkspace(agencyId: string) {
     }
   }
   const projectsPromise = read('projects');
-  const viewsPromise = projectsPromise.then((projs) =>
-    Promise.all(projs.filter((x) => x.status === 'active').map(async (p) => {
-      try {
-        const res = await accountApi<any>('/workspace', { method: 'POST', body: { a: agencyId, p: p.id, cmd: 'view', d: {} }, signal: AbortSignal.timeout(5000) });
-        return res.result ? { project: p, view: res.result } : null;
-      } catch { return null; }
-    })).then((arr) => arr.filter((x): x is Row => Boolean(x))),
-  ).catch(() => []);
+  const viewsPromise = Promise.race([
+    projectsPromise.then((projs) =>
+      Promise.all(projs.filter((x) => x.status === 'active').map(async (p) => {
+        try {
+          const res = await accountApi<any>('/workspace', { method: 'POST', body: { a: agencyId, p: p.id, cmd: 'view', d: {} }, signal: AbortSignal.timeout(2500) });
+          return res.result ? { project: p, view: res.result } : null;
+        } catch { return null; }
+      })).then((arr) => arr.filter((x): x is Row => Boolean(x))),
+    ).catch(() => []),
+    new Promise<Row[]>((resolve) => setTimeout(() => resolve([]), 3000)),
+  ]);
   const [projects, clientsRes, tasks, reports, invoices, balances, views] = await Promise.all([
     projectsPromise.catch(() => []),
     accountApi<{ clients: Row[] }>(`/clients?agencyId=${agencyId}`).catch(() => ({ clients: [] })),
