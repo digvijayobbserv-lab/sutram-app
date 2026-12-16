@@ -1196,7 +1196,7 @@ actions({
     const a=el.dataset.agency||'',id=el.dataset.id||'';
     let task:any=null;
     resources.forEach((r,k)=>{
-      if(k.startsWith(`agency:${a}`)&&r.data){
+      if((k.startsWith(`agency:${a}`)||k.startsWith(`am:${a}:`)||k.startsWith(`content:${a}:`)||k.startsWith(`exec:${a}:`)||k.startsWith(`portal:${a}:`))&&r.data){
         const list=(r.data as any).tasks;
         if(Array.isArray(list))task=list.find((t:any)=>t.id===id)||task;
       }
