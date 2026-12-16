@@ -209,6 +209,8 @@ export function installDelegation(root: Document) {
     const form = ev.target as HTMLFormElement;
     if (form.dataset.submit) {
       ev.preventDefault();
+      const sub = (ev as SubmitEvent).submitter as HTMLButtonElement | null;
+      if (sub?.name === 'action' && sub.value) form.dataset.action = sub.value;
       form.querySelectorAll('.field.has-error').forEach((f) => {
         f.classList.remove('has-error');
         f.querySelector('.field-error')?.remove();

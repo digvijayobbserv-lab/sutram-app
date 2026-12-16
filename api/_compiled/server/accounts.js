@@ -587,21 +587,14 @@ export function createAccountHandler(
 
     const recordAiTelemetry = async (rec                   ) => {
       try {
-        await requestFetch(`${baseUrl}/rest/v1/ai_usage_logs`, {
-          method: 'POST',
-          headers: { ...serviceHeaders(), Prefer: 'return=minimal' },
-          body: JSON.stringify(rec),
-        });
+        await write('ai_usage_logs', 'POST', rec, 'return=minimal');
       } catch { /* Non-blocking telemetry */ }
     };
 
     const readAgencyAiSettings = async (agencyId        ) => {
       try {
-        const r = await requestFetch(`${baseUrl}/rest/v1/agencies?id=eq.${agencyId}&select=ai_auto_advance_qc,ai_auto_advance_threshold`, {
-          headers: serviceHeaders(),
-        });
-        const rows = r.ok ? await r.json() : [];
-        const row = Array.isArray(rows) ? rows[0] : null;
+        const list = await rows(`agencies?id=eq.${agencyId}&select=ai_auto_advance_qc,ai_auto_advance_threshold`);
+        const row = list[0] || null;
         return {
           autoAdvanceEnabled: row?.ai_auto_advance_qc !== false,
           autoAdvanceThreshold: Math.max(85, Math.min(98, Number(row?.ai_auto_advance_threshold || 90))),
@@ -621,9 +614,10 @@ export function createAccountHandler(
       const monthStart = new Date().toISOString().slice(0, 7) + '-01T00:00:00Z';
       let logs        = [];
       try {
-        const lr = await requestFetch(
-          `${baseUrl}/rest/v1/ai_usage_logs?agency_id=eq.${agencyId}&created_at=gte.${encodeURIComponent(monthStart)}&select=tier,model_used,fallback_triggered,input_tokens,output_tokens,status`,
-          { headers: userHeaders(user.token) },
+        const lr = await supabase(
+          `/rest/v1/ai_usage_logs?agency_id=eq.${agencyId}&created_at=gte.${encodeURIComponent(monthStart)}&select=tier,model_used,fallback_triggered,input_tokens,output_tokens,status`,
+          { method: 'GET' },
+          user.token,
         );
         if (lr.ok) logs = await lr.json();
       } catch { logs = []; }
@@ -672,9 +666,9 @@ export function createAccountHandler(
           return getError(400, 'Invalid content draft request.');
         }
         if (!await approved(user, String(agencyId)) && !await isPlatformOwner(user.id)) return getError(403, 'Workspace unavailable.');
-        const curRes = await requestFetch(`${baseUrl}/rest/v1/op_work?id=eq.${workId}&agency_id=eq.${agencyId}&project_id=eq.${projectId}&select=id,state,title,details`, {
-          headers: userHeaders(user.token),
-        });
+        const curRes = await supabase(`/rest/v1/op_work?id=eq.${workId}&agency_id=eq.${agencyId}&project_id=eq.${projectId}&select=id,state,title,details`, {
+          method: 'GET',
+        }, user.token);
         const curRows = curRes.ok ? await curRes.json() : [];
         const cur = Array.isArray(curRows) ? curRows[0] : null;
         if (!cur) return getError(404, 'Content brief not found.');
@@ -685,9 +679,10 @@ export function createAccountHandler(
         // Strictly query up to 3 recently approved pieces for the EXACT same project_id (client isolation)
         let approvedSamples                                       = [];
         try {
-          const sr = await requestFetch(
-            `${baseUrl}/rest/v1/op_work?agency_id=eq.${agencyId}&project_id=eq.${projectId}&state=eq.approved&select=title,details&limit=3`,
-            { headers: userHeaders(user.token) },
+          const sr = await supabase(
+            `/rest/v1/op_work?agency_id=eq.${agencyId}&project_id=eq.${projectId}&state=eq.approved&select=title,details&limit=3`,
+            { method: 'GET' },
+            user.token,
           );
           if (sr.ok) {
             const srows = await sr.json();
@@ -753,9 +748,9 @@ export function createAccountHandler(
           return getError(400, 'Invalid revision request.');
         }
         if (!await approved(user, String(agencyId)) && !await isPlatformOwner(user.id)) return getError(403, 'Workspace unavailable.');
-        const curRes = await requestFetch(`${baseUrl}/rest/v1/op_work?id=eq.${workId}&agency_id=eq.${agencyId}&project_id=eq.${projectId}&select=id,state,title,details`, {
-          headers: userHeaders(user.token),
-        });
+        const curRes = await supabase(`/rest/v1/op_work?id=eq.${workId}&agency_id=eq.${agencyId}&project_id=eq.${projectId}&select=id,state,title,details`, {
+          method: 'GET',
+        }, user.token);
         const curRows = curRes.ok ? await curRes.json() : [];
         const cur = Array.isArray(curRows) ? curRows[0] : null;
         if (!cur) return getError(404, 'Content item not found.');
@@ -799,9 +794,9 @@ export function createAccountHandler(
         if (!await approved(user, String(a)) && !await isPlatformOwner(user.id)) {
           return getError(403, 'Workspace unavailable.');
         }
-        const curRes = await requestFetch(`${baseUrl}/rest/v1/op_work?id=eq.${workId}&agency_id=eq.${a}&project_id=eq.${p}&select=id,title,state,details`, {
-          headers: userHeaders(user.token),
-        });
+        const curRes = await supabase(`/rest/v1/op_work?id=eq.${workId}&agency_id=eq.${a}&project_id=eq.${p}&select=id,title,state,details`, {
+          method: 'GET',
+        }, user.token);
         const curRows = curRes.ok ? await curRes.json() : [];
         const cur = Array.isArray(curRows) ? curRows[0] : null;
         if (!cur) return getError(404, 'Work item not found.');
