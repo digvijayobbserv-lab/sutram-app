@@ -1119,6 +1119,10 @@ actions({
       s.aiDraftLoading=false;
       s.aiBanner=`AI First Draft generated from Client Brief & Brand Guidelines (${data.modelUsed||'AI'}) · Ready for writer refinement`;
       invalidate('agency:'+a);
+      invalidate(`content:${a}:`);
+      invalidate(`exec:${a}:`);
+      invalidate(`am:${a}:`);
+      invalidate(`portal:${a}:`);
       toast('AI First Draft ready in editor','success');
       rerender();
     }catch(err){
@@ -1176,6 +1180,10 @@ actions({
     s.aiBanner=`AI revision fix applied (${rev.modelUsed}) · Review and click Submit for Execution QC when ready.`;
     closeModal();
     invalidate('agency:'+a);
+    invalidate(`content:${a}:`);
+    invalidate(`exec:${a}:`);
+    invalidate(`am:${a}:`);
+    invalidate(`portal:${a}:`);
     toast('Applied AI revision to editor','success');
     rerender();
   },
@@ -1265,6 +1273,10 @@ actions({
         dedupeKey:`wf:${workId}:${action}:${Date.now()}`,
       });
       invalidate('agency:'+a);
+      invalidate(`content:${a}:`);
+      invalidate(`exec:${a}:`);
+      invalidate(`am:${a}:`);
+      invalidate(`portal:${a}:`);
       closeModal();
       toast(`Updated to ${res.nextStage.replace(/_/g,' ')}`,'success');
       rerender();

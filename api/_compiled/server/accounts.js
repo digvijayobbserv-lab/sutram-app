@@ -728,9 +728,13 @@ export function createAccountHandler(
           ai_first_draft_model: generated.modelUsed,
           versions,
         };
-        await rpcAsUser(user, 'workflow_transition', {
+        const rpcRes = await rpcAsUser(user, 'workflow_transition', {
           a: agencyId, p: projectId, work_id: workId, next_state: cur.state || 'open', next_details: nextDetails,
         });
+        if (!rpcRes.ok) {
+          const err = await rpcRes.json().catch(() => ({}));
+          return getError(rpcRes.status === 403 ? 403 : 409, err.message || 'Generated draft could not be saved.');
+        }
         return response(200, { ...generated, version: nextVer, details: nextDetails });
       } catch (e) {
         return getError(503, e instanceof Error ? e.message : 'AI first draft generation failed.');
