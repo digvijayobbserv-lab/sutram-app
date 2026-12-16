@@ -100,7 +100,7 @@ async function handleApi(req, res, url) {
   const isSow = url.pathname === '/api/ai/sow-extract';
   const isResearch = url.pathname === '/api/ai/website-research';
   const isOnboard = url.pathname === '/api/ai/onboard-analyze';
-  if (url.pathname.startsWith('/api/accounts/')) {
+  if (url.pathname.startsWith('/api/accounts/') || url.pathname.startsWith('/api/content/')) {
     let mod;
     try { mod = await import('../server/accounts.ts'); }
     catch (e) {

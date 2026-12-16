@@ -665,8 +665,23 @@ function agencyAdminPage(me: AccountMe, agency: AgencyAccess, tab: string, clien
   if(tab==='ask'&&enabled)return html`<div class="page">${pageHeader('Ask Sutram','Your agency\'s knowledge. One intelligent conversation.')}${liveReport(a,resource)}</div>`;
   if(tab==='settings'&&enabled){
     const settings=resource('agency:'+a+':profile',()=>accountApi<any>('/agency-profile?agencyId='+a));
+    const aiPrefs=resource('agency:'+a+':ai-prefs',()=>accountApi<any>('/ai-preferences?agencyId='+a));
     const record=settings.data;
+    const ai=aiPrefs.data;
     return html`<div class="page">${pageHeader('Settings',agency.agencyName)}
+      ${card('AI Preferences & Usage Telemetry',ai?html`
+        <div class="kpi-grid" style="margin-bottom:14px">
+          ${kpi('AI Runs (This Month)',ai.usage?.totalRuns??0,{tone:'navy'})}
+          ${kpi('Tier 1 vs Tier 2',`${ai.usage?.tier1Runs??0} / ${ai.usage?.tier2Runs??0}`,{tone:'blue',sub:'Fast / High-Reasoning'})}
+          ${kpi('Fallbacks Triggered',ai.usage?.fallbackCount??0,{tone:'amber'})}
+          ${kpi('Active Provider',ai.usage?.activeProvider||'Gemini',{tone:'green'})}
+        </div>
+        <form data-submit="acct.saveAiPrefs" data-agency="${a}" class="form-grid" style="margin-bottom:8px">
+          <label style="display:flex;align-items:center;gap:8px;grid-column:1/-1"><input type="checkbox" name="enabled" ${ai.autoAdvanceEnabled!==false?'checked':''} /><span>Enable Confidence-Based Auto-Advance QC</span></label>
+          <label>Minimum Auto-Advance Score (85–98)<input type="number" name="threshold" min="85" max="98" value="${ai.autoAdvanceThreshold??90}" required /></label>
+          <div style="grid-column:1/-1"><button class="btn btn-primary btn-sm" type="submit">Save AI Preferences</button></div>
+        </form>
+      `:aiPrefs.error?alertBox('warning','AI Preferences unavailable.'):html`<p class="muted small">Loading AI preferences…</p>`)}
       ${card('Subscription & Billing',record?.subscription?html`<div class="kpi-grid" style="margin-bottom:10px">
         ${kpi('Plan',record.subscription.plan,{tone:'navy'})}
         ${kpi('Status',record.subscription.status,{tone:record.subscription.status==='active'?'green':'amber'})}
@@ -1081,6 +1096,129 @@ actions({
     const form=el.closest('form') as HTMLFormElement;
     viewState(`content:${form.dataset.agency}:${form.dataset.user}:workspace:ui`,{}).question=String(new FormData(form).get('question')||'');
     rerender();
+  },
+  'content.dismissBanner':el=>{
+    (viewState(`content:${el.dataset.agency}:${el.dataset.user}:workspace:ui`,{}) as Record<string,any>).aiBanner='';
+    rerender();
+  },
+  'content.generateFirstDraft':async el=>{
+    const a=el.dataset.agency||'',p=el.dataset.project||'',id=el.dataset.id||'',u=el.dataset.user||'';
+    if(!a||!p||!id)return;
+    if(el.dataset.hasdraft==='1'&&!confirm('Replace your current unsaved draft with an AI First Draft?'))return;
+    const s=viewState(`content:${a}:${u}:workspace:ui`,{}) as Record<string,any>;
+    s.aiDraftLoading=true;s.aiError='';rerender();
+    try{
+      const sess=currentSession();
+      const res=await fetch('/api/content/generate-first-draft',{
+        method:'POST',
+        headers:{'Content-Type':'application/json',...(sess?.accessToken?{Authorization:'Bearer '+sess.accessToken}:{})},
+        body:JSON.stringify({agencyId:a,projectId:p,workId:id}),
+      });
+      const data=await res.json().catch(()=>({}));
+      if(!res.ok)throw new Error(data.error||'Could not generate AI First Draft.');
+      s.aiDraftLoading=false;
+      s.aiBanner=`AI First Draft generated from Client Brief & Brand Guidelines (${data.modelUsed||'AI'}) · Ready for writer refinement`;
+      invalidate('agency:'+a);
+      toast('AI First Draft ready in editor','success');
+      rerender();
+    }catch(err){
+      s.aiDraftLoading=false;
+      s.aiError=err instanceof Error?err.message:'AI First Draft generation failed.';
+      rerender();
+    }
+  },
+  'content.resolveRevision':async el=>{
+    const a=el.dataset.agency||'',p=el.dataset.project||'',id=el.dataset.id||'',u=el.dataset.user||'';
+    if(!a||!p||!id)return;
+    const s=viewState(`content:${a}:${u}:workspace:ui`,{}) as Record<string,any>;
+    const bodyEl=document.querySelector('textarea[name="body"]') as HTMLTextAreaElement|null;
+    const titleEl=document.querySelector('input[name="title"]') as HTMLInputElement|null;
+    const origDraft=bodyEl?.value||'';
+    s.aiError='';
+    toast('Applying reviewer feedback & checking brief compliance…','info');
+    try{
+      const sess=currentSession();
+      const res=await fetch('/api/content/resolve-revision',{
+        method:'POST',
+        headers:{'Content-Type':'application/json',...(sess?.accessToken?{Authorization:'Bearer '+sess.accessToken}:{})},
+        body:JSON.stringify({agencyId:a,projectId:p,workId:id,draftOverride:origDraft}),
+      });
+      const data=await res.json().catch(()=>({}));
+      if(!res.ok)throw new Error(data.error||'AI revision resolver failed.');
+      s.pendingRevision={agencyId:a,projectId:p,workId:id,title:titleEl?.value||'',revisedContent:data.revised_content||'',changesMade:data.changes_made||[],manualChecks:data.remaining_manual_checks||[],origDraft,modelUsed:data.modelUsed||'AI'};
+      openModal(()=>modalShell('AI Revision Preview',html`
+        <div class="stack" style="gap:12px">
+          <div><strong class="small">Changes Made (${data.modelUsed||'AI'})</strong>
+            <ul class="small" style="margin:6px 0 0 18px">${(data.changes_made||[]).map((c:string)=>html`<li>${c}</li>`)}</ul>
+          </div>
+          ${(data.remaining_manual_checks||[]).length?html`<div><strong class="small">Manual Checks Required</strong><ul class="small muted" style="margin:6px 0 0 18px">${data.remaining_manual_checks.map((m:string)=>html`<li>${m}</li>`)}</ul></div>`:''}
+          <div class="grid-2">
+            <div><strong class="small muted">Original Draft</strong><pre class="small" style="white-space:pre-wrap;max-height:220px;overflow:auto;padding:8px;border:1px solid var(--border);border-radius:6px">${origDraft}</pre></div>
+            <div><strong class="small">AI-Fixed Draft</strong><pre class="small" style="white-space:pre-wrap;max-height:220px;overflow:auto;padding:8px;border:1px solid var(--border);border-radius:6px">${data.revised_content||''}</pre></div>
+          </div>
+        </div>`,
+        html`<button class="btn" data-act="modal.close">Discard</button><button class="btn btn-primary" data-act="content.applyRevision" data-agency="${a}" data-user="${u}">Apply to Editor</button>`),'lg');
+    }catch(err){
+      s.aiError=err instanceof Error?err.message:'Could not resolve revision with AI.';
+      rerender();
+    }
+  },
+  'content.applyRevision':async el=>{
+    const a=el.dataset.agency||'',u=el.dataset.user||'';
+    const s=viewState(`content:${a}:${u}:workspace:ui`,{}) as Record<string,any>;
+    const rev=s.pendingRevision;
+    if(!rev)return;
+    await accountApi('/workflow',{
+      method:'POST',
+      body:{a:rev.agencyId,p:rev.projectId,workId:rev.workId,action:'save_draft',payload:{title:rev.title,body:rev.revisedContent},effectiveRole:'content'},
+    });
+    s.pendingRevision=null;
+    s.aiBanner=`AI revision fix applied (${rev.modelUsed}) · Review and click Submit for Execution QC when ready.`;
+    closeModal();
+    invalidate('agency:'+a);
+    toast('Applied AI revision to editor','success');
+    rerender();
+  },
+  'workflow.openQcReport':el=>{
+    const a=el.dataset.agency||'',id=el.dataset.id||'';
+    let task:any=null;
+    resources.forEach((r,k)=>{
+      if(k.startsWith(`agency:${a}`)&&r.data){
+        const list=(r.data as any).tasks;
+        if(Array.isArray(list))task=list.find((t:any)=>t.id===id)||task;
+      }
+    });
+    const rep=task?.details?.qc_report;
+    const det=Array.isArray(rep?.deterministic_checks)?rep.deterministic_checks:[];
+    const crit=Array.isArray(rep?.ai_result?.criteria_results)?rep.ai_result.criteria_results:[];
+    openModal(()=>modalShell('AI QC Evaluation Report',html`
+      <div class="stack" style="gap:12px">
+        <div class="kpi-grid kpi-3">
+          ${kpi('QC Score',`${task?.details?.qc_score??rep?.score??'—'}%`,{tone:'green'})}
+          ${kpi('Auto-Advanced',task?.details?.qc_auto_advanced?'Yes':'No',{tone:task?.details?.qc_auto_advanced?'green':'amber'})}
+          ${kpi('Model',rep?.model_used||'manual',{tone:'blue'})}
+        </div>
+        <div><strong class="small">Deterministic Checks</strong><div class="list" style="margin-top:6px">
+          ${det.map((c:any)=>html`<div class="list-row"><span class="list-main small">${c.name} · <span class="muted">${c.detail}</span></span>${badge(c.passed?'Pass':'Fail',c.passed?'green':'red')}</div>`)}
+        </div></div>
+        ${crit.length?html`<div><strong class="small">AI Criteria Breakdown</strong><div class="list" style="margin-top:6px">
+          ${crit.map((c:any)=>html`<div class="list-row"><span class="list-main small">${c.criterion} · <span class="muted">${c.note}</span></span>${badge(`${c.score}%`,c.passed?'green':'amber')}</div>`)}
+        </div></div>`:''}
+        ${rep?.ai_result?.summary?html`<p class="small muted">${rep.ai_result.summary}</p>`:''}
+      </div>`,html`<button class="btn btn-primary" data-act="modal.close">Close</button>`),'md');
+  },
+  'acct.saveAiPrefs':async el=>{
+    const form=el.closest('form') as HTMLFormElement;
+    const a=form.dataset.agency||'';
+    const fd=new FormData(form);
+    const enabled=fd.get('enabled')==='on';
+    const threshold=Number(fd.get('threshold')||90);
+    await submitting(form,async()=>{
+      await accountApi('/ai-preferences',{method:'POST',body:{agencyId:a,enabled,threshold}});
+      invalidate('agency:'+a+':ai-prefs');
+      toast('AI preferences saved','success');
+      rerender();
+    });
   },
   'workflow.transition':async el=>{
     const form=el.closest('form') as HTMLFormElement|null;

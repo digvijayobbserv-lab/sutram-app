@@ -292,10 +292,13 @@ export function contentWorkspacePage(opts: {
       page: html`<div class="page">
         <div class="page-head"><div><h1 style="margin:0">Content Studio</h1><p class="muted">Left: Approved Brief · Centre: Manual Content Editor · Right: AI QC &amp; Reviewer Feedback.</p></div>
           <div class="page-actions">
+            ${activeTask ? html`<button class="btn btn-sm btn-primary" data-act="content.generateFirstDraft" data-agency="${agencyId}" data-project="${activeTask.project_id}" data-id="${activeTask.id}" data-user="${userId}" data-hasdraft="${bodyText.trim().length > 0 ? '1' : '0'}">${state.aiDraftLoading ? 'Analyzing client brief, brand guidelines & approved tone...' : 'Generate AI First Draft'}</button>` : ''}
             <button class="btn btn-sm" data-act="content.togglePanel" data-agency="${agencyId}" data-user="${userId}" data-side="left">${state.studioPanelLeft ? 'Hide Brief' : 'Show Brief'}</button>
             <button class="btn btn-sm" data-act="content.togglePanel" data-agency="${agencyId}" data-user="${userId}" data-side="right">${state.studioPanelRight ? 'Hide QC & Feedback' : 'Show QC & Feedback'}</button>
           </div>
         </div>
+        ${state.aiBanner ? html`<div class="alert alert-info" style="margin-bottom:12px;display:flex;justify-content:space-between;align-items:center"><span>${state.aiBanner}</span><button class="btn btn-sm" type="button" data-act="content.dismissBanner" data-agency="${agencyId}" data-user="${userId}">Dismiss</button></div>` : ''}
+        ${state.aiError ? html`<div class="alert alert-error" style="margin-bottom:12px;display:flex;justify-content:space-between;align-items:center"><span>${state.aiError}</span><button class="btn btn-sm" type="button" data-act="content.generateFirstDraft" data-agency="${agencyId}" data-project="${activeTask?.project_id || ''}" data-id="${activeTask?.id || ''}" data-user="${userId}">Retry</button></div>` : ''}
         ${clientBar}
         <div style="display:grid;grid-template-columns:${cols};gap:16px;align-items:start">
           ${state.studioPanelLeft ? card('Approved Content Brief', activeTask ? html`
@@ -328,6 +331,10 @@ export function contentWorkspacePage(opts: {
           ` : empty('Select an assignment to start writing'))}
           ${state.studioPanelRight ? card('AI QC & Reviewer Feedback', html`
             ${d.revision_reason ? html`<div style="margin-bottom:10px;padding:10px;border-left:3px solid var(--red);background:rgba(230,0,0,.06)" class="small"><strong>Revision Required:</strong> ${d.revision_reason}</div>` : ''}
+            ${activeTask && (['revision_required', 'client_changes_requested'].includes(stg) || (aiQc?.failed?.length || 0) > 0) ? html`<div style="margin-bottom:12px">
+              <button class="btn btn-sm btn-primary" style="width:100%" type="button" data-act="content.resolveRevision" data-agency="${agencyId}" data-project="${activeTask.project_id}" data-id="${activeTask.id}" data-user="${userId}">Resolve with AI (1-Click)</button>
+            </div>` : ''}
+            ${d.qc_auto_advanced ? html`<div style="margin-bottom:10px"><button type="button" class="badge badge-green" style="border:0;cursor:pointer" data-act="workflow.openQcReport" data-agency="${agencyId}" data-id="${activeTask?.id || ''}">Auto-Verified by AI · ${d.qc_score || 90}%</button></div>` : ''}
             ${aiQc ? html`<div class="list" style="margin-bottom:10px">
               ${(aiQc.passed || []).map((p) => html`<div class="list-row"><span class="list-main small">${p}</span>${badge('Pass', 'green')}</div>`)}
               ${(aiQc.failed || []).map((f) => html`<div class="list-row"><span class="list-main small">${f}</span>${badge('Fix', 'red')}</div>`)}

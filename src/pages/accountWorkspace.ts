@@ -378,7 +378,7 @@ export function accountWorkspacePage(opts: {
             return html`<tr>
               <td><span class="strong">${clientNameOf(t.project_id)}</span><span class="muted small block">${d.service || 'Service'}</span></td>
               <td><span class="strong">${t.title}</span><span class="muted small block">${String(d.submitted_content || '').slice(0, 140)}…</span>${d.human_qc?.notes ? html`<span class="muted small block">QC: ${d.human_qc.notes}</span>` : ''}</td>
-              <td>${badge(`v${d.current_version || 1}`, 'sky')}</td>
+              <td>${badge(`v${d.current_version || 1}`, 'sky')} ${d.qc_auto_advanced ? html`<button type="button" class="badge badge-green" style="border:0;cursor:pointer;margin-left:4px" data-act="workflow.openQcReport" data-agency="${agencyId}" data-id="${t.id}">Auto-Verified by AI · ${d.qc_score || 90}%</button>` : ''}</td>
               <td><form data-submit="workflow.transition" data-agency="${agencyId}" data-project="${t.project_id}" data-id="${t.id}" class="page-actions" style="margin:0">
                 <input name="comment" placeholder="AM review note" style="min-width:140px">
                 <button class="btn btn-sm btn-primary" type="submit" name="action" value="am_approve">${needClient ? 'Approve → Client' : 'Authorize Execution'}</button>

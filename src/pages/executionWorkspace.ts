@@ -406,7 +406,10 @@ export function executionWorkspacePage(opts: {
             })}
           </tbody></table></div>` : empty('No execution evidence awaiting final verification'))}
         ` : card('All Submissions & Status', visibleTasks.filter((t) => resolveStage(t) !== 'assigned').length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Requirement</th><th>Client</th><th>Stage</th><th>Reviewer Notes</th></tr></thead><tbody>
-          ${visibleTasks.filter((t) => resolveStage(t) !== 'assigned').slice(0, 40).map((t) => html`<tr><td class="strong">${t.title}</td><td>${clientOf(t.project_id)}</td><td>${statusBadge(t)}</td><td class="small">${String(t.details?.revision_reason || t.details?.human_qc?.notes || '—')}</td></tr>`)}
+          ${visibleTasks.filter((t) => resolveStage(t) !== 'assigned').slice(0, 40).map((t) => {
+            const d = (t.details || {}) as Record<string, any>;
+            return html`<tr><td class="strong">${t.title}</td><td>${clientOf(t.project_id)}</td><td>${statusBadge(t)} ${d.qc_auto_advanced ? html`<button type="button" class="badge badge-green" style="border:0;cursor:pointer;margin-left:4px" data-act="workflow.openQcReport" data-agency="${agencyId}" data-id="${t.id}">Auto-Verified by AI · ${d.qc_score || 90}%</button>` : ''}</td><td class="small">${String(d.revision_reason || d.human_qc?.notes || '—')}</td></tr>`;
+          })}
         </tbody></table></div>` : empty('No submissions yet'))}
       </div>`,
     };

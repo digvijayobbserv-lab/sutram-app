@@ -9,6 +9,8 @@ import {normalizeServices} from './businessProfile.ts';
 import { operations } from './operations.ts';
 import { computeNextTransition, resolveStage } from '../src/core/workflowEngine.ts';
 import type { WorkflowAction } from '../src/core/workflowEngine.ts';
+import { evaluateQcGate, generateBriefFirstDraft, resolveRevisionWithAi } from './aiRouter.ts';
+import type { AiTelemetryRecord } from './aiRouter.ts';
 
 type AccountEnv = Record<string, string | undefined>;
 type Fetcher = typeof fetch;
@@ -583,6 +585,207 @@ export function createAccountHandler(
       }catch{return getError(503,'Session unavailable.');}
     }
 
+    const recordAiTelemetry = async (rec: AiTelemetryRecord) => {
+      try {
+        await requestFetch(`${baseUrl}/rest/v1/ai_usage_logs`, {
+          method: 'POST',
+          headers: { ...serviceHeaders(), Prefer: 'return=minimal' },
+          body: JSON.stringify(rec),
+        });
+      } catch { /* Non-blocking telemetry */ }
+    };
+
+    const readAgencyAiSettings = async (agencyId: string) => {
+      try {
+        const r = await requestFetch(`${baseUrl}/rest/v1/agencies?id=eq.${agencyId}&select=ai_auto_advance_qc,ai_auto_advance_threshold`, {
+          headers: serviceHeaders(),
+        });
+        const rows = r.ok ? await r.json() : [];
+        const row = Array.isArray(rows) ? rows[0] : null;
+        return {
+          autoAdvanceEnabled: row?.ai_auto_advance_qc !== false,
+          autoAdvanceThreshold: Math.max(85, Math.min(98, Number(row?.ai_auto_advance_threshold || 90))),
+        };
+      } catch {
+        return { autoAdvanceEnabled: true, autoAdvanceThreshold: 90 };
+      }
+    };
+
+    if (pathname === '/api/accounts/ai-preferences' && req.method === 'GET') {
+      const agencyId = url.searchParams.get('agencyId') || '';
+      if (!UUID.test(agencyId)) return getError(400, 'Choose a valid agency.');
+      const user = await requireUser(req);
+      if (user instanceof Response) return user;
+      if (!await approved(user, agencyId) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
+      const settings = await readAgencyAiSettings(agencyId);
+      const monthStart = new Date().toISOString().slice(0, 7) + '-01T00:00:00Z';
+      let logs: any[] = [];
+      try {
+        const lr = await requestFetch(
+          `${baseUrl}/rest/v1/ai_usage_logs?agency_id=eq.${agencyId}&created_at=gte.${encodeURIComponent(monthStart)}&select=tier,model_used,fallback_triggered,input_tokens,output_tokens,status`,
+          { headers: userHeaders(user.token) },
+        );
+        if (lr.ok) logs = await lr.json();
+      } catch { logs = []; }
+      const tier1Runs = logs.filter((l) => l.tier === 'tier_1').length;
+      const tier2Runs = logs.filter((l) => l.tier === 'tier_2').length;
+      const fallbackCount = logs.filter((l) => l.fallback_triggered).length;
+      return response(200, {
+        ...settings,
+        usage: {
+          totalRuns: logs.length,
+          tier1Runs,
+          tier2Runs,
+          fallbackCount,
+          activeProvider: env.ANTHROPIC_API_KEY ? 'Anthropic (Tier 2) + Gemini (Tier 1)' : env.GEMINI_API_KEY ? 'Google Gemini (Tier 1 & 2)' : 'Deterministic Fallback',
+        },
+      });
+    }
+
+    if (pathname === '/api/accounts/ai-preferences' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 2048);
+        if (body instanceof Response) return body;
+        const { agencyId, enabled, threshold } = body as Record<string, any>;
+        if (!UUID.test(String(agencyId || '')) || typeof enabled !== 'boolean') return getError(400, 'Invalid AI preference settings.');
+        const thr = Math.round(Number(threshold));
+        if (!Number.isFinite(thr) || thr < 85 || thr > 98) return getError(400, 'Minimum auto-advance score must be between 85 and 98.');
+        const rpcRes = await rpcAsUser(user, 'update_ai_preferences', { a: agencyId, enabled, threshold: thr });
+        if (!rpcRes.ok) {
+          const err = await rpcRes.json().catch(() => ({}));
+          return getError(rpcRes.status === 403 ? 403 : 400, err.message || 'Could not update AI preferences.');
+        }
+        return response(200, { result: await rpcRes.json() });
+      } catch { return getError(500, 'Could not update AI preferences.'); }
+    }
+
+    if (pathname === '/api/content/generate-first-draft' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 32000);
+        if (body instanceof Response) return body;
+        const { agencyId, projectId, workId } = body as Record<string, any>;
+        if (!UUID.test(String(agencyId || '')) || !UUID.test(String(projectId || '')) || !UUID.test(String(workId || ''))) {
+          return getError(400, 'Invalid content draft request.');
+        }
+        if (!await approved(user, String(agencyId)) && !await isPlatformOwner(user.id)) return getError(403, 'Workspace unavailable.');
+        const curRes = await requestFetch(`${baseUrl}/rest/v1/op_work?id=eq.${workId}&agency_id=eq.${agencyId}&project_id=eq.${projectId}&select=id,state,title,details`, {
+          headers: userHeaders(user.token),
+        });
+        const curRows = curRes.ok ? await curRes.json() : [];
+        const cur = Array.isArray(curRows) ? curRows[0] : null;
+        if (!cur) return getError(404, 'Content brief not found.');
+        const details = (cur.details && typeof cur.details === 'object') ? cur.details : {};
+        const service = String(details.service || 'Content');
+        const clientName = String(details.client_name || 'Client');
+        const brief = (details.brief && typeof details.brief === 'object') ? details.brief : { topic: cur.title };
+        // Strictly query up to 3 recently approved pieces for the EXACT same project_id (client isolation)
+        let approvedSamples: { title: string; excerpt: string }[] = [];
+        try {
+          const sr = await requestFetch(
+            `${baseUrl}/rest/v1/op_work?agency_id=eq.${agencyId}&project_id=eq.${projectId}&state=eq.approved&select=title,details&limit=3`,
+            { headers: userHeaders(user.token) },
+          );
+          if (sr.ok) {
+            const srows = await sr.json();
+            approvedSamples = (Array.isArray(srows) ? srows : []).map((r: any) => ({
+              title: String(r.title || ''),
+              excerpt: String(r.details?.submitted_content || '').slice(0, 220),
+            })).filter((x) => x.excerpt);
+          }
+        } catch { approvedSamples = []; }
+
+        const generated = await generateBriefFirstDraft({
+          agencyId: String(agencyId),
+          clientId: String(projectId),
+          clientName,
+          userId: user.id,
+          service,
+          brief,
+          brandGuidelines: details.brand_guidelines || undefined,
+          approvedSamples,
+          env,
+          onTelemetry: recordAiTelemetry,
+        });
+
+        const now = new Date().toISOString();
+        const versions = Array.isArray(details.versions) ? [...details.versions] : [];
+        const nextVer = versions.length + 1;
+        versions.push({
+          version: nextVer,
+          title: generated.title,
+          body: generated.content,
+          version_source: 'ai_first_draft',
+          model_used: generated.modelUsed,
+          submitted_by: `Sutram AI (${generated.modelUsed})`,
+          submitted_at: now,
+        });
+        const nextDetails = {
+          ...details,
+          stage: resolveStage({ state: cur.state, details }) === 'assigned' ? 'in_progress' : resolveStage({ state: cur.state, details }),
+          draft_title: generated.title,
+          draft_body: generated.content,
+          draft_updated_at: now,
+          ai_first_draft_notes: generated.notes,
+          ai_first_draft_model: generated.modelUsed,
+          versions,
+        };
+        await rpcAsUser(user, 'workflow_transition', {
+          a: agencyId, p: projectId, work_id: workId, next_state: cur.state || 'open', next_details: nextDetails,
+        });
+        return response(200, { ...generated, version: nextVer, details: nextDetails });
+      } catch (e) {
+        return getError(503, e instanceof Error ? e.message : 'AI first draft generation failed.');
+      }
+    }
+
+    if (pathname === '/api/content/resolve-revision' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 64000);
+        if (body instanceof Response) return body;
+        const { agencyId, projectId, workId, draftOverride } = body as Record<string, any>;
+        if (!UUID.test(String(agencyId || '')) || !UUID.test(String(projectId || '')) || !UUID.test(String(workId || ''))) {
+          return getError(400, 'Invalid revision request.');
+        }
+        if (!await approved(user, String(agencyId)) && !await isPlatformOwner(user.id)) return getError(403, 'Workspace unavailable.');
+        const curRes = await requestFetch(`${baseUrl}/rest/v1/op_work?id=eq.${workId}&agency_id=eq.${agencyId}&project_id=eq.${projectId}&select=id,state,title,details`, {
+          headers: userHeaders(user.token),
+        });
+        const curRows = curRes.ok ? await curRes.json() : [];
+        const cur = Array.isArray(curRows) ? curRows[0] : null;
+        if (!cur) return getError(404, 'Content item not found.');
+        const details = (cur.details && typeof cur.details === 'object') ? cur.details : {};
+        const currentDraft = String(draftOverride || details.draft_body || details.submitted_content || '').trim();
+        if (!currentDraft) return getError(400, 'No draft content available to revise.');
+        const reviewerFeedback = String(details.revision_reason || details.human_qc?.notes || details.client_approval?.notes || 'Address failed QC criteria.').trim();
+        const failedCriteria = [
+          ...(Array.isArray(details.ai_qc?.failed) ? details.ai_qc.failed : []),
+          ...(Array.isArray(details.qc_report?.ai_result?.critical_flags) ? details.qc_report.ai_result.critical_flags : []),
+        ];
+        const resolved = await resolveRevisionWithAi({
+          agencyId: String(agencyId),
+          clientId: String(projectId),
+          userId: user.id,
+          service: String(details.service || 'Content'),
+          currentDraft,
+          reviewerFeedback,
+          failedCriteria,
+          brief: (details.brief && typeof details.brief === 'object') ? details.brief : { topic: cur.title },
+          brandGuidelines: details.brand_guidelines || undefined,
+          env,
+          onTelemetry: recordAiTelemetry,
+        });
+        return response(200, resolved);
+      } catch (e) {
+        return getError(503, e instanceof Error ? e.message : 'AI revision resolver failed.');
+      }
+    }
+
     if (pathname === '/api/accounts/workflow' && req.method === 'POST') {
       try {
         const user = await requireUser(req);
@@ -596,7 +799,7 @@ export function createAccountHandler(
         if (!await approved(user, String(a)) && !await isPlatformOwner(user.id)) {
           return getError(403, 'Workspace unavailable.');
         }
-        const curRes = await requestFetch(`${baseUrl}/rest/v1/op_work?id=eq.${workId}&agency_id=eq.${a}&project_id=eq.${p}&select=id,state,details`, {
+        const curRes = await requestFetch(`${baseUrl}/rest/v1/op_work?id=eq.${workId}&agency_id=eq.${a}&project_id=eq.${p}&select=id,title,state,details`, {
           headers: userHeaders(user.token),
         });
         const curRows = curRes.ok ? await curRes.json() : [];
@@ -604,7 +807,7 @@ export function createAccountHandler(
         if (!cur) return getError(404, 'Work item not found.');
         const details = (cur.details && typeof cur.details === 'object') ? cur.details : {};
         const currentStage = resolveStage({ state: cur.state, details });
-        const { nextStage, nextState, nextDetails } = computeNextTransition({
+        const computed = computeNextTransition({
           currentStage,
           currentState: String(cur.state || 'open'),
           action: action as WorkflowAction,
@@ -614,6 +817,56 @@ export function createAccountHandler(
           actorName: typeof actorName === 'string' && actorName.trim() ? actorName.trim() : user.email,
           effectiveRole: String(effectiveRole || 'agency_admin'),
         });
+        let { nextStage, nextState, nextDetails } = computed;
+
+        // Feature 02: Confidence-Based Auto-Advance QC (Backend Only)
+        if (action === 'submit_content' || action === 'submit_evidence') {
+          const aiSettings = await readAgencyAiSettings(String(a));
+          const isEv = action === 'submit_evidence';
+          const outcome = await evaluateQcGate({
+            agencyId: String(a),
+            clientId: String(p),
+            userId: user.id,
+            autoAdvanceEnabled: aiSettings.autoAdvanceEnabled,
+            autoAdvanceThreshold: aiSettings.autoAdvanceThreshold,
+            service: String(details.service || 'General'),
+            title: String(isEv ? (nextDetails.evidence?.submission_title || cur.title) : (nextDetails.submitted_title || cur.title)),
+            body: String(isEv ? (nextDetails.evidence?.work_description || nextDetails.evidence?.execution_notes || '') : (nextDetails.submitted_content || '')),
+            brief: (details.brief && typeof details.brief === 'object') ? details.brief : { topic: cur.title, word_count: details.word_count },
+            publicationUrl: isEv ? String(nextDetails.evidence?.publication_url || '') : '',
+            isEvidence: isEv,
+            env,
+            onTelemetry: recordAiTelemetry,
+          });
+          nextDetails.qc_report = outcome;
+          nextDetails.qc_score = outcome.score;
+          nextDetails.qc_auto_advanced = outcome.auto_advance;
+          if (outcome.auto_advance) {
+            const fromStg = nextStage;
+            nextStage = isEv ? 'awaiting_final_am_release' : 'awaiting_am_approval';
+            nextState = 'complete';
+            nextDetails.stage = nextStage;
+            nextDetails.human_qc = {
+              status: 'approved',
+              reviewer: `Sutram AI QC (${outcome.model_used})`,
+              reviewed_at: new Date().toISOString(),
+              notes: `Auto-advanced by Sutram AI QC (Score: ${outcome.score}%, 0 critical flags)`,
+            };
+            const trail = Array.isArray(nextDetails.audit_trail) ? [...nextDetails.audit_trail] : [];
+            trail.push({
+              from_stage: fromStg,
+              to_stage: nextStage,
+              action: 'ai_auto_advance_qc',
+              actor_id: user.id,
+              actor_name: 'Sutram AI QC Gate',
+              effective_role: 'ai_qc_gate',
+              at: new Date().toISOString(),
+              comment: `Auto-advanced by Sutram AI QC (Score: ${outcome.score}%, 0 critical flags)`,
+            });
+            nextDetails.audit_trail = trail.slice(-40);
+          }
+        }
+
         const rpcRes = await rpcAsUser(user, 'workflow_transition', {
           a, p, work_id: workId, next_state: nextState, next_details: nextDetails,
         });
@@ -622,7 +875,7 @@ export function createAccountHandler(
           return getError(rpcRes.status === 403 ? 403 : 409, err.message || 'Workflow transition could not be saved.');
         }
         const updated = await rpcRes.json().catch(() => null);
-        return response(200, { result: updated, nextStage, nextState });
+        return response(200, { result: updated, nextStage, nextState, autoAdvanced: Boolean(nextDetails.qc_auto_advanced), qcScore: nextDetails.qc_score });
       } catch (e) {
         return getError(400, e instanceof Error ? e.message : 'Workflow transition failed.');
       }

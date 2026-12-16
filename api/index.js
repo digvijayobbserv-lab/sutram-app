@@ -48,7 +48,7 @@ export default async function handler(req, res) {
     const ip = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket?.remoteAddress || '0.0.0.0';
 
     let out;
-    if (path.startsWith('/api/accounts/')) {
+    if (path.startsWith('/api/accounts/') || path.startsWith('/api/content/')) {
       out = await handleAccounts(webReq);
     } else if (path === '/api/registration/research') {
       out = await handleRegistrationResearch(webReq, ip);
