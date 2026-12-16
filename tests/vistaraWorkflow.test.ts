@@ -7,7 +7,7 @@ test('016 migration restructures portfolio to 4 active clients (₹11,50,000 MRR
   const sql = readFileSync('supabase/production_migrations/016_vistara_workflow_and_seed.sql', 'utf8');
   assert.match(sql, /CREATE OR REPLACE FUNCTION public\.workflow_transition/);
   // Archives Eduvora (003) and UrbanNest Living (005)
-  assert.match(sql, /SET status = 'Archived'/);
+  assert.match(sql, /SET status = 'Inactive'/);
   assert.match(sql, /10000000-0000-4000-8000-000000000003/);
   assert.match(sql, /10000000-0000-4000-8000-000000000005/);
   // Creates Vistara Living (006) with ₹4,50,000 retainer across Reddit, SEO, GEO/AEO

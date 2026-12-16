@@ -67,7 +67,7 @@ BEGIN
 IF EXISTS (SELECT 1 FROM public.agencies WHERE id = '7313a46a-8a1c-424f-ab68-af4d18f0d05f' AND status = 'Active') THEN
 
 UPDATE public.clients
-SET status = 'Archived'
+SET status = 'Inactive'
 WHERE agency_id = '7313a46a-8a1c-424f-ab68-af4d18f0d05f'
   AND id IN ('10000000-0000-4000-8000-000000000003', '10000000-0000-4000-8000-000000000005');
 
@@ -87,7 +87,7 @@ WHERE agency_id = '7313a46a-8a1c-424f-ab68-af4d18f0d05f'
 -- Revoke sample portal access for archived clients if client_memberships exists
 IF to_regclass('public.client_memberships') IS NOT NULL THEN
   UPDATE public.client_memberships
-  SET status = 'revoked'
+  SET status = 'suspended'
   WHERE agency_id = '7313a46a-8a1c-424f-ab68-af4d18f0d05f'
     AND client_id IN ('10000000-0000-4000-8000-000000000003', '10000000-0000-4000-8000-000000000005');
 END IF;

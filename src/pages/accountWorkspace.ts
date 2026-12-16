@@ -93,7 +93,7 @@ async function loadAccountWorkspace(agencyId: string) {
     } catch { return null; }
   }))).filter((x): x is Row => Boolean(x));
   const assignedClientIds = new Set(activeProjects.map((p) => p.client_id).filter(Boolean));
-  const clients = (clientsRes.clients || []).filter((c) => c.status !== 'Archived' && assignedClientIds.has(c.id));
+  const clients = (clientsRes.clients || []).filter((c) => !['Archived', 'Inactive'].includes(String(c.status || '')) && assignedClientIds.has(c.id));
   return { projects: activeProjects, clients, tasks, views, reports, invoices, balances };
 }
 
