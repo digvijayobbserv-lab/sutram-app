@@ -100,7 +100,14 @@ async function handleApi(req, res, url) {
   const isSow = url.pathname === '/api/ai/sow-extract';
   const isResearch = url.pathname === '/api/ai/website-research';
   const isOnboard = url.pathname === '/api/ai/onboard-analyze';
-  if (url.pathname.startsWith('/api/accounts/') || url.pathname.startsWith('/api/content/')) {
+  if (
+    url.pathname.startsWith('/api/accounts/') ||
+    url.pathname.startsWith('/api/content/') ||
+    url.pathname.startsWith('/api/execution/') ||
+    url.pathname.startsWith('/api/growth/') ||
+    url.pathname.startsWith('/api/intelligence/') ||
+    url.pathname === '/api/ai/check-scope-creep'
+  ) {
     let mod;
     try { mod = await import('../server/accounts.ts'); }
     catch (e) {

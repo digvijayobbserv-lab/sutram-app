@@ -1233,6 +1233,158 @@ actions({
       rerender();
     });
   },
+  'exec.verifyLiveUrl':async el=>{
+    const a=el.dataset.agency||'',p=el.dataset.project||'',id=el.dataset.id||'',url=el.dataset.url||'';
+    if(!a||!url)return;
+    toast('Verifying live publication URL…','info');
+    const sess=currentSession();
+    const res=await fetch('/api/execution/verify-evidence-url',{
+      method:'POST',
+      headers:{'Content-Type':'application/json',...(sess?.accessToken?{Authorization:'Bearer '+sess.accessToken}:{})},
+      body:JSON.stringify({agencyId:a,projectId:p,workId:id,url}),
+    });
+    const data=await res.json().catch(()=>({}));
+    if(!res.ok)throw new AppError(data.error||'URL verification failed.');
+    const st=data.result?.verification_status||'unable_to_verify';
+    invalidate(`exec:${a}:`);invalidate(`am:${a}:`);
+    toast(`URL status: ${st.replace(/_/g,' ')}`,st==='live'?'success':st==='removed'?'error':'warning');
+    rerender();
+  },
+  'am.checkScopeCreep':async el=>{
+    const form=el.closest('form') as HTMLFormElement;
+    const a=form.dataset.agency||'';
+    const fd=new FormData(form);
+    const clientId=String(fd.get('clientId')||'');
+    const sourceType=String(fd.get('sourceType')||'client_request');
+    const textContent=String(fd.get('textContent')||'');
+    await submitting(form,async()=>{
+      const sess=currentSession();
+      const res=await fetch('/api/ai/check-scope-creep',{
+        method:'POST',
+        headers:{'Content-Type':'application/json',...(sess?.accessToken?{Authorization:'Bearer '+sess.accessToken}:{})},
+        body:JSON.stringify({agencyId:a,clientId,sourceType,textContent}),
+      });
+      const data=await res.json().catch(()=>({}));
+      if(!res.ok)throw new AppError(data.error||'Scope-creep analysis failed.');
+      (viewState(`am:${a}:workspace:ui`,{}) as Record<string,any>).scopeCreep={...data.result,clientId};
+      toast(data.result?.is_out_of_scope?'Out-of-scope work flagged':'Request is within signed SOW',data.result?.is_out_of_scope?'warning':'success');
+      rerender();
+    });
+  },
+  'am.reviewChangeOrder':el=>{
+    const a=el.dataset.agency||'';
+    const sc=(viewState(`am:${a}:workspace:ui`,{}) as Record<string,any>).scopeCreep;
+    if(!sc)return;
+    const co=sc.draft_change_order||{};
+    openModal(()=>modalShell('Draft Add-on Quote / Change Order',html`
+      <div class="stack" style="gap:10px">
+        <label>Change Order Title<input value="${co.title||''}" /></label>
+        <label>Client-Facing Summary<textarea rows="3">${co.client_facing_summary||''}</textarea></label>
+        <label>Fee (Editable)<input value="${co.fee_note||'TBD / Configure Fee'}" /></label>
+        <div><strong class="small">Out-of-Scope Items</strong><ul class="small" style="margin:4px 0 0 18px">
+          ${(sc.out_of_scope_items||[]).map((x:any)=>html`<li><strong>${x.item}</strong> — ${x.reason} (${x.estimated_effort})</li>`)}
+        </ul></div>
+      </div>`,
+      html`<button class="btn" data-act="modal.close">Close</button><button class="btn btn-primary" data-act="am.saveAmendment" data-agency="${a}">Save as Scope Amendment Request</button>`),'md');
+  },
+  'am.saveAmendment':el=>{
+    const a=el.dataset.agency||'';
+    emitNotification({agencyId:a,category:'scope',title:'Scope Amendment Request Saved',detail:'Draft Change Order recorded for AM & Admin review.',href:`#/agency/${a}/client-management/scope`,dedupeKey:`co:${a}:${Date.now()}`});
+    closeModal();
+    toast('Saved as Scope Amendment Request','success');
+  },
+  'growth.scanWhitespace':async el=>{
+    const a=el.dataset.agency||'',clientId=el.dataset.client||'';
+    toast('Scanning active portfolio for white-space opportunities…','info');
+    const sess=currentSession();
+    const res=await fetch('/api/growth/detect-whitespace',{
+      method:'POST',
+      headers:{'Content-Type':'application/json',...(sess?.accessToken?{Authorization:'Bearer '+sess.accessToken}:{})},
+      body:JSON.stringify({agencyId:a,clientId}),
+    });
+    const data=await res.json().catch(()=>({}));
+    if(!res.ok)throw new AppError(data.error||'White-space scan failed.');
+    (viewState(`am:${a}:workspace:ui`,{}) as Record<string,any>).whitespaceOpps=data.opportunities||[];
+    toast(`Found ${(data.opportunities||[]).length} white-space opportunity(ies)`,'success');
+    rerender();
+  },
+  'growth.generateDeck':async el=>{
+    const a=el.dataset.agency||'',idx=Number(el.dataset.idx||0);
+    const opps=((viewState(`am:${a}:workspace:ui`,{}) as Record<string,any>).whitespaceOpps as any[])||[];
+    const opp=opps[idx];
+    if(!opp)return;
+    toast('Generating 16:9 Expansion Pitch Deck…','info');
+    const sess=currentSession();
+    const res=await fetch('/api/growth/generate-upsell-deck',{
+      method:'POST',
+      headers:{'Content-Type':'application/json',...(sess?.accessToken?{Authorization:'Bearer '+sess.accessToken}:{})},
+      body:JSON.stringify({agencyId:a,...opp}),
+    });
+    const data=await res.json().catch(()=>({}));
+    if(!res.ok)throw new AppError(data.error||'Expansion deck generation failed.');
+    const bin=Uint8Array.from(atob(data.base64),c=>c.charCodeAt(0));
+    const blob=new Blob([bin],{type:data.mimeType||'application/pdf'});
+    const link=document.createElement('a');
+    link.href=URL.createObjectURL(blob);
+    link.download=data.filename||'Expansion_Deck.pdf';
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(link.href),60000);
+    toast(`Downloaded ${link.download}`,'success');
+  },
+  'intel.loadChurnRadar':async el=>{
+    const a=el.dataset.agency||'';
+    toast('Calculating Predictive Churn Radar…','info');
+    const sess=currentSession();
+    const res=await fetch(`/api/intelligence/churn-radar?agencyId=${encodeURIComponent(a)}`,{
+      headers:{...(sess?.accessToken?{Authorization:'Bearer '+sess.accessToken}:{})},
+    });
+    const data=await res.json().catch(()=>({}));
+    if(!res.ok)throw new AppError(data.error||'Churn radar failed.');
+    (viewState(`am:${a}:workspace:ui`,{}) as Record<string,any>).churnRadar=data.radar||[];
+    toast('Churn & Risk Radar updated','success');
+    rerender();
+  },
+  'intel.openRecovery':async el=>{
+    const a=el.dataset.agency||'',clientId=el.dataset.client||'';
+    if(!a||!clientId)return;
+    toast('Generating 3-point AI recovery plan…','info');
+    const sess=currentSession();
+    const res=await fetch('/api/intelligence/churn-radar',{
+      method:'POST',
+      headers:{'Content-Type':'application/json',...(sess?.accessToken?{Authorization:'Bearer '+sess.accessToken}:{})},
+      body:JSON.stringify({agencyId:a,clientId}),
+    });
+    const data=await res.json().catch(()=>({}));
+    if(!res.ok)throw new AppError(data.error||'Could not generate recovery plan.');
+    const entry=data.entry||{};
+    const actionsList:string[]=data.recovery?.actions||[];
+    openModal(()=>modalShell(`Recovery Plan · ${entry.clientName||'Client'}`,html`
+      <div class="stack" style="gap:12px">
+        <div class="kpi-grid kpi-3">
+          ${kpi('Risk Score',`${entry.riskScore??0}/100`,{tone:entry.riskScore>=55?'red':'amber'})}
+          ${kpi('Classification',entry.classification||'Moderate',{tone:entry.riskScore>=55?'red':'amber'})}
+          ${kpi('Delivery Pace',`${entry.deliveryPacePct??100}%`,{tone:'blue'})}
+        </div>
+        <div><strong class="small">Triggered Risk Signals</strong><div class="page-actions" style="margin-top:6px">
+          ${(entry.signals||[]).map((s:string)=>badge(s,'amber'))}
+        </div></div>
+        <div><strong class="small">3-Point AI Recovery Action Plan</strong><ol class="small" style="margin:6px 0 0 18px">
+          ${actionsList.map((act:string)=>html`<li>${act}</li>`)}
+        </ol></div>
+      </div>`,
+      html`<button class="btn" data-act="modal.close">Close</button><button class="btn btn-primary" data-act="intel.createEscalationTask" data-agency="${a}" data-client="${clientId}" data-cname="${entry.clientName||'Client'}">Create Escalation Task</button>`),'md');
+  },
+  'intel.createEscalationTask':async el=>{
+    const a=el.dataset.agency||'',cname=el.dataset.cname||'Client';
+    const amData=resources.get(`am:${a}:workspace`)?.data as any;
+    const proj=amData?.projects?.find((p:any)=>p.client_id===el.dataset.client)||amData?.projects?.[0];
+    if(proj){
+      await operationalRepository(a).write('work',{kind:'task',title:`Escalation Recovery Follow-up — ${cname}`,due_on:new Date().toISOString().slice(0,10)},proj.id);
+    }
+    emitNotification({agencyId:a,category:'escalation',title:`Escalation Created: ${cname}`,detail:'Recovery follow-up task added to execution queue.',href:`#/agency/${a}/operations/delivery`,dedupeKey:`esc:${a}:${Date.now()}`});
+    closeModal();
+    toast(`Escalation task created for ${cname}`,'success');
+  },
   'workflow.transition':async el=>{
     const form=el.closest('form') as HTMLFormElement|null;
     const src=form||el;

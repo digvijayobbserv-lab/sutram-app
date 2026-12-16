@@ -393,9 +393,24 @@ export function executionWorkspacePage(opts: {
             ${qcEvidenceQueue.map((t) => {
               const d = (t.details || {}) as Record<string, any>;
               const ev = (d.evidence || {}) as Record<string, any>;
+              const lv = d.link_verification as Record<string, any> | undefined;
+              const pubUrl = String(ev.publication_url || '');
+              const lvBadge = lv?.verification_status === 'live'
+                ? badge('Live Verified', 'green')
+                : lv?.verification_status === 'removed'
+                  ? badge('Removed / Broken', 'red')
+                  : lv?.verification_status === 'unable_to_verify'
+                    ? badge('Unable to Verify', 'amber')
+                    : '';
               return html`<tr>
                 <td><span class="strong">${clientOf(t.project_id)}</span><span class="muted small block">${d.service || 'Service'}</span></td>
-                <td><span class="strong">${t.title}</span><span class="muted small block">${ev.work_description || ev.execution_notes || 'Evidence attached'} ${ev.publication_url ? `· ${ev.publication_url}` : ''}</span></td>
+                <td><span class="strong">${t.title}</span><span class="muted small block">${ev.work_description || ev.execution_notes || 'Evidence attached'} ${pubUrl ? `· ${pubUrl}` : ''}</span>
+                  ${pubUrl ? html`<div class="page-actions" style="margin-top:6px">
+                    <button type="button" class="btn btn-sm" data-act="exec.verifyLiveUrl" data-agency="${agencyId}" data-project="${t.project_id}" data-id="${t.id}" data-url="${pubUrl}">Verify Live URL</button>
+                    ${lvBadge}
+                    ${lv?.verification_status === 'removed' ? html`<button type="button" class="btn btn-sm" data-act="workflow.transition" data-agency="${agencyId}" data-project="${t.project_id}" data-id="${t.id}" data-action="reject_evidence" data-comment="Auto-flagged: Submitted publication URL returned Removed / Broken.">Flag for Re-Execution</button>` : ''}
+                  </div>` : ''}
+                </td>
                 <td class="small">${ev.submitted_by || 'Execution'} · ${fmtDate(String(ev.executed_on || '').slice(0, 10))}</td>
                 <td><form data-submit="workflow.transition" data-agency="${agencyId}" data-project="${t.project_id}" data-id="${t.id}" class="page-actions" style="margin:0">
                   <input name="comment" placeholder="Verification notes" style="min-width:150px">

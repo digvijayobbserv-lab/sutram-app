@@ -201,13 +201,24 @@ export function accountWorkspacePage(opts: {
       ...awaitingInternal.slice(0, 2).map((t) => ({ title: `Internal review pending: ${t.title}`, sub: `${t.clientName}`, tone: 'sky', tag: 'Internal QA', href: `${base}/approvals` })),
     ].slice(0, 6);
 
+    const radarState = (state as Record<string, any>).churnRadar as any[] | undefined;
     const intelPanel = html`<section class="card" style="background:#101010;color:#fff;border-color:#262626;margin-top:16px">
-      <div class="card-head" style="border-bottom-color:#262626"><div><h3 style="color:#fff">Stay ahead of every account.</h3><span class="small" style="color:#a3a3a3">Sutram Intelligence · Grounded in assigned portfolio records</span></div><a class="btn btn-sm btn-primary" href="${base}/ask">Ask Sutram →</a></div>
+      <div class="card-head" style="border-bottom-color:#262626"><div><h3 style="color:#fff">Stay ahead of every account.</h3><span class="small" style="color:#a3a3a3">Sutram Intelligence · Predictive Churn &amp; Account Health Radar</span></div>
+        <div class="page-actions">
+          <button class="btn btn-sm" type="button" data-act="intel.loadChurnRadar" data-agency="${agencyId}" data-scope="am">${radarState ? 'Refresh Churn Radar' : 'Run Churn Radar'}</button>
+          <a class="btn btn-sm btn-primary" href="${base}/ask">Ask Sutram →</a>
+        </div>
+      </div>
       <div class="card-body"><div class="list">
         ${delayedDeliv.length ? html`<a class="list-row" style="border-color:#262626;color:#f5f5f5" href="${base}/deliverables"><span class="badge badge-red">Delivery Risk</span><span class="list-main">${delayedDeliv.length} deliverable(s) past due date require execution coordination.</span></a>` : ''}
         ${pendingApprovals.length ? html`<a class="list-row" style="border-color:#262626;color:#f5f5f5" href="${base}/approvals"><span class="badge badge-amber">Client Commitment</span><span class="list-main">${pendingApprovals.length} verified deliverable(s) awaiting client sign-off.</span></a>` : ''}
         ${allGrowth.length ? html`<a class="list-row" style="border-color:#262626;color:#f5f5f5" href="${base}/growth"><span class="badge badge-blue">Growth Opportunity</span><span class="list-main">${allGrowth.length} account expansion opportunity(ies) ready for review.</span></a>` : ''}
         ${!delayedDeliv.length && !pendingApprovals.length ? html`<div class="list-row" style="border-color:#262626;color:#f5f5f5"><span class="badge badge-green">On Track</span><span class="list-main">All assigned engagements are healthy with no delayed deliverables.</span></div>` : ''}
+        ${radarState?.length ? radarState.map((r: any) => html`<div class="list-row" style="border-color:#262626;color:#f5f5f5">
+          <span class="badge badge-${r.classification === 'Critical' || r.classification === 'High' ? 'red' : r.classification === 'Moderate' ? 'amber' : 'green'}">${r.classification} · ${r.riskScore}/100</span>
+          <span class="list-main"><strong>${r.clientName}</strong> <span class="small" style="color:#a3a3a3">· ${(r.signals || []).join(' · ')}</span></span>
+          <button type="button" class="btn btn-sm" data-act="intel.openRecovery" data-agency="${agencyId}" data-client="${r.clientId}">Recovery Plan</button>
+        </div>`) : ''}
       </div></div>
     </section>`;
 
@@ -442,7 +453,29 @@ export function accountWorkspacePage(opts: {
           <button class="btn btn-sm ${sub === 'prep' ? 'btn-primary' : ''}" data-act="am.subTab" data-agency="${agencyId}" data-sub="prep">Prep Call (AI Brief)</button>
           <button class="btn btn-sm ${sub === 'intel' ? 'btn-primary' : ''}" data-act="am.subTab" data-agency="${agencyId}" data-sub="intel">Meeting Intelligence</button>
         </nav>
-        ${sub === 'intel' ? card('Meeting Intelligence · Post Call', empty('No meeting transcripts imported', 'Connect Fireflies.ai in Integrations or upload a consented transcript to extract MOM and confirmed action items.'))
+        ${sub === 'intel' ? html`
+          ${card('AI Scope-Creep & Margin Guard', html`
+            <p class="muted small" style="margin-bottom:10px">Compare meeting notes or incoming client requests against the client's signed SOW before committing execution bandwidth.</p>
+            <form data-submit="am.checkScopeCreep" data-agency="${agencyId}" class="workspace-form">
+              <div class="grid-2">
+                <label>Client<select name="clientId" required>${clients.map((c) => html`<option value="${c.id}" ${state.clientId === c.id ? 'selected' : ''}>${c.name}</option>`)}</select></label>
+                <label>Source Type<select name="sourceType"><option value="meeting_notes">Meeting Notes</option><option value="client_request">Client Request</option><option value="revision_cycle">Extra Revision Cycle</option></select></label>
+              </div>
+              <label>Meeting Notes or Request Text<textarea name="textContent" rows="4" required placeholder="e.g., Client asked for 10 extra Reddit threads and a new Instagram Reels campaign this month..."></textarea></label>
+              <button class="btn btn-primary btn-sm" type="submit">Check Scope Creep</button>
+            </form>
+            ${(() => {
+              const sc = (state as Record<string, any>).scopeCreep;
+              if (!sc) return '';
+              return sc.is_out_of_scope
+                ? html`<div class="alert alert-error" style="margin-top:12px"><strong>Out-of-Scope Work Detected (${sc.confidence} confidence):</strong> ${sc.matched_sow_clause}
+                  <div style="margin-top:8px"><button type="button" class="btn btn-sm btn-primary" data-act="am.reviewChangeOrder" data-agency="${agencyId}">Review Draft Add-on Quote</button></div>
+                </div>`
+                : html`<div class="alert alert-info" style="margin-top:12px"><strong>Within Signed SOW:</strong> ${sc.matched_sow_clause}</div>`;
+            })()}
+          `)}
+          ${card('Meeting Intelligence · Post Call', empty('No meeting transcripts imported', 'Connect Fireflies.ai in Integrations or paste meeting notes above to check scope alignment.'))}
+        `
         : card('Prep Call · AI-Powered Meeting Preparation', html`
           <div class="kpi-strip">
             <div class="kpi-strip-item"><small>Verified Deliverables</small><strong>${verifiedUnits} / ${committedUnits}</strong><span>Work completed</span></div>
@@ -506,14 +539,21 @@ export function accountWorkspacePage(opts: {
 
   // 12. GROWTH OPPORTUNITIES
   if (tab === 'growth') {
+    const scanned = ((state as Record<string, any>).whitespaceOpps as any[] | undefined) || [];
     return {
       title: `${agencyName} · Growth Opportunities`,
       page: html`<div class="page">
-        <div class="page-head"><div><h1 style="margin:0">Growth Opportunities</h1><p class="muted">Identify untapped potential and drive sustainable account growth.</p></div></div>
+        <div class="page-head"><div><h1 style="margin:0">Growth Opportunities</h1><p class="muted">Detect white-space service gaps and generate 1-click 16:9 Expansion Pitch Decks.</p></div>
+          <div class="page-actions"><button class="btn btn-primary btn-sm" type="button" data-act="growth.scanWhitespace" data-agency="${agencyId}" data-client="${state.clientId || ''}">Scan White-Space Opportunities</button></div>
+        </div>
         ${clientBar}
+        ${scanned.length ? card(`Detected White-Space Opportunities (${scanned.length})`, html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Client</th><th>Missing Service</th><th>Evidence &amp; Rationale</th><th>16:9 Pitch Deck</th></tr></thead><tbody>
+          ${scanned.map((o: any, idx: number) => html`<tr><td class="strong">${o.clientName}</td><td>${badge(o.targetService, 'blue')}</td><td class="small">${o.rationale}</td>
+            <td><button class="btn btn-sm btn-primary" type="button" data-act="growth.generateDeck" data-agency="${agencyId}" data-idx="${idx}" data-scope="am">Generate Expansion Deck (16:9)</button></td></tr>`)}
+        </tbody></table></div>`) : ''}
         ${card('Opportunity Portfolio', allGrowth.length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Client</th><th>Service</th><th>Evidence</th><th style="text-align:right">Est. Monthly Value</th><th>Stage</th></tr></thead><tbody>
           ${allGrowth.map((g) => html`<tr><td class="strong">${g.clientName}</td><td>${g.target_service}</td><td class="small">${g.finding}</td><td style="text-align:right">${fmtMoney(g.currency, g.monthly_increment_minor)}</td><td>${badge(growthStages[Math.max(0, ['identified', 'review', 'ready', 'pitched', 'negotiation', 'won', 'lost', 'hold'].indexOf(g.state))] || g.state, g.state === 'won' ? 'green' : 'blue')}</td></tr>`)}
-        </tbody></table></div>` : empty('No growth opportunities identified yet', 'Review verified deliverables to surface evidence-backed expansion opportunities.'))}
+        </tbody></table></div>` : empty('No growth opportunities identified yet', 'Click "Scan White-Space Opportunities" above to surface evidence-backed cross-sell gaps.'))}
       </div>`,
     };
   }

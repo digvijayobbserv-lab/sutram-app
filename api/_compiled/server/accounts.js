@@ -11,6 +11,15 @@ import { computeNextTransition, resolveStage } from '../src/core/workflowEngine.
                                                                     
 import { evaluateQcGate, generateBriefFirstDraft, resolveRevisionWithAi } from './aiRouter.js';
                                                        
+import {
+  verifyEvidenceUrl,
+  verifyClientLinksBatch,
+  checkScopeCreep,
+  detectWhitespaceOpportunities,
+  buildExpansionDeck,
+  computeChurnRadar,
+  generateChurnRecoveryPlan,
+} from './phase2Intel.js';
 
                                                      
                             
@@ -782,6 +791,262 @@ export function createAccountHandler(
         return response(200, resolved);
       } catch (e) {
         return getError(503, e instanceof Error ? e.message : 'AI revision resolver failed.');
+      }
+    }
+
+    if (pathname === '/api/execution/verify-evidence-url' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 8192);
+        if (body instanceof Response) return body;
+        const { agencyId, projectId, workId, url: targetUrl, brandKeyword } = body                       ;
+        if (!UUID.test(String(agencyId || '')) || typeof targetUrl !== 'string' || !targetUrl.trim()) {
+          return getError(400, 'Agency ID and publication URL are required.');
+        }
+        if (!await approved(user, String(agencyId)) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
+        const verification = await verifyEvidenceUrl({
+          url: targetUrl,
+          checkedBy: user.email,
+          brandKeyword: typeof brandKeyword === 'string' ? brandKeyword : undefined,
+        });
+        if (UUID.test(String(projectId || '')) && UUID.test(String(workId || ''))) {
+          const curRes = await supabase(`/rest/v1/op_work?id=eq.${workId}&agency_id=eq.${agencyId}&project_id=eq.${projectId}&select=id,state,details`, { method: 'GET' }, user.token);
+          const curRows = curRes.ok ? await curRes.json() : [];
+          const cur = Array.isArray(curRows) ? curRows[0] : null;
+          if (cur) {
+            const details = (cur.details && typeof cur.details === 'object') ? cur.details : {};
+            const trail = Array.isArray(details.audit_trail) ? [...details.audit_trail] : [];
+            trail.push({
+              from_stage: details.stage || 'evidence_submitted',
+              to_stage: details.stage || 'evidence_submitted',
+              action: 'verify_evidence_url',
+              actor_id: user.id,
+              actor_name: user.email,
+              effective_role: 'verifier',
+              at: verification.checked_at,
+              comment: `URL ${verification.verification_status}: ${verification.url}`,
+            });
+            await rpcAsUser(user, 'workflow_transition', {
+              a: agencyId,
+              p: projectId,
+              work_id: workId,
+              next_state: cur.state || 'open',
+              next_details: { ...details, link_verification: verification, audit_trail: trail.slice(-40) },
+            });
+          }
+        }
+        return response(200, { result: verification });
+      } catch (e) {
+        return getError(400, e instanceof Error ? e.message : 'URL verification failed.');
+      }
+    }
+
+    if (pathname === '/api/execution/verify-client-links' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 32000);
+        if (body instanceof Response) return body;
+        const { agencyId, items } = body                       ;
+        if (!UUID.test(String(agencyId || '')) || !Array.isArray(items)) return getError(400, 'Invalid batch verification request.');
+        if (!await approved(user, String(agencyId)) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
+        const results = await verifyClientLinksBatch({
+          items: items.slice(0, 10).map((x     ) => ({
+            workId: String(x.workId || ''),
+            url: String(x.url || ''),
+            brandKeyword: x.brandKeyword ? String(x.brandKeyword) : undefined,
+          })),
+          checkedBy: user.email,
+        });
+        return response(200, { results });
+      } catch (e) {
+        return getError(400, e instanceof Error ? e.message : 'Batch URL verification failed.');
+      }
+    }
+
+    if (pathname === '/api/ai/check-scope-creep' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 64000);
+        if (body instanceof Response) return body;
+        const { agencyId, clientId, projectId, sourceType = 'client_request', textContent } = body                       ;
+        if (!UUID.test(String(agencyId || '')) || !UUID.test(String(clientId || '')) || typeof textContent !== 'string' || !textContent.trim()) {
+          return getError(400, 'Agency, client, and request/meeting text are required.');
+        }
+        if (!await approved(user, String(agencyId)) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
+        const [clientRows, projRes] = await Promise.all([
+          rows(`clients?id=eq.${clientId}&agency_id=eq.${agencyId}&select=id,name,industry`),
+          supabase(`/rest/v1/op_projects?agency_id=eq.${agencyId}&client_id=eq.${clientId}&select=id,name,status`, { method: 'GET' }, user.token),
+        ]);
+        const client = clientRows[0];
+        if (!client) return getError(404, 'Client not found.');
+        const projs = projRes.ok ? await projRes.json() : [];
+        const pid = UUID.test(String(projectId || '')) ? String(projectId) : projs[0]?.id;
+        let signedSow                          = { services: projs.map((p     ) => p.name) };
+        let monthSummary                          = { delivered: 0, in_progress: 0 };
+        if (pid) {
+          const [cRes, wRes] = await Promise.all([
+            supabase(`/rest/v1/op_contracts?agency_id=eq.${agencyId}&project_id=eq.${pid}&select=terms&limit=1`, { method: 'GET' }, user.token),
+            supabase(`/rest/v1/op_work?agency_id=eq.${agencyId}&project_id=eq.${pid}&kind=eq.task&select=state&limit=300`, { method: 'GET' }, user.token),
+          ]);
+          const contracts = cRes.ok ? await cRes.json() : [];
+          if (contracts[0]?.terms) signedSow = contracts[0].terms;
+          const workRows = wRes.ok ? await wRes.json() : [];
+          if (Array.isArray(workRows)) {
+            monthSummary = {
+              delivered: workRows.filter((w     ) => w.state === 'approved').length,
+              in_progress: workRows.filter((w     ) => w.state !== 'approved').length,
+            };
+          }
+        }
+        const analysis = await checkScopeCreep({
+          agencyId: String(agencyId),
+          clientId: String(clientId),
+          clientName: client.name,
+          userId: user.id,
+          sourceType,
+          textContent: textContent.trim(),
+          signedSow,
+          monthUsageSummary: monthSummary,
+          env,
+          onTelemetry: recordAiTelemetry,
+        });
+        return response(200, { result: analysis });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'Scope-creep check failed.');
+      }
+    }
+
+    if (pathname === '/api/growth/detect-whitespace' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 16000);
+        if (body instanceof Response) return body;
+        const { agencyId, clientId } = body                       ;
+        if (!UUID.test(String(agencyId || ''))) return getError(400, 'Choose a valid agency.');
+        if (!await approved(user, String(agencyId)) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
+        const clientList = await rows(`clients?agency_id=eq.${agencyId}&status=eq.Active&select=id,name,industry`);
+        const [projRes, workRes] = await Promise.all([
+          supabase(`/rest/v1/op_projects?agency_id=eq.${agencyId}&status=eq.active&select=id,client_id,name`, { method: 'GET' }, user.token),
+          supabase(`/rest/v1/op_work?agency_id=eq.${agencyId}&kind=eq.task&state=eq.approved&select=project_id&limit=500`, { method: 'GET' }, user.token),
+        ]);
+        const projects = projRes.ok ? await projRes.json() : [];
+        const approvedWork = workRes.ok ? await workRes.json() : [];
+        const targetClients = (UUID.test(String(clientId || '')) ? clientList.filter((c     ) => c.id === clientId) : clientList).slice(0, 6);
+        const inputs = targetClients.map((c     ) => {
+          const cProjs = (Array.isArray(projects) ? projects : []).filter((p     ) => p.client_id === c.id);
+          const pids = new Set(cProjs.map((p     ) => p.id));
+          const verified = (Array.isArray(approvedWork) ? approvedWork : []).filter((w     ) => pids.has(w.project_id)).length;
+          return {
+            clientId: c.id,
+            clientName: c.name,
+            industry: c.industry || 'Digital',
+            activeServices: cProjs.map((p     ) => String(p.name || '')),
+            verifiedDeliverables: verified,
+          };
+        });
+        const opportunities = await detectWhitespaceOpportunities({
+          agencyId: String(agencyId),
+          userId: user.id,
+          clients: inputs,
+          env,
+          onTelemetry: recordAiTelemetry,
+        });
+        return response(200, { opportunities });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'White-space scan failed.');
+      }
+    }
+
+    if (pathname === '/api/growth/generate-upsell-deck' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 16000);
+        if (body instanceof Response) return body;
+        const { agencyId, clientId, clientName, industry, activeServices = [], verifiedCount = 0, targetService, rationale, recommendedOffer } = body                       ;
+        if (!UUID.test(String(agencyId || '')) || !clientName || !targetService) return getError(400, 'Client and target service are required.');
+        if (!await approved(user, String(agencyId)) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
+        const ag = (await rows(`agencies?id=eq.${agencyId}&select=name`))[0];
+        const doc = await buildExpansionDeck({
+          agencyId: String(agencyId),
+          agencyName: ag?.name || 'Opositive',
+          generatedBy: user.email,
+          clientId: String(clientId || agencyId),
+          clientName: String(clientName),
+          industry: String(industry || 'Digital'),
+          activeServices: Array.isArray(activeServices) ? activeServices.map(String) : [],
+          verifiedCount: Number(verifiedCount || 0),
+          targetService: String(targetService),
+          rationale: String(rationale || `Expand ${clientName} into ${targetService} based on active delivery performance.`),
+          recommendedOffer: String(recommendedOffer || `Structured ${targetService} monthly pilot.`),
+        });
+        return response(200, {
+          filename: doc.filename,
+          mimeType: doc.mimeType,
+          base64: Buffer.from(doc.bytes).toString('base64'),
+        });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'Expansion deck generation failed.');
+      }
+    }
+
+    if (pathname === '/api/intelligence/churn-radar' && (req.method === 'GET' || req.method === 'POST')) {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = req.method === 'POST' ? await readBody(req, 8192) : {};
+        if (body instanceof Response) return body;
+        const agencyId = String((req.method === 'GET' ? url.searchParams.get('agencyId') : (body       ).agencyId) || '');
+        if (!UUID.test(agencyId)) return getError(400, 'Choose a valid agency.');
+        if (!await approved(user, agencyId) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
+        const [clientList, projRes, workRes, invRes] = await Promise.all([
+          rows(`clients?agency_id=eq.${agencyId}&status=eq.Active&select=id,name,industry`),
+          supabase(`/rest/v1/op_projects?agency_id=eq.${agencyId}&status=eq.active&select=id,client_id,name`, { method: 'GET' }, user.token),
+          supabase(`/rest/v1/op_work?agency_id=eq.${agencyId}&kind=eq.task&select=project_id,state,due_on&limit=500`, { method: 'GET' }, user.token),
+          supabase(`/rest/v1/op_invoices?agency_id=eq.${agencyId}&select=project_id,state,due_on&limit=200`, { method: 'GET' }, user.token),
+        ]);
+        const projects = projRes.ok ? await projRes.json() : [];
+        const workRows = workRes.ok ? await workRes.json() : [];
+        const invRows = invRes.ok ? await invRes.json() : [];
+        const today = new Date().toISOString().slice(0, 10);
+        const inputs = clientList.map((c     ) => {
+          const cProjs = (Array.isArray(projects) ? projects : []).filter((p     ) => p.client_id === c.id);
+          const pids = new Set(cProjs.map((p     ) => p.id));
+          const cWork = (Array.isArray(workRows) ? workRows : []).filter((w     ) => pids.has(w.project_id));
+          const expectedToDate = cWork.filter((w     ) => !w.due_on || w.due_on <= today).length;
+          const verifiedToDate = cWork.filter((w     ) => w.state === 'approved' && (!w.due_on || w.due_on <= today)).length;
+          const overdueTasks = cWork.filter((w     ) => w.state !== 'approved' && w.due_on && w.due_on < today).length;
+          const revisionCount = cWork.filter((w     ) => w.state === 'rework').length;
+          const totalReviewed = cWork.filter((w     ) => ['approved', 'rework', 'complete'].includes(w.state)).length;
+          const overdueInvoicesCount = (Array.isArray(invRows) ? invRows : []).filter((i     ) => pids.has(i.project_id) && i.state !== 'draft' && i.due_on && i.due_on < today).length;
+          return {
+            clientId: c.id,
+            clientName: c.name,
+            services: cProjs.map((p     ) => String(p.name || '')),
+            expectedToDate,
+            verifiedToDate,
+            overdueTasks,
+            unresolvedDependencies: 0,
+            revisionCount,
+            totalReviewed,
+            overdueInvoicesCount,
+          };
+        });
+        const radar = computeChurnRadar(inputs);
+        const targetClientId = req.method === 'POST' ? String((body       ).clientId || '') : '';
+        if (targetClientId) {
+          const entry = radar.find((r) => r.clientId === targetClientId);
+          if (!entry) return getError(404, 'Client not found in radar.');
+          const recovery = await generateChurnRecoveryPlan({ agencyId, userId: user.id, entry, env, onTelemetry: recordAiTelemetry });
+          return response(200, { radar, entry, recovery });
+        }
+        return response(200, { radar });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'Churn radar calculation failed.');
       }
     }
 

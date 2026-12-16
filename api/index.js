@@ -48,7 +48,14 @@ export default async function handler(req, res) {
     const ip = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket?.remoteAddress || '0.0.0.0';
 
     let out;
-    if (path.startsWith('/api/accounts/') || path.startsWith('/api/content/')) {
+    if (
+      path.startsWith('/api/accounts/') ||
+      path.startsWith('/api/content/') ||
+      path.startsWith('/api/execution/') ||
+      path.startsWith('/api/growth/') ||
+      path.startsWith('/api/intelligence/') ||
+      path === '/api/ai/check-scope-creep'
+    ) {
       out = await handleAccounts(webReq);
     } else if (path === '/api/registration/research') {
       out = await handleRegistrationResearch(webReq, ip);
