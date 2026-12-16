@@ -15,8 +15,13 @@ async function readBody(req) {
 function toWebRequest(req, bodyBuf) {
   const proto = req.headers['x-forwarded-proto'] || 'https';
   const host = req.headers['x-forwarded-host'] || req.headers.host || 'localhost';
-  const rawPath = req.url || '/';
-  const url = `${proto}://${host}${rawPath.startsWith('/') ? rawPath : '/' + rawPath}`;
+  const rawUrl = req.url || '/';
+  const parsed = new URL(`${proto}://${host}${rawUrl.startsWith('/') ? rawUrl : '/' + rawUrl}`);
+  const rewrittenPath = parsed.searchParams.get('__path');
+  if (rewrittenPath) {
+    parsed.searchParams.delete('__path');
+    parsed.pathname = rewrittenPath.startsWith('/') ? rewrittenPath : '/' + rewrittenPath;
+  }
   const headers = new Headers();
   for (const [k, v] of Object.entries(req.headers)) {
     if (v === undefined) continue;
@@ -24,7 +29,7 @@ function toWebRequest(req, bodyBuf) {
   }
   const method = (req.method || 'GET').toUpperCase();
   const hasBody = method !== 'GET' && method !== 'HEAD' && bodyBuf.length > 0;
-  return new Request(url, { method, headers, body: hasBody ? new Uint8Array(bodyBuf) : undefined });
+  return new Request(parsed.toString(), { method, headers, body: hasBody ? new Uint8Array(bodyBuf) : undefined });
 }
 
 async function sendWebResponse(res, webRes) {

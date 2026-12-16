@@ -2,8 +2,11 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": "/api/index?__path=/api/$1" }
+  ],
   "functions": {
-    "api/[...path].js": {
+    "api/index.js": {
       "includeFiles": "api/_compiled/**"
     }
   },
