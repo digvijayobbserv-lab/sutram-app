@@ -1256,9 +1256,9 @@ actions({
         body:{a,p,workId,action,payload,effectiveRole,actorName},
       });
       const stageHref=res.nextStage==='awaiting_exec_qc'||res.nextStage==='ready_for_execution'||res.nextStage==='awaiting_final_qc'
-        ?`#/agency/${a}/department/qa`
+        ?`#/agency/${a}/department/quality`
         :res.nextStage==='awaiting_am_approval'||res.nextStage==='awaiting_final_am_release'
-          ?`#/agency/${a}/account/approvals`
+          ?`#/agency/${a}/client-management/approvals`
           :res.nextStage==='awaiting_client_approval'
             ?`#/agency/${a}/clients`
             :res.nextStage==='revision_required'||res.nextStage==='client_changes_requested'
