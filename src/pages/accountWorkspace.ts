@@ -81,18 +81,18 @@ async function loadAccountWorkspace(agencyId: string) {
   const viewsPromise = projectsPromise.then((projs) =>
     Promise.all(projs.filter((x) => x.status === 'active').map(async (p) => {
       try {
-        const res = await accountApi<any>('/workspace', { method: 'POST', body: { a: agencyId, p: p.id, cmd: 'view', d: {} } });
+        const res = await accountApi<any>('/workspace', { method: 'POST', body: { a: agencyId, p: p.id, cmd: 'view', d: {} }, signal: AbortSignal.timeout(5000) });
         return res.result ? { project: p, view: res.result } : null;
       } catch { return null; }
     })).then((arr) => arr.filter((x): x is Row => Boolean(x))),
-  );
+  ).catch(() => []);
   const [projects, clientsRes, tasks, reports, invoices, balances, views] = await Promise.all([
-    projectsPromise,
+    projectsPromise.catch(() => []),
     accountApi<{ clients: Row[] }>(`/clients?agencyId=${agencyId}`).catch(() => ({ clients: [] })),
-    read('work', 'task'),
-    read('work', 'report'),
-    read('invoices'),
-    read('balances'),
+    read('work', 'task').catch(() => []),
+    read('work', 'report').catch(() => []),
+    read('invoices').catch(() => []),
+    read('balances').catch(() => []),
     viewsPromise,
   ]);
   const activeProjects = projects.filter((x) => x.status === 'active');

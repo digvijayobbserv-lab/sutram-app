@@ -61,7 +61,7 @@ async function loadContentWorkspace(agencyId: string, role: string) {
   ]);
   const views = (await Promise.all(projects.filter((x) => x.status === 'active').map(async (p) => {
     try {
-      const res = await accountApi<any>('/workspace', { method: 'POST', body: { a: agencyId, p: p.id, cmd: 'view', d: {} } });
+      const res = await accountApi<any>('/workspace', { method: 'POST', body: { a: agencyId, p: p.id, cmd: 'view', d: {} }, signal: AbortSignal.timeout(5000) });
       return res.result ? { project: p, view: res.result } : null;
     } catch { return null; }
   }))).filter((x): x is Row => Boolean(x));
