@@ -66,15 +66,16 @@ DO $seed$
 BEGIN
 IF EXISTS (SELECT 1 FROM public.agencies WHERE id = '7313a46a-8a1c-424f-ab68-af4d18f0d05f' AND status = 'Active') THEN
 
+UPDATE public.op_projects
+SET status = 'archived', slot = NULL
+WHERE agency_id = '7313a46a-8a1c-424f-ab68-af4d18f0d05f'
+  AND client_id IN ('10000000-0000-4000-8000-000000000003', '10000000-0000-4000-8000-000000000005')
+  AND status IN ('active', 'draft');
+
 UPDATE public.clients
 SET status = 'Inactive'
 WHERE agency_id = '7313a46a-8a1c-424f-ab68-af4d18f0d05f'
   AND id IN ('10000000-0000-4000-8000-000000000003', '10000000-0000-4000-8000-000000000005');
-
-UPDATE public.op_projects
-SET status = 'archived', slot = NULL
-WHERE agency_id = '7313a46a-8a1c-424f-ab68-af4d18f0d05f'
-  AND id IN ('20000000-0000-4000-8000-000000000003', '20000000-0000-4000-8000-000000000005');
 
 -- Close open sample tasks on archived projects so they do not pollute active queues
 UPDATE public.op_work
