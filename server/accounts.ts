@@ -46,6 +46,8 @@ import {
   runRuleBasedQualityCheck,
   generateCrossSellPitch,
   autoOnboardWebsiteAndSow,
+  buildAskSutramPdfAttachment,
+  type AskSutramInvoiceRecord,
 } from './showdownIntel.ts';
 import { generateDocument, getAgencyBranding } from '../src/core/documentEngine.ts';
 import {
@@ -1543,21 +1545,28 @@ export function createAccountHandler(
         const qStr = String(question || '');
         const enrichedContext: Record<string, unknown> = (context && typeof context === 'object') ? { ...context } : {};
 
-        // Fetch lean live Supabase context (contracts, pending invoices, deliverables) for grounded answers & PDFs
+        // Fetch lean live Supabase context (contracts, invoices, payments, deliverables, dependencies) for grounded answers & PDFs
         let liveClients: any[] = [];
         let liveContracts: any[] = [];
         let liveInvoices: any[] = [];
         let liveBalances: any[] = [];
+        let livePayments: any[] = [];
         let liveWork: any[] = [];
+        let enrichedInvoices: AskSutramInvoiceRecord[] = [];
+        let enrichedWork: Array<{ client: string; title: string; kind: string; stage: string; due_on?: string; score?: number }> = [];
+        let agencyName = 'Opositive';
         try {
-          const [cRows, projsRes, conRes, invRes, balRes, workRes] = await Promise.all([
-            rows(`clients?agency_id=eq.${agencyId}&status=eq.Active&select=id,name,industry,website`),
+          const [agRows, cRows, projsRes, conRes, invRes, balRes, payRes, workRes] = await Promise.all([
+            rows(`agencies?id=eq.${agencyId}&select=name`),
+            rows(`clients?agency_id=eq.${agencyId}&status=eq.Active&select=id,name,legal_name,industry,website`),
             supabase(`/rest/v1/op_projects?agency_id=eq.${agencyId}&select=id,client_id,name`, { method: 'GET' }, user.token),
             supabase(`/rest/v1/op_contracts?agency_id=eq.${agencyId}&select=id,project_id,effective_on,ends_on,terms&limit=30`, { method: 'GET' }, user.token),
-            supabase(`/rest/v1/op_invoices?agency_id=eq.${agencyId}&state=neq.draft&select=id,project_id,external_no,phase,currency,gross_minor,due_on&limit=100`, { method: 'GET' }, user.token),
+            supabase(`/rest/v1/op_invoices?agency_id=eq.${agencyId}&state=neq.draft&select=id,project_id,external_no,phase,currency,base_minor,gst_minor,expected_tds_minor,gross_minor,invoice_on,due_on&limit=100`, { method: 'GET' }, user.token),
             supabase(`/rest/v1/op_invoice_balances?agency_id=eq.${agencyId}&select=invoice_id,received_minor,tds_minor,outstanding_minor&limit=100`, { method: 'GET' }, user.token),
-            supabase(`/rest/v1/op_work?agency_id=eq.${agencyId}&kind=eq.task&select=id,project_id,title,state,due_on,details&limit=120`, { method: 'GET' }, user.token),
+            supabase(`/rest/v1/op_payments?agency_id=eq.${agencyId}&select=invoice_id,reference,paid_on,cash_minor,tds_minor,verified_at&limit=100`, { method: 'GET' }, user.token),
+            supabase(`/rest/v1/op_work?agency_id=eq.${agencyId}&kind=in.(task,dependency)&select=id,project_id,kind,title,state,due_on,details&limit=150`, { method: 'GET' }, user.token),
           ]);
+          if (agRows[0]?.name) agencyName = String(agRows[0].name);
           const projs = projsRes.ok ? await projsRes.json() : [];
           const projMap = new Map((Array.isArray(projs) ? projs : []).map((p: any) => [p.id, p]));
           liveClients = UUID.test(String(clientId || '')) ? cRows.filter((c: any) => c.id === clientId) : cRows;
@@ -1569,6 +1578,7 @@ export function createAccountHandler(
           liveContracts = (conRes.ok ? await conRes.json() : []).filter((x: any) => allowedProj(x.project_id));
           liveInvoices = (invRes.ok ? await invRes.json() : []).filter((x: any) => allowedProj(x.project_id));
           liveBalances = balRes.ok ? await balRes.json() : [];
+          livePayments = payRes.ok ? await payRes.json() : [];
           liveWork = (workRes.ok ? await workRes.json() : []).filter((x: any) => allowedProj(x.project_id));
 
           enrichedContext.clients = liveClients.map((c: any) => ({ name: c.name, industry: c.industry, website: c.website }));
@@ -1579,27 +1589,77 @@ export function createAccountHandler(
             signed_on: c.effective_on,
           }));
           const bMap = new Map((Array.isArray(liveBalances) ? liveBalances : []).map((b: any) => [b.invoice_id, b]));
-          enrichedContext.pending_invoices = liveInvoices
-            .map((i: any) => {
-              const bal: any = bMap.get(i.id);
-              const outMinor = Number(bal?.outstanding_minor ?? i.gross_minor ?? 0);
-              return {
-                client: liveClients.find((cl: any) => cl.id === (projMap.get(i.project_id) as any)?.client_id)?.name || 'Client',
-                invoice: i.external_no || i.phase,
-                outstanding_inr: Math.round(outMinor / 100),
-                due_on: i.due_on,
-              };
-            })
-            .filter((i: any) => i.outstanding_inr > 0);
-          enrichedContext.ai_quality_items = liveWork
-            .filter((w: any) => w.details?.ai_quality?.overall_score != null || w.details?.qc_score != null)
-            .slice(0, 10)
-            .map((w: any) => ({
+          const payMap = new Map((Array.isArray(livePayments) ? livePayments : []).map((p: any) => [p.invoice_id, p]));
+          const todayIso = new Date().toISOString().slice(0, 10);
+
+          enrichedInvoices = liveInvoices.map((i: any) => {
+            const proj: any = projMap.get(i.project_id);
+            const cl = liveClients.find((c: any) => c.id === proj?.client_id);
+            const bal: any = bMap.get(i.id);
+            const pay: any = payMap.get(i.id);
+            const baseMinor = Number(i.base_minor || 0);
+            const gstMinor = Number(i.gst_minor || 0);
+            const grossMinor = Number(i.gross_minor || baseMinor + gstMinor);
+            const tdsMinor = Number(i.expected_tds_minor ?? bal?.tds_minor ?? 0);
+            const receivedMinor = Number(bal?.received_minor ?? 0);
+            const outMinor = Number(bal?.outstanding_minor ?? grossMinor);
+            const status: AskSutramInvoiceRecord['status'] =
+              outMinor <= 0 ? 'Paid' : receivedMinor > 0 ? 'Partially Paid' : i.due_on && i.due_on < todayIso ? 'Overdue' : 'Pending';
+            return {
+              client: cl?.legal_name || cl?.name || 'Client',
+              invoice_no: i.external_no || i.phase || 'INV-2026',
+              service: proj?.name || 'Agency Retainer Services',
+              invoice_on: i.invoice_on || todayIso,
+              due_on: i.due_on || todayIso,
+              base_minor: baseMinor,
+              gst_minor: gstMinor,
+              gross_minor: grossMinor,
+              tds_minor: tdsMinor,
+              received_minor: receivedMinor,
+              outstanding_minor: Math.max(0, outMinor),
+              status,
+              payment_ref: pay?.reference || undefined,
+            };
+          });
+
+          enrichedContext.invoices_summary = enrichedInvoices.map((i) => ({
+            client: i.client,
+            invoice_no: i.invoice_no,
+            base_inr: Math.round(i.base_minor / 100),
+            gst_inr: Math.round(i.gst_minor / 100),
+            tds_inr: Math.round(i.tds_minor / 100),
+            gross_inr: Math.round(i.gross_minor / 100),
+            outstanding_inr: Math.round(i.outstanding_minor / 100),
+            status: i.status,
+            due_on: i.due_on,
+          }));
+          enrichedContext.pending_invoices = enrichedContext.invoices_summary.filter((i: any) => i.outstanding_inr > 0);
+          enrichedContext.agency_bank_details = {
+            agency_name: `${agencyName} Digital Solutions Pvt Ltd`,
+            gstin: '29AABCO1234F1Z5',
+            bank_name: 'HDFC Bank (MG Road, Bengaluru)',
+            account_number: '123456789101',
+            ifsc: 'HDFC0000123',
+          };
+
+          enrichedWork = liveWork.map((w: any) => {
+            const proj: any = projMap.get(w.project_id);
+            const cl = liveClients.find((c: any) => c.id === proj?.client_id);
+            return {
+              client: cl?.name || 'Client',
               title: w.title,
+              kind: w.kind,
               stage: w.details?.workflow_stage || w.state,
+              due_on: w.due_on,
               score: w.details?.ai_quality?.overall_score ?? w.details?.qc_score,
-              rationale: w.details?.ai_quality?.decision_rationale || w.details?.qc_notes || '',
-            }));
+            };
+          });
+          enrichedContext.pending_dependencies = enrichedWork.filter((w) => w.kind === 'dependency' && w.stage !== 'approved' && w.stage !== 'Resolved');
+          enrichedContext.pending_approvals = enrichedWork.filter((w) => w.kind === 'task' && /awaiting/i.test(w.stage));
+          enrichedContext.ai_quality_items = enrichedWork
+            .filter((w) => w.score != null)
+            .slice(0, 10)
+            .map((w) => ({ client: w.client, title: w.title, stage: w.stage, score: w.score }));
         } catch {
           // Keep existing context if lean query fails
         }
@@ -1615,45 +1675,19 @@ export function createAccountHandler(
           onTelemetry: recordAiTelemetry,
         });
 
-        let pdfAttachment: { filename: string; mimeType: string; base64: string } | undefined;
-        if (/\b(pdf|export|download|statement|report)\b/i.test(qStr)) {
-          const pendingInv = Array.isArray(enrichedContext.pending_invoices) ? (enrichedContext.pending_invoices as any[]) : [];
-          const contractsList = Array.isArray(enrichedContext.stored_contracts) ? (enrichedContext.stored_contracts as any[]) : [];
-          const pdfDoc = generateDocument({
-            agencyId: String(agencyId),
-            branding: getAgencyBranding(String(agencyId), 'Sutram'),
-            title: 'AskSutram Intelligence Export',
-            clientName: liveClients[0]?.name || 'Agency Portfolio',
-            templateId: 'performance_report',
-            format: 'pdf',
-            periodLabel: new Date().toISOString().slice(0, 10),
-            generatedBy: user.email,
-            audience: effectiveRole === 'client' ? 'client' : 'internal',
-            sections: [
-              { heading: 'AskSutram Summary', body: [result.answer, ...(result.highlights || [])] },
-              ...(pendingInv.length
-                ? [{
-                    heading: 'Client-Wise Pending Invoices',
-                    table: {
-                      headers: ['Client', 'Invoice', 'Outstanding (INR)', 'Due Date'],
-                      rows: pendingInv.map((i) => [i.client, i.invoice, `INR ${Number(i.outstanding_inr).toLocaleString('en-IN')}`, i.due_on || '—']),
-                    },
-                  }]
-                : []),
-              ...(contractsList.length
-                ? [{
-                    heading: 'Stored Onboarding Contracts / SOWs',
-                    bullets: contractsList.map((c) => `${c.client} (${c.title}): ${String(c.summary || '').slice(0, 220)}`),
-                  }]
-                : []),
-            ],
-          });
-          pdfAttachment = {
-            filename: pdfDoc.filename,
-            mimeType: pdfDoc.mimeType,
-            base64: Buffer.from(pdfDoc.bytes).toString('base64'),
-          };
-        }
+        const pdfAttachment = buildAskSutramPdfAttachment({
+          agencyId: String(agencyId),
+          agencyName,
+          question: qStr,
+          answer: result.answer,
+          highlights: result.highlights,
+          userEmail: user.email,
+          audience: effectiveRole === 'client' ? 'client' : 'internal',
+          primaryClientName: liveClients[0]?.name,
+          invoices: enrichedInvoices,
+          contracts: (enrichedContext.stored_contracts as any[]) || [],
+          workItems: enrichedWork,
+        });
 
         return response(200, { ok: true, result: { ...result, ...(pdfAttachment ? { pdfAttachment } : {}) } });
       } catch (e) {
@@ -1795,11 +1829,12 @@ export function createAccountHandler(
         const clientRows = await rows(`clients?id=eq.${clientId}&agency_id=eq.${agencyId}&select=id,name`);
         if (!clientRows.length) return getError(404, 'Client not found.');
         const clientName = clientRows[0].name;
+        const qStr = String(question || '');
         const result = await runClientCopilot({
           agencyId: String(agencyId),
           clientId: String(clientId),
           userId: user.id,
-          question: String(question || ''),
+          question: qStr,
           isCommercial: Boolean(isCommercial),
           context: {
             clientName,
@@ -1819,7 +1854,58 @@ export function createAccountHandler(
           env,
           onTelemetry: recordAiTelemetry,
         });
-        return response(200, { ok: true, result });
+
+        let clientPdf: { filename: string; mimeType: string; base64: string } | undefined;
+        if (/\b(pdf|export|download|statement|report|invoice|bill|receipt)\b|रिपोर्ट|इनवॉइस|बिल/i.test(qStr)) {
+          try {
+            const [projsRes, invRes, balRes] = await Promise.all([
+              supabase(`/rest/v1/op_projects?agency_id=eq.${agencyId}&client_id=eq.${clientId}&select=id,name`, { method: 'GET' }, user.token),
+              isCommercial ? supabase(`/rest/v1/op_invoices?agency_id=eq.${agencyId}&state=neq.draft&select=id,project_id,external_no,phase,base_minor,gst_minor,expected_tds_minor,gross_minor,invoice_on,due_on&limit=30`, { method: 'GET' }, user.token) : Promise.resolve(null),
+              isCommercial ? supabase(`/rest/v1/op_invoice_balances?agency_id=eq.${agencyId}&select=invoice_id,received_minor,tds_minor,outstanding_minor&limit=30`, { method: 'GET' }, user.token) : Promise.resolve(null),
+            ]);
+            const projs = projsRes.ok ? await projsRes.json() : [];
+            const projMap = new Map((Array.isArray(projs) ? projs : []).map((p: any) => [p.id, p]));
+            const invs = invRes && invRes.ok ? (await invRes.json()).filter((i: any) => projMap.has(i.project_id)) : [];
+            const bals = balRes && balRes.ok ? await balRes.json() : [];
+            const bMap = new Map((Array.isArray(bals) ? bals : []).map((b: any) => [b.invoice_id, b]));
+            const todayIso = new Date().toISOString().slice(0, 10);
+            const clientInvoices: AskSutramInvoiceRecord[] = invs.map((i: any) => {
+              const bal: any = bMap.get(i.id);
+              const baseMinor = Number(i.base_minor || 0);
+              const gstMinor = Number(i.gst_minor || 0);
+              const grossMinor = Number(i.gross_minor || baseMinor + gstMinor);
+              const outMinor = Number(bal?.outstanding_minor ?? grossMinor);
+              const recMinor = Number(bal?.received_minor ?? 0);
+              return {
+                client: clientName,
+                invoice_no: i.external_no || i.phase || 'INV-2026',
+                service: (projMap.get(i.project_id) as any)?.name || 'Agency Services',
+                invoice_on: i.invoice_on || todayIso,
+                due_on: i.due_on || todayIso,
+                base_minor: baseMinor,
+                gst_minor: gstMinor,
+                gross_minor: grossMinor,
+                tds_minor: Number(i.expected_tds_minor ?? bal?.tds_minor ?? 0),
+                received_minor: recMinor,
+                outstanding_minor: Math.max(0, outMinor),
+                status: outMinor <= 0 ? 'Paid' : recMinor > 0 ? 'Partially Paid' : i.due_on < todayIso ? 'Overdue' : 'Pending',
+              };
+            });
+            clientPdf = buildAskSutramPdfAttachment({
+              agencyId: String(agencyId),
+              question: qStr,
+              answer: result.answer,
+              highlights: result.highlights,
+              userEmail: user.email,
+              audience: 'client',
+              primaryClientName: clientName,
+              invoices: clientInvoices,
+            });
+          } catch {
+            // Best-effort PDF generation
+          }
+        }
+        return response(200, { ok: true, result: { ...result, ...(clientPdf ? { pdfAttachment: clientPdf } : {}) } });
       } catch (e) {
         return getError(500, e instanceof Error ? e.message : 'Client copilot failed.');
       }

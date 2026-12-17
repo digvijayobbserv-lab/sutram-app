@@ -1,6 +1,8 @@
 import { routeAiTask } from './aiRouter.ts';
 import type { AiTelemetryRecord } from './aiRouter.ts';
 import { parseSowForOnboarding } from './phase3Intel.ts';
+import { generateDocument, getAgencyBranding } from '../src/core/documentEngine.ts';
+import { buildProfessionalInvoicePdf, getOrganizationBillingProfile } from '../src/core/invoiceEngine.ts';
 
 // ---------------------------------------------------------------------------
 // 1. Rule-Based AI Quality Agent & Explainable Internal Auto-Approval
@@ -414,5 +416,158 @@ export async function autoOnboardWebsiteAndSow(opts: {
     sowDraft: sowParsed.draft,
     allocatedTasks,
     modelUsed: sowParsed.modelUsed,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 4. AskSutram Intelligent PDF & Tax Invoice Generator
+// ---------------------------------------------------------------------------
+
+export interface AskSutramInvoiceRecord {
+  client: string;
+  invoice_no: string;
+  service: string;
+  invoice_on: string;
+  due_on: string;
+  base_minor: number;
+  gst_minor: number;
+  gross_minor: number;
+  tds_minor: number;
+  received_minor: number;
+  outstanding_minor: number;
+  status: 'Paid' | 'Overdue' | 'Pending' | 'Partially Paid';
+  payment_ref?: string;
+}
+
+export function buildAskSutramPdfAttachment(opts: {
+  agencyId: string;
+  agencyName?: string;
+  question: string;
+  answer: string;
+  highlights?: string[];
+  userEmail: string;
+  audience: 'internal' | 'client';
+  primaryClientName?: string;
+  invoices?: AskSutramInvoiceRecord[];
+  contracts?: Array<{ client: string; title: string; summary: string }>;
+  workItems?: Array<{ client: string; title: string; kind: string; stage: string; due_on?: string; score?: number }>;
+}): { filename: string; mimeType: string; base64: string } | undefined {
+  const q = String(opts.question || '').trim();
+  const wantsInvoice = /\b(invoice|bill|receipt|tax\s*invoice|inv-)\b|इनवॉइस|बिल/i.test(q);
+  const wantsReport = /\b(pdf|export|download|statement|report|summary|audit|ledger)\b|रिपोर्ट|पीडीएफ/i.test(q);
+  if (!wantsInvoice && !wantsReport) return undefined;
+
+  const invoices = opts.invoices || [];
+  const contracts = opts.contracts || [];
+  const workItems = opts.workItems || [];
+  const agencyName = opts.agencyName || 'Opositive';
+
+  if (wantsInvoice && invoices.length > 0 && !/\b(all|sabhi|sab|summary|statement|ledger|client-wise)\b/i.test(q)) {
+    const qLower = q.toLowerCase();
+    const matched =
+      invoices.find((i) => qLower.includes(i.invoice_no.toLowerCase())) ||
+      invoices.find((i) => qLower.includes(i.client.toLowerCase())) ||
+      (/\bpaid\b/i.test(q) ? invoices.find((i) => i.status === 'Paid') : undefined) ||
+      (/\b(pending|unpaid|overdue|due)\b/i.test(q) ? invoices.find((i) => i.status !== 'Paid') : undefined) ||
+      invoices[0];
+
+    const org = getOrganizationBillingProfile(opts.agencyId, agencyName);
+    const bytes = buildProfessionalInvoicePdf({
+      org,
+      client: { legalName: matched.client, brandName: matched.client },
+      invoice: {
+        number: matched.invoice_no,
+        issueDate: matched.invoice_on || new Date().toISOString().slice(0, 10),
+        dueDate: matched.due_on || new Date().toISOString().slice(0, 10),
+        period: (matched.invoice_on || new Date().toISOString().slice(0, 10)).slice(0, 7),
+        currency: 'INR',
+        isSample: false,
+        supplyType: 'intra_state',
+        tdsMinor: matched.tds_minor,
+        paidMinor: matched.received_minor,
+        paymentStatus: matched.status,
+        paymentRef: matched.payment_ref,
+      },
+      lines: [
+        {
+          description: matched.service || 'Agency Retainer Services',
+          sacCode: '998361',
+          qty: 1,
+          unit: 'Month',
+          rateMinor: matched.base_minor,
+          taxRateBps: 1800,
+        },
+      ],
+    });
+    return {
+      filename: `${matched.invoice_no.replace(/[^a-zA-Z0-9_-]+/g, '_')}.pdf`,
+      mimeType: 'application/pdf',
+      base64: Buffer.from(bytes).toString('base64'),
+    };
+  }
+
+  const fmtInr = (minor: number) => `INR ${Math.round(minor / 100).toLocaleString('en-IN')}`;
+  const pdfDoc = generateDocument({
+    agencyId: opts.agencyId,
+    branding: getAgencyBranding(opts.agencyId, agencyName),
+    title: wantsInvoice ? 'Agency Billing & Tax Invoice Statement' : 'Sutram Intelligence & Operations Report',
+    clientName: opts.primaryClientName || 'Agency Portfolio',
+    templateId: 'performance_report',
+    format: 'pdf',
+    isSample: false,
+    periodLabel: new Date().toISOString().slice(0, 10),
+    generatedBy: opts.userEmail,
+    role: opts.audience === 'client' ? 'client_admin' : 'agency_admin',
+    audience: opts.audience,
+    sections: [
+      {
+        heading: 'Executive AI Summary',
+        body: [opts.answer, ...(opts.highlights || [])],
+      },
+      ...(invoices.length
+        ? [{
+            heading: 'Invoices, GST, TDS & Payment Register',
+            table: {
+              headers: ['Client', 'Invoice #', 'Base', 'GST (18%)', 'TDS (10%)', 'Outstanding', 'Status'],
+              rows: invoices.map((i) => [
+                i.client,
+                i.invoice_no,
+                fmtInr(i.base_minor),
+                fmtInr(i.gst_minor),
+                fmtInr(i.tds_minor),
+                fmtInr(i.outstanding_minor),
+                i.status,
+              ]),
+            },
+          }]
+        : []),
+      ...(workItems.length
+        ? [{
+            heading: 'Deliverables, Approvals & Task Dependencies',
+            table: {
+              headers: ['Client', 'Item', 'Kind', 'Stage / Status', 'Due Date'],
+              rows: workItems.slice(0, 20).map((w) => [
+                w.client,
+                w.title.slice(0, 38),
+                w.kind === 'dependency' ? 'Dependency' : 'Deliverable',
+                w.score ? `${w.stage} (${w.score}/100)` : w.stage,
+                w.due_on || '-',
+              ]),
+            },
+          }]
+        : []),
+      ...(contracts.length
+        ? [{
+            heading: 'Stored Onboarding Contracts / SOWs',
+            body: contracts.map((c) => `${c.client} (${c.title}): ${String(c.summary || '').slice(0, 200)}`),
+          }]
+        : []),
+    ],
+  });
+
+  return {
+    filename: pdfDoc.filename,
+    mimeType: pdfDoc.mimeType,
+    base64: Buffer.from(pdfDoc.bytes).toString('base64'),
   };
 }

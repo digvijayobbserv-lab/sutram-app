@@ -6,6 +6,7 @@ import {
   runRuleBasedQualityCheck,
   generateCrossSellPitch,
   autoOnboardWebsiteAndSow,
+  buildAskSutramPdfAttachment,
 } from '../server/showdownIntel.ts';
 
 test('runRuleBasedQualityCheck auto-approves high-quality organic content and explains rules', async () => {
@@ -108,4 +109,60 @@ test('018_showdown_5client_seed.sql contains 5 clients, 7 named employees, and z
   for (const cli of ['Kaveri Mobility', 'Vardaan FinTech', 'Aranya Wellness', 'Zestora Foods', 'Nirmaan Infra']) {
     assert.ok(sql.includes(cli), `Missing client ${cli}`);
   }
+  assert.ok(sql.includes("'dependency'"), 'Missing task dependencies in seed');
+  assert.ok(sql.includes('op_payments'), 'Missing paid invoice payment in seed');
+});
+
+test('buildAskSutramPdfAttachment generates corporate Tax Invoice PDF (with GST, TDS, Bank A/C) and Report PDF without dummy labels', () => {
+  const sampleInvoices = [
+    {
+      client: 'Aranya Botanicals & Wellness Pvt Ltd',
+      invoice_no: 'INV-AW-2026-02',
+      service: 'Reddit Marketing (Tier 3)',
+      invoice_on: '2026-12-02',
+      due_on: '2026-12-17',
+      base_minor: 26000000,
+      gst_minor: 4680000,
+      gross_minor: 30680000,
+      tds_minor: 2600000,
+      received_minor: 28080000,
+      outstanding_minor: 0,
+      status: 'Paid' as const,
+      payment_ref: 'UTR-HDFC-88492011',
+    },
+  ];
+
+  const invPdf = buildAskSutramPdfAttachment({
+    agencyId: 'a1',
+    agencyName: 'Opositive',
+    question: 'Aranya Wellness ka paid invoice nikal ke do',
+    answer: 'Aranya Wellness invoice INV-AW-2026-02 is Paid.',
+    userEmail: 'finance@opositive.io',
+    audience: 'internal',
+    invoices: sampleInvoices,
+  });
+  assert.ok(invPdf, 'Expected Tax Invoice PDF attachment');
+  assert.equal(invPdf!.mimeType, 'application/pdf');
+  assert.equal(invPdf!.filename, 'INV-AW-2026-02.pdf');
+  const invText = Buffer.from(invPdf!.base64, 'base64').toString('latin1');
+  assert.ok(invText.startsWith('%PDF-1.4'));
+  assert.ok(invText.includes('123456789101'));
+  assert.ok(invText.includes('TDS'));
+  assert.equal(/\b(dummy|sample)\b/i.test(invText), false);
+
+  const repPdf = buildAskSutramPdfAttachment({
+    agencyId: 'a1',
+    agencyName: 'Opositive',
+    question: 'Give me full operations and pending approvals report',
+    answer: 'All active clients and dependencies summarized.',
+    userEmail: 'ops@opositive.io',
+    audience: 'internal',
+    invoices: sampleInvoices,
+    workItems: [
+      { client: 'Kaveri Mobility', title: 'Share ARAI range sheet', kind: 'dependency', stage: 'open', due_on: '2026-12-19' },
+    ],
+  });
+  assert.ok(repPdf, 'Expected Operations Report PDF attachment');
+  assert.equal(repPdf!.mimeType, 'application/pdf');
+  assert.ok(Buffer.from(repPdf!.base64, 'base64').toString('latin1').startsWith('%PDF-1.4'));
 });

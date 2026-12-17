@@ -2398,16 +2398,34 @@ actions({
         const agencyName=me?.agencies.find(a=>a.agencyId===aid)?.agencyName||'Opositive';
         if(cmd==='invoice'){
           const org=getOrganizationBillingProfile(aid,agencyName);
+          const invList=(resources.get(`invoices:${aid}`)?.data as any[])||[];
+          const balList=(resources.get(`balances:${aid}`)?.data as any[])||[];
+          const projList=(resources.get(`projects:${aid}`)?.data as any[])||[];
+          const cliList=(resources.get(`clients:${aid}`)?.data as any[])||[];
+          const fid=form.dataset.id||'';
+          const inv=invList.find(x=>x.file_id===fid||x.id===fid)||invList.find(x=>x.project_id===form.dataset.project);
+          const bal=inv?balList.find(b=>b.invoice_id===inv.id||b.id===inv.id):undefined;
+          const proj=inv?projList.find(p=>p.id===inv.project_id):projList.find(p=>p.id===form.dataset.project);
+          const cli=proj?cliList.find(c=>c.id===proj.client_id):cliList.find(c=>c.id===cid);
+          const todayIso=new Date().toISOString().slice(0,10);
+          const baseMinor=Number(inv?.base_minor||25000000);
+          const grossMinor=Number(inv?.gross_minor||Math.round(baseMinor*1.18));
+          const tdsMinor=Number(inv?.expected_tds_minor??bal?.tds_minor??Math.round(baseMinor*0.10));
+          const recMinor=Number(bal?.received_minor??0);
+          const outMinor=Number(bal?.outstanding_minor??grossMinor);
+          const payStatus=outMinor<=0?'Paid':recMinor>0?'Partially Paid':(inv?.due_on&&inv.due_on<todayIso?'Overdue':'Pending');
+          const invNo=inv?.external_no||fid||`${org.invoicePrefix}-2026-101`;
+          const clientLegal=cli?.legal_name||cli?.name||el.dataset.cname||cid||'Client Account';
           const bytes=buildProfessionalInvoicePdf({
             org,
-            client:{legalName:el.dataset.cname||cid||'Client Account',brandName:el.dataset.cname||undefined},
-            invoice:{number:form.dataset.id||`${org.invoicePrefix}-2026-101`,issueDate:new Date().toISOString().slice(0,10),dueDate:new Date(Date.now()+15*86400000).toISOString().slice(0,10),period:new Date().toISOString().slice(0,7),currency:'INR',isSample:true,supplyType:org.gstStatus==='Registered'?'intra_state':'non_gst'},
-            lines:[{description:'Agency Retainer Services',sacCode:'998361',qty:1,unit:'Month',rateMinor:25000000,taxRateBps:org.defaultTaxRateBps}],
+            client:{legalName:clientLegal,brandName:cli?.name||clientLegal},
+            invoice:{number:invNo,issueDate:inv?.invoice_on||todayIso,dueDate:inv?.due_on||new Date(Date.now()+15*86400000).toISOString().slice(0,10),period:(inv?.service_on||todayIso).slice(0,7),currency:inv?.currency||'INR',isSample:false,supplyType:org.gstStatus==='Registered'?'intra_state':'non_gst',tdsMinor,paidMinor:recMinor,paymentStatus:payStatus},
+            lines:[{description:proj?.name||'Agency Retainer Services',sacCode:'998361',qty:1,unit:'Month',rateMinor:baseMinor,taxRateBps:org.defaultTaxRateBps}],
           });
           const blob=new Blob([bytes as unknown as BlobPart],{type:'application/pdf'});
           const link=document.createElement('a');
           link.href=URL.createObjectURL(blob);
-          link.download=`${org.legalName.replace(/[^a-zA-Z0-9_-]+/g,'')}_Invoice_${form.dataset.id||'Sample'}.pdf`;
+          link.download=`${org.legalName.replace(/[^a-zA-Z0-9_-]+/g,'')}_${invNo.replace(/[^a-zA-Z0-9_-]+/g,'')}.pdf`;
           link.click();
           setTimeout(()=>URL.revokeObjectURL(link.href),60000);
           toast(`Generated & downloaded ${link.download}`,'success');

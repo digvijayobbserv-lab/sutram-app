@@ -96,14 +96,33 @@ BEGIN
   INSERT INTO public.op_invoices (id, agency_id, project_id, schedule_id, phase, service_on, installment, state, external_no, file_id, invoice_on, due_on, currency, base_minor, gst_minor, expected_tds_minor)
   VALUES
     ('80000000-0000-4000-8000-000000000001', v_agency, '40000000-0000-4000-8000-000000000001', '70000000-0000-4000-8000-000000000001', 'pre', '2026-12-01', 4, 'historical', 'INV-KM-2026-04', '50000000-0000-4000-8000-000000000001', '2026-12-05', '2026-12-20', 'INR', 12000000, 2160000, 1200000),
-    ('80000000-0000-4000-8000-000000000002', v_agency, '40000000-0000-4000-8000-000000000002', '70000000-0000-4000-8000-000000000002', 'pre', '2026-12-01', 3, 'historical', 'INV-VF-2026-03', '50000000-0000-4000-8000-000000000002', '2026-12-05', '2026-12-20', 'INR', 18000000, 3240000, 1800000),
+    ('80000000-0000-4000-8000-000000000002', v_agency, '40000000-0000-4000-8000-000000000002', '70000000-0000-4000-8000-000000000002', 'pre', '2026-12-01', 3, 'historical', 'INV-VF-2026-03', '50000000-0000-4000-8000-000000000002', '2026-12-05', '2026-12-22', 'INR', 18000000, 3240000, 1800000),
+    ('80000000-0000-4000-8000-000000000003', v_agency, '40000000-0000-4000-8000-000000000003', '70000000-0000-4000-8000-000000000003', 'pre', '2026-12-01', 2, 'historical', 'INV-AW-2026-02', '50000000-0000-4000-8000-000000000003', '2026-12-02', '2026-12-17', 'INR', 26000000, 4680000, 2600000),
     ('80000000-0000-4000-8000-000000000004', v_agency, '40000000-0000-4000-8000-000000000004', '70000000-0000-4000-8000-000000000004', 'pre', '2026-11-01', 2, 'historical', 'INV-ZF-2026-02', '50000000-0000-4000-8000-000000000004', '2026-11-05', '2026-11-20', 'INR', 17500000, 3150000, 1750000),
     ('80000000-0000-4000-8000-000000000005', v_agency, '40000000-0000-4000-8000-000000000005', '70000000-0000-4000-8000-000000000005', 'pre', '2026-12-01', 2, 'historical', 'INV-NI-2026-02', '50000000-0000-4000-8000-000000000005', '2026-12-05', '2026-12-10', 'INR', 24000000, 4320000, 2400000);
 
-  -- 7. Seed Deliverables Across 5 Clients (AI Quality Scores, 1-Click Approval, Live/404 URLs, Delayed Tasks)
+  -- Paid & Verified Receipt for Aranya Wellness (Base 2,60,000 + GST 46,800 = 3,06,800; Cash 2,80,800 + TDS 26,000 = Paid)
+  INSERT INTO public.op_payments (id, agency_id, project_id, invoice_id, reference, paid_on, cash_minor, tds_minor, file_id, submitted_by, verified_by, verified_at)
+  VALUES
+    ('85000000-0000-4000-8000-000000000003', v_agency, '40000000-0000-4000-8000-000000000003', '80000000-0000-4000-8000-000000000003', 'UTR-HDFC-88492011', '2026-12-11', 28080000, 2600000, '50000000-0000-4000-8000-000000000003', v_actor, v_actor, '2026-12-11T11:30:00Z');
+
+  -- 7. Seed Monthly Plans, Task Dependencies & Deliverables Across 5 Clients
   INSERT INTO public.op_work (id, agency_id, project_id, kind, title, period_start, due_on, state, details, created_by)
   VALUES
-    -- Kaveri Mobility (1 Awaiting Client Approval with AI Approved 94/100 + 1 Live URL + 1 Broken 404 URL)
+    -- Monthly Plans (Dec 2026)
+    ('91000000-0000-4000-8000-000000000001', v_agency, '40000000-0000-4000-8000-000000000001', 'monthly_plan', 'Dec 2026 Plan: 2 Reddit Threads + 10 Reddit Comments', '2026-12-01', '2026-12-31', 'approved', '{"committed_units":12,"service":"Reddit Marketing (Tier 1)"}'::jsonb, v_actor),
+    ('91000000-0000-4000-8000-000000000002', v_agency, '40000000-0000-4000-8000-000000000002', 'monthly_plan', 'Dec 2026 Plan: 5 Reddit Threads + 25 Reddit Comments', '2026-12-01', '2026-12-31', 'approved', '{"committed_units":30,"service":"Reddit Marketing (Tier 2)"}'::jsonb, v_actor),
+    ('91000000-0000-4000-8000-000000000003', v_agency, '40000000-0000-4000-8000-000000000003', 'monthly_plan', 'Dec 2026 Plan: 10 Reddit Threads + 50 Reddit Comments', '2026-12-01', '2026-12-31', 'approved', '{"committed_units":60,"service":"Reddit Marketing (Tier 3)"}'::jsonb, v_actor),
+    ('91000000-0000-4000-8000-000000000004', v_agency, '40000000-0000-4000-8000-000000000004', 'monthly_plan', 'Dec 2026 Plan: 6 SEO Articles + 10 On-Page Optimizations', '2026-12-01', '2026-12-31', 'approved', '{"committed_units":16,"service":"SEO Retainer"}'::jsonb, v_actor),
+    ('91000000-0000-4000-8000-000000000005', v_agency, '40000000-0000-4000-8000-000000000005', 'monthly_plan', 'Dec 2026 Plan: 4 SEO Articles + 8 Technical SEO Fixes', '2026-12-01', '2026-12-31', 'approved', '{"committed_units":12,"service":"SEO + Content Strategy"}'::jsonb, v_actor),
+
+    -- Task Dependencies (3 Pending Client/Compliance Dependencies + 1 Resolved)
+    ('92000000-0000-4000-8000-000000000001', v_agency, '40000000-0000-4000-8000-000000000001', 'dependency', 'Client Input Needed: Share ARAI range test sheet & Pune-Mumbai charger partner list', '2026-12-01', '2026-12-19', 'open', '{"owner":"Client / Rohan Deshmukh","dependency_type":"Client Asset","blocking":"Reddit Thread #2"}'::jsonb, v_actor),
+    ('92000000-0000-4000-8000-000000000002', v_agency, '40000000-0000-4000-8000-000000000002', 'dependency', 'Compliance Sign-Off: Approve RBI zero-fee UPI credit card disclaimer copy', '2026-12-01', '2026-12-20', 'open', '{"owner":"Client Legal / Meera Nair","dependency_type":"Compliance Sign-Off","blocking":"r/CreditCardsIndia AMA"}'::jsonb, v_actor),
+    ('92000000-0000-4000-8000-000000000003', v_agency, '40000000-0000-4000-8000-000000000004', 'dependency', 'Client Input Needed: Confirm FSSAI protein claim wording for millet snack pack', '2026-12-01', '2026-12-16', 'open', '{"owner":"Client Brand Team","dependency_type":"Regulatory Copy","blocking":"SEO Article Rework"}'::jsonb, v_actor),
+    ('92000000-0000-4000-8000-000000000004', v_agency, '40000000-0000-4000-8000-000000000005', 'dependency', 'Resolved: B2B TMT steel grade specification PDF received from client', '2026-12-01', '2026-12-12', 'approved', '{"owner":"Siddharth Verma","dependency_type":"Technical Spec"}'::jsonb, v_actor),
+
+    -- Kaveri Mobility (Awaiting Client Approval + Live URL + Broken 404 URL)
     ('90000000-0000-4000-8000-000000000001', v_agency, '40000000-0000-4000-8000-000000000001', 'task', 'Reddit Thread: Real-world EV charging infrastructure across Pune-Mumbai highway', '2026-12-01', '2026-12-20', 'complete',
       '{"service":"Reddit Marketing (Tier 1)","deliverable_type":"Reddit Thread","workflow_stage":"Awaiting Client Approval","current_version":1,"qc_score":94,"ai_approved_internal":true,"qc_auto_advanced":true,"submitted_content":"Sharing practical highway fast-charger stops between Pune and Mumbai based on recent commuter logs. Includes charging speeds, queue times, and backup stations.","ai_quality":{"overall_score":94,"client_quality_summary":"Verified against Kaveri Mobility brand guidelines and organic EV community compliance checks.","decision_rationale":"Passed all 4 deterministic rules; high subreddit authenticity (95/100) with zero promotional spam."}}'::jsonb, v_actor),
     ('90000000-0000-4000-8000-000000000002', v_agency, '40000000-0000-4000-8000-000000000001', 'task', 'Reddit Comment Batch: Urban EV range comparison (Verified Live URL)', '2026-12-01', '2026-12-12', 'approved',
@@ -111,23 +130,29 @@ BEGIN
     ('90000000-0000-4000-8000-000000000003', v_agency, '40000000-0000-4000-8000-000000000001', 'task', 'Reddit Comment Batch: Two-wheeler battery warranty thread (Broken URL Check)', '2026-12-01', '2026-12-18', 'complete',
       '{"service":"Reddit Marketing (Tier 1)","deliverable_type":"Reddit Comment","workflow_stage":"Awaiting Execution QC","evidence":{"publication_url":"https://example.com/missing-thread-404"}}'::jsonb, v_actor),
 
-    -- Vardaan FinTech (1 Draft ready for live AI Content Quality Agent + 1 AI Approved)
+    -- Vardaan FinTech (1 Awaiting Execution QC + 1 Awaiting AM Approval + 1 Released)
     ('90000000-0000-4000-8000-000000000004', v_agency, '40000000-0000-4000-8000-000000000002', 'task', 'Reddit Thread: How salaried professionals evaluate zero-fee UPI credit cards', '2026-12-01', '2026-12-22', 'open',
       '{"service":"Reddit Marketing (Tier 2)","deliverable_type":"Reddit Thread","workflow_stage":"Awaiting Execution QC","current_version":1,"submitted_content":"When comparing zero-fee RuPay UPI credit cards, check merchant acceptance, reward cap per billing cycle, and statement auto-debit reliability rather than headline cashback percentages."}'::jsonb, v_actor),
+    ('90000000-0000-4000-8000-000000000010', v_agency, '40000000-0000-4000-8000-000000000002', 'task', 'Reddit Comment Batch: SIP vs Step-Up SIP compounding discussion on r/IndiaInvestments', '2026-12-01', '2026-12-21', 'complete',
+      '{"service":"Reddit Marketing (Tier 2)","deliverable_type":"Reddit Comment","workflow_stage":"Awaiting AM Approval","current_version":1,"qc_score":91,"ai_approved_internal":true,"qc_auto_advanced":true}'::jsonb, v_actor),
     ('90000000-0000-4000-8000-000000000005', v_agency, '40000000-0000-4000-8000-000000000002', 'task', 'Reddit Thread: Tax-saving ELSS vs NPS comparison for FY 2026-27', '2026-12-01', '2026-12-14', 'approved',
       '{"service":"Reddit Marketing (Tier 2)","deliverable_type":"Reddit Thread","workflow_stage":"Released to Client","qc_score":91,"ai_approved_internal":true}'::jsonb, v_actor),
 
-    -- Aranya Wellness (Tier 3 Reddit)
+    -- Aranya Wellness (1 Awaiting Client Approval + 1 Released to Client)
+    ('90000000-0000-4000-8000-000000000011', v_agency, '40000000-0000-4000-8000-000000000003', 'task', 'Reddit Thread: Winter barrier-repair routine for sensitive Indian skin types', '2026-12-01', '2026-12-21', 'complete',
+      '{"service":"Reddit Marketing (Tier 3)","deliverable_type":"Reddit Thread","workflow_stage":"Awaiting Client Approval","current_version":1,"qc_score":96,"ai_approved_internal":true,"qc_auto_advanced":true,"ai_quality":{"overall_score":96,"client_quality_summary":"Passed all skincare compliance & non-promotional community tone checks.","decision_rationale":"Strong educational framing with zero hard-sell claims."}}'::jsonb, v_actor),
     ('90000000-0000-4000-8000-000000000006', v_agency, '40000000-0000-4000-8000-000000000003', 'task', 'Reddit Thread: Ingredient checklist for sensitive skin barrier repair', '2026-12-01', '2026-12-19', 'approved',
       '{"service":"Reddit Marketing (Tier 3)","deliverable_type":"Reddit Thread","workflow_stage":"Released to Client","qc_score":95,"ai_approved_internal":true}'::jsonb, v_actor),
 
-    -- Zestora Foods (Delayed tasks for Churn Radar)
+    -- Zestora Foods (Revision Required + In Progress for Churn Radar)
     ('90000000-0000-4000-8000-000000000007', v_agency, '40000000-0000-4000-8000-000000000004', 'task', 'SEO Article: High-protein healthy Indian evening snacks guide', '2026-12-01', '2026-12-05', 'rework',
-      '{"service":"SEO Retainer","deliverable_type":"SEO Article","workflow_stage":"Revision Required","qc_score":68}'::jsonb, v_actor),
+      '{"service":"SEO Retainer","deliverable_type":"SEO Article","workflow_stage":"Revision Required","qc_score":68,"qc_notes":"Pending FSSAI claim verification & keyword density balance."}'::jsonb, v_actor),
     ('90000000-0000-4000-8000-000000000008', v_agency, '40000000-0000-4000-8000-000000000004', 'task', 'On-Page Optimization: Millet snacks collection page metadata', '2026-12-01', '2026-12-08', 'open',
       '{"service":"SEO Retainer","deliverable_type":"On-page Optimization","workflow_stage":"In Progress"}'::jsonb, v_actor),
 
-    -- Nirmaan Infra (SEO + Content)
+    -- Nirmaan Infra (1 Awaiting AM Approval + 1 Released)
+    ('90000000-0000-4000-8000-000000000012', v_agency, '40000000-0000-4000-8000-000000000005', 'task', 'SEO Article: IS 1786 Fe-550D TMT bar procurement checklist for EPC contractors', '2026-12-01', '2026-12-20', 'complete',
+      '{"service":"SEO + Content Strategy","deliverable_type":"SEO Article","workflow_stage":"Awaiting AM Approval","current_version":1,"qc_score":92,"ai_approved_internal":true,"qc_auto_advanced":true}'::jsonb, v_actor),
     ('90000000-0000-4000-8000-000000000009', v_agency, '40000000-0000-4000-8000-000000000005', 'task', 'Technical SEO Fix: B2B TMT steel grade specification schema markup', '2026-12-01', '2026-12-16', 'approved',
       '{"service":"SEO + Content Strategy","deliverable_type":"Technical SEO Fix","workflow_stage":"Released to Client","qc_score":93}'::jsonb, v_actor);
 END $$;

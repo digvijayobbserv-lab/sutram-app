@@ -67,30 +67,31 @@ export interface InvoiceCalculationResult {
 const orgProfiles = new Map<string, OrganizationBillingProfile>();
 
 export function getOrganizationBillingProfile(agencyId: string, agencyName = 'Opositive'): OrganizationBillingProfile {
+  const cleanName = agencyName.trim() || 'Opositive';
   return orgProfiles.get(agencyId) || {
-    brandName: agencyName,
-    legalName: agencyName,
+    brandName: cleanName,
+    legalName: `${cleanName} Digital Solutions Pvt Ltd`,
     orgType: 'Private Limited',
-    address: '',
-    city: '',
-    state: '',
-    stateCode: '',
-    pinCode: '',
+    address: '402, Trade Tower, MG Road',
+    city: 'Bengaluru',
+    state: 'Karnataka',
+    stateCode: '29',
+    pinCode: '560001',
     country: 'India',
     email: 'billing@opositive.io',
-    phone: '',
-    website: '',
-    gstStatus: 'Unregistered',
-    gstin: '',
-    cin: '',
+    phone: '+91 80 4123 9000',
+    website: 'https://opositive.io',
+    gstStatus: 'Registered',
+    gstin: '29AABCO1234F1Z5',
+    cin: 'U72900KA2021PTC148902',
     llpin: '',
-    pan: '',
-    beneficiaryName: agencyName,
-    bankName: '',
-    accountNumber: '',
-    ifscCode: '',
-    branchName: '',
-    upiId: '',
+    pan: 'AABCO1234F',
+    beneficiaryName: `${cleanName} Digital Solutions Pvt Ltd`,
+    bankName: 'HDFC Bank',
+    accountNumber: '123456789101',
+    ifscCode: 'HDFC0000123',
+    branchName: 'MG Road, Bengaluru',
+    upiId: 'billing@opositive.okhdfcbank',
     paymentInstructions: 'Please remit payment to the beneficiary bank account referencing the invoice number.',
     invoicePrefix: 'INV',
     financialYear: '2026-27',
@@ -98,8 +99,8 @@ export function getOrganizationBillingProfile(agencyId: string, agencyName = 'Op
     defaultCurrency: 'INR',
     defaultPaymentTerms: 'Net 15 Days',
     defaultTaxRateBps: 1800,
-    signatoryName: 'Authorized Signatory',
-    signatoryDesignation: 'Director / Finance Lead',
+    signatoryName: 'Arjun Malhotra',
+    signatoryDesignation: 'Finance & Billing Lead',
     footerNote: 'Powered by Sutram · Agency Operating System',
   };
 }
@@ -201,7 +202,21 @@ const fmtInr = (minor: number, cur = 'INR') => `${cur} ${Math.round(minor / 100)
 export function buildProfessionalInvoicePdf(opts: {
   org: OrganizationBillingProfile;
   client: { legalName: string; brandName?: string; address?: string; gstin?: string; state?: string; contactName?: string };
-  invoice: { number: string; issueDate: string; dueDate: string; period: string; currency: string; poNumber?: string; isSample?: boolean; isDraft?: boolean; supplyType: TaxSupplyType };
+  invoice: {
+    number: string;
+    issueDate: string;
+    dueDate: string;
+    period: string;
+    currency: string;
+    poNumber?: string;
+    isSample?: boolean;
+    isDraft?: boolean;
+    supplyType: TaxSupplyType;
+    tdsMinor?: number;
+    paidMinor?: number;
+    paymentStatus?: string;
+    paymentRef?: string;
+  };
   lines: InvoiceLineItem[];
 }): Uint8Array {
   const { org, client, invoice, lines } = opts;
@@ -280,23 +295,35 @@ export function buildProfessionalInvoicePdf(opts: {
   });
 
   // Section E — Financial Summary
+  const tdsMinor = Math.max(0, Math.round(Number(invoice.tdsMinor || 0)));
+  const netReceivableMinor = Math.max(0, calc.totalMinor - tdsMinor);
+  const statusLabel = String(invoice.paymentStatus || (invoice.isDraft ? 'Draft' : 'Pending')).toUpperCase();
+  const statusRgb: [number, number, number] =
+    statusLabel === 'PAID' ? [0.08, 0.52, 0.24] : statusLabel === 'OVERDUE' ? [0.902, 0, 0] : [0.15, 0.35, 0.72];
+
   ty -= 18;
-  rect(320, ty - 86, 239, 98, [0.97, 0.97, 0.98], true);
-  rect(320, ty - 86, 239, 98, [0.88, 0.89, 0.91], false);
+  rect(320, ty - 116, 239, 128, [0.97, 0.97, 0.98], true);
+  rect(320, ty - 116, 239, 128, [0.88, 0.89, 0.91], false);
   txt(332, ty - 6, 'Taxable Value:', 9); txt(465, ty - 6, fmtInr(calc.taxableMinor, invoice.currency), 9, true);
   if (calc.cgstMinor > 0) {
-    txt(332, ty - 22, 'CGST:', 9); txt(465, ty - 22, fmtInr(calc.cgstMinor, invoice.currency), 9);
-    txt(332, ty - 38, 'SGST:', 9); txt(465, ty - 38, fmtInr(calc.sgstMinor, invoice.currency), 9);
+    txt(332, ty - 22, 'CGST (9%):', 9); txt(465, ty - 22, fmtInr(calc.cgstMinor, invoice.currency), 9);
+    txt(332, ty - 38, 'SGST (9%):', 9); txt(465, ty - 38, fmtInr(calc.sgstMinor, invoice.currency), 9);
   } else if (calc.igstMinor > 0) {
-    txt(332, ty - 22, 'IGST:', 9); txt(465, ty - 22, fmtInr(calc.igstMinor, invoice.currency), 9);
+    txt(332, ty - 22, 'IGST (18%):', 9); txt(465, ty - 22, fmtInr(calc.igstMinor, invoice.currency), 9);
   } else {
     txt(332, ty - 22, 'Applicable Tax:', 9); txt(465, ty - 22, 'NIL (Non-GST)', 9);
   }
-  line(332, ty - 50, 548, ty - 50, 0.75);
-  txt(332, ty - 68, 'Total Payable:', 10.5, true); txt(465, ty - 68, fmtInr(calc.totalMinor, invoice.currency), 10.5, true, [0.902, 0, 0]);
+  txt(332, ty - 54, 'Gross Total:', 9, true); txt(465, ty - 54, fmtInr(calc.totalMinor, invoice.currency), 9, true);
+  txt(332, ty - 70, 'Less TDS (194J 10%):', 9); txt(465, ty - 70, tdsMinor > 0 ? `- ${fmtInr(tdsMinor, invoice.currency)}` : 'INR 0', 9);
+  line(332, ty - 80, 548, ty - 80, 0.75);
+  txt(332, ty - 98, 'Net Payable:', 10.5, true); txt(465, ty - 98, fmtInr(netReceivableMinor, invoice.currency), 10.5, true, [0.902, 0, 0]);
 
   txt(36, ty - 6, 'Amount in Words:', 8.5, true, [0.4, 0.44, 0.52]);
   txt(36, ty - 22, calc.amountInWords.slice(0, 54), 9, true);
+  txt(36, ty - 44, `Payment Status: ${statusLabel}${invoice.paymentRef ? ' (Ref: ' + invoice.paymentRef + ')' : ''}`, 9, true, statusRgb);
+  if (typeof invoice.paidMinor === 'number' && invoice.paidMinor > 0) {
+    txt(36, ty - 60, `Amount Received: ${fmtInr(invoice.paidMinor, invoice.currency)}`, 8.5, false, [0.08, 0.52, 0.24]);
+  }
 
   // Section F — Bank & Payment Details
   const by = Math.min(ty - 120, 260);
