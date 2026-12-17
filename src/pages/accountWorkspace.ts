@@ -474,7 +474,35 @@ export function accountWorkspacePage(opts: {
                 : html`<div class="alert alert-info" style="margin-top:12px"><strong>Within Signed SOW:</strong> ${sc.matched_sow_clause}</div>`;
             })()}
           `)}
-          ${card('Meeting Intelligence · Post Call', empty('No meeting transcripts imported', 'Connect Fireflies.ai in Integrations or paste meeting notes above to check scope alignment.'))}
+          ${card('Meeting Intelligence · Auto-Action Creator & Recap', html`
+            <p class="muted small" style="margin-bottom:10px">Extract trackable workspace tasks, client dependencies, and a ready-to-send client recap email from meeting transcripts or notes.</p>
+            <form data-submit="am.extractMeetingActions" data-agency="${agencyId}" class="workspace-form">
+              <label>Client<select name="clientId" required>${clients.map((c) => html`<option value="${c.id}" ${state.clientId === c.id ? 'selected' : ''}>${c.name}</option>`)}</select></label>
+              <label>Meeting Transcript / Notes<textarea name="transcriptText" rows="4" required placeholder="Paste call notes or transcript to extract action items & client recap..."></textarea></label>
+              <button class="btn btn-primary btn-sm" type="submit">Extract Action Items &amp; Recap</button>
+            </form>
+            ${(() => {
+              const ma = (state as Record<string, any>).meetingActions;
+              if (!ma) return '';
+              const items = Array.isArray(ma.action_items) ? ma.action_items : [];
+              return html`<div style="margin-top:14px;border-top:1px solid var(--border);padding-top:12px">
+                <p class="small"><strong>Summary:</strong> ${ma.summary}</p>
+                <form data-submit="am.confirmMeetingActions" data-agency="${agencyId}" data-client="${ma.clientId || ''}" class="stack" style="gap:8px;margin-top:10px">
+                  ${items.map((it: any, idx: number) => html`<label style="display:flex;align-items:flex-start;gap:8px;padding:8px;border:1px solid var(--border);border-radius:6px">
+                    <input type="checkbox" name="pick_${idx}" checked />
+                    <span><strong>${it.title}</strong> <span class="muted small">(${it.assignee_role_or_department} · Due in ${it.due_in_days}d)</span>
+                    ${it.is_client_dependency ? badge('Client Dependency', 'amber') : ''} ${it.is_out_of_scope_flag ? badge('Scope Flag', 'red') : ''}
+                    <span class="muted small block">${it.description}</span></span>
+                  </label>`)}
+                  <div class="page-actions"><button class="btn btn-primary btn-sm" type="submit">Create Selected Tasks in Workspace</button></div>
+                </form>
+                <div style="margin-top:12px;padding:10px;border:1px solid var(--border);border-radius:6px;background:var(--bg)">
+                  <div class="small"><strong>Client Recap Draft:</strong> ${ma.client_recap_email?.subject || ''}</div>
+                  <pre class="small" style="white-space:pre-wrap;margin:6px 0 0;font-family:inherit">${ma.client_recap_email?.body_text || ''}</pre>
+                </div>
+              </div>`;
+            })()}
+          `)}
         `
         : card('Prep Call · AI-Powered Meeting Preparation', html`
           <div class="kpi-strip">

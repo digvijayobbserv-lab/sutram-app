@@ -333,17 +333,22 @@ export function financeWorkspacePage(opts: {
           <div class="kpi-strip-item"><small>Collection Rate</small><strong>${colRate}%</strong><span>${pendingReceipts.length} awaiting verification</span></div>
         </div>
         ${card('Collection Register & Payment Recording', issuedInvoices.length ? html`<div class="table-wrap"><table class="data-table">
-          <thead><tr><th>Client</th><th>Invoice</th><th style="text-align:right">Invoice Amount</th><th style="text-align:right">Received</th><th style="text-align:right">Outstanding</th><th>Due Date</th><th>Record Payment</th></tr></thead>
+          <thead><tr><th>Client</th><th>Invoice</th><th style="text-align:right">Invoice Amount</th><th style="text-align:right">Received</th><th style="text-align:right">Outstanding</th><th>Due Date</th><th>Actions</th></tr></thead>
           <tbody>${issuedInvoices.map((i) => {
             const b = balMap.get(i.id);
             const rec = toBigInt(b?.received_minor) ?? 0n;
             const out = toBigInt(b?.outstanding_minor ?? i.gross_minor) ?? 0n;
-            return html`<tr><td class="strong">${clientNameOf(i.project_id)}</td><td>${i.external_no || i.phase}</td>
+            const cName = clientNameOf(i.project_id);
+            const daysOv = i.due_on && i.due_on < today ? Math.max(1, Math.round((Date.parse(today) - Date.parse(i.due_on)) / 86400000)) : 0;
+            return html`<tr><td class="strong">${cName}</td><td>${i.external_no || i.phase}</td>
               <td style="text-align:right">${fmtMoney(i.currency, i.gross_minor)}</td>
               <td style="text-align:right">${fmtMoney(i.currency, rec)}</td>
               <td class="strong" style="text-align:right">${fmtMoney(i.currency, out)}</td>
               <td>${fmtDate(i.due_on)}</td>
-              <td>${out > 0n ? deskForm(i.project_id, 'payment', 'Submit Receipt', html`<input name="reference" placeholder="Ref #" required><input name="paid_on" type="date" value="${today}" required><input name="cash_minor" type="number" placeholder="Cash (paise)" required><input name="tds_minor" type="number" value="0" required><input name="file" type="file" required>`, i.id) : badge('Settled', 'green')}</td></tr>`;
+              <td>${out > 0n ? html`<div class="stack" style="gap:6px">
+                <button class="btn btn-sm" type="button" data-act="fin.draftNudge" data-agency="${agencyId}" data-client="${cName}" data-invoice="${i.external_no || i.phase}" data-currency="${i.currency}" data-amount="${fmtMoney(i.currency, out)}" data-due="${i.due_on}" data-days="${daysOv}">Draft Reminder</button>
+                ${deskForm(i.project_id, 'payment', 'Submit Receipt', html`<input name="reference" placeholder="Ref #" required><input name="paid_on" type="date" value="${today}" required><input name="cash_minor" type="number" placeholder="Cash (paise)" required><input name="tds_minor" type="number" value="0" required><input name="file" type="file" required>`, i.id)}
+              </div>` : badge('Settled', 'green')}</td></tr>`;
           })}</tbody>
         </table></div>` : empty('All recorded receivables are currently within their payment terms.'))}
       </div>`,
@@ -435,11 +440,24 @@ export function financeWorkspacePage(opts: {
           ${[['agency', 'Agency Reports'], ['forecasts', 'Revenue Forecasts']].map(([id, lbl]) =>
             html`<button class="btn btn-sm ${sub === id ? 'btn-primary' : ''}" data-act="fin.subTab" data-agency="${agencyId}" data-sub="${id}">${lbl}</button>`)}
         </nav>
-        ${sub === 'forecasts' ? card('Revenue Forecasts (Separated by Certainty)', html`<div class="kpi-strip">
+        ${sub === 'forecasts' ? html`${card('Revenue & 60-Day Cashflow Forecast (Deterministic)', html`<div class="kpi-strip">
           <div class="kpi-strip-item"><small>Confirmed Revenue (Scheduled)</small><strong>${fmtMoney(currency, scheduledTotal)}</strong><span>Approved active contracts</span></div>
           <div class="kpi-strip-item"><small>Confirmed Monthly Retainers</small><strong>${fmtMoney(currency, mrr)}</strong><span>Recurring base</span></div>
           <div class="kpi-strip-item"><small>Expected Cash Collection</small><strong>${fmtMoney(currency, totalOutstanding)}</strong><span>Issued outstanding receivables</span></div>
-        </div>`)
+        </div>
+        <div class="page-actions" style="margin-top:10px"><button class="btn btn-primary btn-sm" type="button" data-act="fin.loadCashflowForecast" data-agency="${agencyId}">Run 60-Day Cashflow &amp; TDS Check</button></div>
+        ${(() => {
+          const cf = (state as Record<string, any>).cashflowForecast;
+          if (!cf) return '';
+          return html`<div style="margin-top:14px">
+            <div class="kpi-strip">
+              <div class="kpi-strip-item"><small>Next 30 Days Inflow</small><strong>${fmtMoney(currency, cf.forecast.days1to30.totalExpectedInflowMinor)}</strong><span>Scheduled: ${fmtMoney(currency, cf.forecast.days1to30.confirmedScheduledMinor)} · Projected: ${fmtMoney(currency, cf.forecast.days1to30.projectedReceivablesMinor)}</span></div>
+              <div class="kpi-strip-item"><small>Days 31–60 Inflow</small><strong>${fmtMoney(currency, cf.forecast.days31to60.totalExpectedInflowMinor)}</strong><span>Scheduled: ${fmtMoney(currency, cf.forecast.days31to60.confirmedScheduledMinor)} · Projected: ${fmtMoney(currency, cf.forecast.days31to60.projectedReceivablesMinor)}</span></div>
+              <div class="kpi-strip-item"><small>Discrepancies / Unbilled</small><strong style="color:${cf.discrepancies.length ? 'var(--red)' : 'var(--green)'}">${cf.discrepancies.length}</strong><span>TDS &amp; billing checks</span></div>
+            </div>
+            ${cf.discrepancies.length ? html`<ul class="small" style="margin:10px 0 0 18px">${cf.discrepancies.map((d: any) => html`<li><strong>${d.clientName} (${d.invoiceNo}):</strong> ${d.issue}</li>`)}</ul>` : ''}
+          </div>`;
+        })()}`)}`
         : card('Agency Financial Summary', html`<div class="table-wrap" data-fin-table><table class="data-table">
           <thead><tr><th>Metric</th><th style="text-align:right">Amount</th></tr></thead>
           <tbody>

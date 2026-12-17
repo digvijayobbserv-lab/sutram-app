@@ -863,13 +863,34 @@ function invitationsTab(agency: AgencyAccess): Raw {
 function clientsTab(agency: AgencyAccess): Raw {
   const res = resource(`agency:${agency.agencyId}:clients`, () => accountApi<{ clients: ClientRow[] }>(`/clients?agencyId=${agency.agencyId}`));
   const addForm = clientIntake(agency.agencyId);
-  if (res.status === 'loading') return html`${addForm}${loading()}`;
-  if (res.status === 'error') return html`${addForm}${alertBox('error', res.error || '')}`;
+  const sowState = viewState<Record<string, any>>(`acct:${agency.agencyId}:sowDraft`, {});
+  const sowCard = card('Zero-Touch SOW-to-Onboarding (AI Draft)', html`
+    <p class="muted small" style="margin-bottom:10px">Paste signed SOW or scope text to extract services, monthly deliverables, commercial terms, and ambiguity flags before activating a client.</p>
+    <form data-submit="acct.parseSow" data-agency="${agency.agencyId}" class="workspace-form">
+      <div class="grid-2">
+        <label>Client Name<input name="clientName" type="text" required placeholder="e.g., Vistara Living" value="${sowState.clientName || ''}"></label>
+        <label>Billing Cycle<select name="billingCycle"><option value="Monthly">Monthly</option><option value="Quarterly">Quarterly</option></select></label>
+      </div>
+      <label>SOW / Agreement Scope Text<textarea name="sowText" rows="4" required placeholder="Paste SOW scope, deliverables, monthly quantities, retainer amount, and payment terms...">${sowState.sowText || ''}</textarea></label>
+      <button class="btn btn-primary btn-sm" type="submit">Auto-Populate from SOW with AI</button>
+    </form>
+    ${sowState.draft ? html`<div style="margin-top:14px;border-top:1px solid var(--border);padding-top:12px">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><strong>AI-Extracted Draft — Review Before Activation</strong>${badge(sowState.modelUsed || 'AI Draft', 'green')}</div>
+      <div class="small"><strong>Commercial Draft:</strong> ${sowState.draft.commercial_draft?.detected_currency || 'INR'} ${sowState.draft.commercial_draft?.retainer_amount ?? 'Needs Confirmation'} · ${sowState.draft.commercial_draft?.billing_frequency || 'Monthly'} · ${sowState.draft.commercial_draft?.payment_terms || ''}</div>
+      ${(sowState.draft.services || []).map((s: any) => html`<div style="margin-top:8px;padding:8px;border:1px solid var(--border);border-radius:6px">
+        <strong>${s.service_name}</strong> <span class="muted small">(${s.department_hint})</span>
+        <ul class="small" style="margin:4px 0 0 18px">${(s.deliverables || []).map((d: any) => html`<li>${d.title}: <strong>${d.monthly_quantity ?? 'Needs Confirmation'}</strong> ${d.unit} ${d.requires_client_approval ? badge('Client Approval', 'amber') : ''}</li>`)}</ul>
+      </div>`)}
+      ${(sowState.draft.ambiguous_items || []).length ? html`<div class="alert alert-error" style="margin-top:10px"><strong>Needs Confirmation:</strong> ${(sowState.draft.ambiguous_items || []).join(' · ')}</div>` : ''}
+    </div>` : ''}
+  `);
+  if (res.status === 'loading') return html`${addForm}${sowCard}${loading()}`;
+  if (res.status === 'error') return html`${addForm}${sowCard}${alertBox('error', res.error || '')}`;
   const clients = res.data!.clients;
   return html`${card(`Clients · ${clients.length}`, clients.length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Client</th><th>Website</th><th>Status</th><th></th></tr></thead><tbody>
     ${clients.map((c) => html`<tr><td class="strong">${c.name}<span class="muted small block">${c.legal_name || ''}</span></td><td>${c.website || '—'}</td><td>${statusBadge(c.status)}</td>
       <td><button class="btn btn-sm" data-act="acct.inviteClient" data-agency="${agency.agencyId}" data-id="${c.id}" data-name="${c.name}">Invite client user</button></td></tr>`)}
-  </tbody></table></div>` : empty('No clients yet', 'Add a client company, then invite its users to the client portal.', '', 'building'))}${addForm}`;
+  </tbody></table></div>` : empty('No clients yet', 'Add a client company, then invite its users to the client portal.', '', 'building'))}${addForm}${sowCard}`;
 }
 
 // ---------------------------------------------------------------- view entry point
@@ -1911,13 +1932,154 @@ actions({
     viewState(`portal:${el.dataset.agency}:${el.dataset.client}:workspace:ui`,{subTab:'',viewMode:'list',docCat:'',question:''}).viewMode=el.dataset.mode||'list';
     rerender();
   },
-  'portal.ask':el=>{
+  'portal.ask':async el=>{
     const form=el.closest('form') as HTMLFormElement;
-    viewState(`portal:${form.dataset.agency}:${form.dataset.client}:workspace:ui`,{subTab:'',viewMode:'list',docCat:'',question:''}).question=String(new FormData(form).get('question')||'');
+    const a=form.dataset.agency||'',c=form.dataset.client||'';
+    const q=String(new FormData(form).get('question')||'');
+    const vs=viewState(`portal:${a}:${c}:workspace:ui`,{subTab:'',viewMode:'list',docCat:'',question:''}) as Record<string,any>;
+    vs.question=q;vs.aiError='';
+    await submitting(form,async()=>{
+      const sess=currentSession();
+      const ctx=vs._copilotCtx||{isCommercial:false,context:{}};
+      const res=await fetch('/api/client/copilot',{
+        method:'POST',
+        headers:{'Content-Type':'application/json',...(sess?.accessToken?{Authorization:'Bearer '+sess.accessToken}:{})},
+        body:JSON.stringify({agencyId:a,clientId:c,question:q,isCommercial:Boolean(ctx.isCommercial),context:ctx.context||{}}),
+      });
+      const data=await res.json().catch(()=>({}));
+      if(!res.ok){vs.aiError=data.error||'Copilot request failed.';rerender();return;}
+      vs.aiAnswer=data.result?.answer||'';
+      vs.aiHighlights=data.result?.highlights||[];
+      vs.aiSourceNote=data.result?.sourceNote||'';
+      rerender();
+    });
+  },
+  'portal.quickAsk':async el=>{
+    const a=el.dataset.agency||'',c=el.dataset.client||'',q=el.dataset.q||'';
+    const vs=viewState(`portal:${a}:${c}:workspace:ui`,{subTab:'',viewMode:'list',docCat:'',question:''}) as Record<string,any>;
+    vs.question=q;vs.aiError='';
+    const sess=currentSession();
+    const ctx=vs._copilotCtx||{isCommercial:false,context:{}};
+    const res=await fetch('/api/client/copilot',{
+      method:'POST',
+      headers:{'Content-Type':'application/json',...(sess?.accessToken?{Authorization:'Bearer '+sess.accessToken}:{})},
+      body:JSON.stringify({agencyId:a,clientId:c,question:q,isCommercial:Boolean(ctx.isCommercial),context:ctx.context||{}}),
+    });
+    const data=await res.json().catch(()=>({}));
+    if(res.ok&&data.result){
+      vs.aiAnswer=data.result.answer||'';
+      vs.aiHighlights=data.result.highlights||[];
+      vs.aiSourceNote=data.result.sourceNote||'';
+    }else{
+      vs.aiError=data.error||'Copilot request failed.';
+    }
     rerender();
   },
-  'portal.quickAsk':el=>{
-    viewState(`portal:${el.dataset.agency}:${el.dataset.client}:workspace:ui`,{subTab:'',viewMode:'list',docCat:'',question:''}).question=el.dataset.q||'';
+  'acct.parseSow':async el=>{
+    const form=el.closest('form') as HTMLFormElement;
+    const a=form.dataset.agency||'';
+    const fd=new FormData(form);
+    const clientName=String(fd.get('clientName')||'');
+    const billingCycle=String(fd.get('billingCycle')||'Monthly');
+    const sowText=String(fd.get('sowText')||'');
+    await submitting(form,async()=>{
+      const sess=currentSession();
+      const res=await fetch('/api/onboarding/parse-sow',{
+        method:'POST',
+        headers:{'Content-Type':'application/json',...(sess?.accessToken?{Authorization:'Bearer '+sess.accessToken}:{})},
+        body:JSON.stringify({agencyId:a,clientName,billingCycle,sowText}),
+      });
+      const data=await res.json().catch(()=>({}));
+      if(!res.ok)throw new AppError(data.error||'SOW parsing failed.');
+      const st=viewState<Record<string,any>>(`acct:${a}:sowDraft`,{});
+      st.clientName=clientName;st.sowText=sowText;st.draft=data.draft;st.modelUsed=data.modelUsed;
+      toast('SOW draft extracted. Review before activating client.','success');
+      rerender();
+    });
+  },
+  'am.extractMeetingActions':async el=>{
+    const form=el.closest('form') as HTMLFormElement;
+    const a=form.dataset.agency||'';
+    const fd=new FormData(form);
+    const clientId=String(fd.get('clientId')||'');
+    const transcriptText=String(fd.get('transcriptText')||'');
+    await submitting(form,async()=>{
+      const sess=currentSession();
+      const res=await fetch('/api/meetings/extract-actions',{
+        method:'POST',
+        headers:{'Content-Type':'application/json',...(sess?.accessToken?{Authorization:'Bearer '+sess.accessToken}:{})},
+        body:JSON.stringify({agencyId:a,clientId,transcriptText}),
+      });
+      const data=await res.json().catch(()=>({}));
+      if(!res.ok)throw new AppError(data.error||'Meeting extraction failed.');
+      (viewState(`am:${a}:workspace:ui`,{}) as Record<string,any>).meetingActions={...data.result,clientId};
+      toast(`Extracted ${data.result?.action_items?.length||0} action item(s) and client recap.`,'success');
+      rerender();
+    });
+  },
+  'am.confirmMeetingActions':async el=>{
+    const form=el.closest('form') as HTMLFormElement;
+    const a=form.dataset.agency||'',c=form.dataset.client||'';
+    const ma=(viewState(`am:${a}:workspace:ui`,{}) as Record<string,any>).meetingActions;
+    if(!ma)return;
+    const fd=new FormData(form);
+    const picked=(ma.action_items||[]).filter((_:any,idx:number)=>fd.has(`pick_${idx}`));
+    if(!picked.length)throw new AppError('Select at least one action item.');
+    await submitting(form,async()=>{
+      const sess=currentSession();
+      const res=await fetch('/api/meetings/confirm-actions',{
+        method:'POST',
+        headers:{'Content-Type':'application/json',...(sess?.accessToken?{Authorization:'Bearer '+sess.accessToken}:{})},
+        body:JSON.stringify({agencyId:a,clientId:c,items:picked}),
+      });
+      const data=await res.json().catch(()=>({}));
+      if(!res.ok)throw new AppError(data.error||'Could not create tasks.');
+      invalidate(`am:${a}:`);invalidate(`exec:${a}:`);invalidate(`ops:${a}:`);
+      toast(`Created ${data.createdCount||picked.length} task(s) in workspace.`,'success');
+      rerender();
+    });
+  },
+  'fin.draftNudge':async el=>{
+    const a=el.dataset.agency||'';
+    const sess=currentSession();
+    const res=await fetch('/api/finance/generate-collection-nudge',{
+      method:'POST',
+      headers:{'Content-Type':'application/json',...(sess?.accessToken?{Authorization:'Bearer '+sess.accessToken}:{})},
+      body:JSON.stringify({
+        agencyId:a,
+        clientName:el.dataset.client||'',
+        invoiceNo:el.dataset.invoice||'',
+        currency:el.dataset.currency||'INR',
+        outstandingFormatted:el.dataset.amount||'',
+        dueOn:el.dataset.due||'',
+        daysOverdue:Number(el.dataset.days||0),
+      }),
+    });
+    const data=await res.json().catch(()=>({}));
+    if(!res.ok)throw new AppError(data.error||'Could not draft reminder.');
+    const n=data.nudge||{};
+    openModal(()=>modalShell('Collection Reminder Draft',html`
+      <div class="stack" style="gap:10px">
+        <div class="small"><strong>Tone:</strong> ${badge(n.tone||'polite-reminder','amber')}</div>
+        <label>Subject<input readonly value="${n.subject||''}" /></label>
+        <label>Message<textarea rows="7">${n.body||''}</textarea></label>
+        <div class="page-actions">
+          <button class="btn btn-primary btn-sm" type="button" onclick="navigator.clipboard?.writeText(this.closest('.stack').querySelector('textarea').value)">Copy Reminder</button>
+          <button class="btn btn-sm" type="button" data-act="modal.close">Close</button>
+        </div>
+      </div>
+    `));
+  },
+  'fin.loadCashflowForecast':async el=>{
+    const a=el.dataset.agency||'';
+    const sess=currentSession();
+    const res=await fetch(`/api/finance/collections-and-forecast?agencyId=${encodeURIComponent(a)}`,{
+      headers:sess?.accessToken?{Authorization:'Bearer '+sess.accessToken}:{},
+    });
+    const data=await res.json().catch(()=>({}));
+    if(!res.ok)throw new AppError(data.error||'Could not load cashflow forecast.');
+    (viewState(`fin:${a}:workspace:ui`,{}) as Record<string,any>).cashflowForecast=data.forecast;
+    toast('60-day cashflow forecast updated.','success');
     rerender();
   },
   'acct.theme':()=>{

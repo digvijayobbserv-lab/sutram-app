@@ -107,6 +107,10 @@ async function handleApi(req, res, url) {
     url.pathname.startsWith('/api/growth/') ||
     url.pathname.startsWith('/api/intelligence/') ||
     url.pathname.startsWith('/api/integrations/') ||
+    url.pathname.startsWith('/api/client/') ||
+    url.pathname.startsWith('/api/onboarding/') ||
+    url.pathname.startsWith('/api/meetings/') ||
+    url.pathname.startsWith('/api/finance/') ||
     url.pathname === '/api/ai/check-scope-creep'
   ) {
     let mod;

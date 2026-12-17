@@ -27,6 +27,13 @@ import {
   buildGoogleOAuthUrl,
   exchangeGoogleOAuthCode,
 } from './integrations.ts';
+import {
+  runClientCopilot,
+  parseSowForOnboarding,
+  extractMeetingActions,
+  computeCollectionsAndForecast,
+  generateCollectionNudge,
+} from './phase3Intel.ts';
 
 type AccountEnv = Record<string, string | undefined>;
 type Fetcher = typeof fetch;
@@ -1153,6 +1160,255 @@ export function createAccountHandler(
         return Response.redirect(`${targetBase}?google=connected`, 302);
       } catch {
         return Response.redirect(`${targetBase}?google=error`, 302);
+      }
+    }
+
+    if (pathname === '/api/client/copilot' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 16384);
+        if (body instanceof Response) return body;
+        const { agencyId, clientId, question, isCommercial = false, context = {} } = body as Record<string, any>;
+        if (!UUID.test(String(agencyId || '')) || !UUID.test(String(clientId || ''))) {
+          return getError(400, 'Valid agencyId and clientId are required.');
+        }
+        const canAccess = await approved(user, String(agencyId)) || await isPlatformOwner(user.id);
+        if (!canAccess) {
+          // Also check direct client portal membership
+          const cu = await rows(`client_users?agency_id=eq.${agencyId}&client_id=eq.${clientId}&user_id=eq.${user.id}&select=id`);
+          if (!cu.length) return getError(403, 'Client workspace access denied.');
+        }
+        const clientRows = await rows(`clients?id=eq.${clientId}&agency_id=eq.${agencyId}&select=id,name`);
+        if (!clientRows.length) return getError(404, 'Client not found.');
+        const clientName = clientRows[0].name;
+        const result = await runClientCopilot({
+          agencyId: String(agencyId),
+          clientId: String(clientId),
+          userId: user.id,
+          question: String(question || ''),
+          isCommercial: Boolean(isCommercial),
+          context: {
+            clientName,
+            today: String(context.today || new Date().toISOString().slice(0, 10)),
+            services: Array.isArray(context.services) ? context.services.map(String) : [],
+            committedUnits: Number(context.committedUnits || 0),
+            verifiedUnits: Number(context.verifiedUnits || 0),
+            dueToDate: Number(context.dueToDate || 0),
+            verifiedToDate: Number(context.verifiedToDate || 0),
+            healthLabel: String(context.healthLabel || 'On Track'),
+            healthScore: context.healthScore ?? null,
+            pendingApprovals: Array.isArray(context.pendingApprovals) ? context.pendingApprovals : [],
+            pendingActions: Array.isArray(context.pendingActions) ? context.pendingActions : [],
+            recentReports: Array.isArray(context.recentReports) ? context.recentReports : [],
+            commercial: isCommercial && context.commercial ? context.commercial : null,
+          },
+          env,
+          onTelemetry: recordAiTelemetry,
+        });
+        return response(200, { ok: true, result });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'Client copilot failed.');
+      }
+    }
+
+    if (pathname === '/api/onboarding/parse-sow' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 64000);
+        if (body instanceof Response) return body;
+        const { agencyId, clientName = 'New Client', sowText, engagementStartDate, billingCycle } = body as Record<string, any>;
+        if (!UUID.test(String(agencyId || ''))) return getError(400, 'Choose a valid agency.');
+        if (!await approved(user, String(agencyId)) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
+        const out = await parseSowForOnboarding({
+          agencyId: String(agencyId),
+          userId: user.id,
+          clientName: String(clientName || 'New Client'),
+          sowText: String(sowText || ''),
+          engagementStartDate: engagementStartDate ? String(engagementStartDate) : undefined,
+          billingCycle: billingCycle ? String(billingCycle) : undefined,
+          env,
+          onTelemetry: recordAiTelemetry,
+        });
+        return response(200, { ok: true, ...out });
+      } catch (e) {
+        return getError(400, e instanceof Error ? e.message : 'SOW parsing failed.');
+      }
+    }
+
+    if (pathname === '/api/meetings/extract-actions' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 48000);
+        if (body instanceof Response) return body;
+        const { agencyId, clientId, transcriptText } = body as Record<string, any>;
+        if (!UUID.test(String(agencyId || '')) || !UUID.test(String(clientId || ''))) {
+          return getError(400, 'Valid agencyId and clientId are required.');
+        }
+        if (!await approved(user, String(agencyId)) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
+        const [clientRows, projRes, empRows] = await Promise.all([
+          rows(`clients?id=eq.${clientId}&agency_id=eq.${agencyId}&select=id,name`),
+          supabase(`/rest/v1/op_projects?agency_id=eq.${agencyId}&client_id=eq.${clientId}&status=eq.active&select=id,name`, { method: 'GET' }, user.token),
+          rows(`employees?agency_id=eq.${agencyId}&active=eq.true&select=user_id,full_name,role`),
+        ]);
+        if (!clientRows.length) return getError(404, 'Client not found.');
+        const projects = projRes.ok ? await projRes.json() : [];
+        const teamMembers = (Array.isArray(empRows) ? empRows : [])
+          .filter((e: any) => e.user_id)
+          .map((e: any) => ({ id: String(e.user_id), name: String(e.full_name || 'Member'), role: String(e.role || 'member') }));
+        const out = await extractMeetingActions({
+          agencyId: String(agencyId),
+          clientId: String(clientId),
+          clientName: clientRows[0].name,
+          userId: user.id,
+          transcriptText: String(transcriptText || ''),
+          activeServices: (Array.isArray(projects) ? projects : []).map((p: any) => String(p.name || '')),
+          teamMembers,
+          env,
+          onTelemetry: recordAiTelemetry,
+        });
+        return response(200, { ok: true, ...out });
+      } catch (e) {
+        return getError(400, e instanceof Error ? e.message : 'Meeting action extraction failed.');
+      }
+    }
+
+    if (pathname === '/api/meetings/confirm-actions' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 32000);
+        if (body instanceof Response) return body;
+        const { agencyId, clientId, items = [] } = body as Record<string, any>;
+        if (!UUID.test(String(agencyId || '')) || !UUID.test(String(clientId || ''))) {
+          return getError(400, 'Valid agencyId and clientId are required.');
+        }
+        if (!await approved(user, String(agencyId)) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
+        if (!Array.isArray(items) || !items.length) return getError(400, 'Select at least one action item.');
+        const projRes = await supabase(`/rest/v1/op_projects?agency_id=eq.${agencyId}&client_id=eq.${clientId}&status=eq.active&select=id,name&limit=1`, { method: 'GET' }, user.token);
+        const projects = projRes.ok ? await projRes.json() : [];
+        if (!Array.isArray(projects) || !projects.length) {
+          return getError(400, 'No active project found for this client to attach tasks.');
+        }
+        const projectId = projects[0].id;
+        const todayMs = Date.now();
+        const created: any[] = [];
+        for (const it of items.slice(0, 15)) {
+          const dueDays = Math.max(1, Math.min(60, Number(it.due_in_days || 3)));
+          const dueOn = new Date(todayMs + dueDays * 86400000).toISOString().slice(0, 10);
+          const rowPayload = {
+            agency_id: agencyId,
+            project_id: projectId,
+            kind: 'task',
+            title: String(it.title || 'Meeting Action Item').slice(0, 140),
+            due_on: dueOn,
+            assignee: it.recommended_assignee_id && UUID.test(String(it.recommended_assignee_id)) ? it.recommended_assignee_id : null,
+            state: 'open',
+            created_by: user.id,
+            details: {
+              source: 'meeting_auto_action',
+              description: String(it.description || ''),
+              is_client_dependency: Boolean(it.is_client_dependency),
+              is_out_of_scope_flag: Boolean(it.is_out_of_scope_flag),
+              workflow_stage: 'Assigned — Not Started',
+            },
+          };
+          const ins = await supabase('/rest/v1/op_work', {
+            method: 'POST',
+            headers: { Prefer: 'return=representation' },
+            body: JSON.stringify(rowPayload),
+          }, user.token);
+          if (ins.ok) {
+            const insRows = await ins.json().catch(() => []);
+            if (Array.isArray(insRows) && insRows[0]) created.push(insRows[0]);
+          }
+        }
+        return response(200, { ok: true, createdCount: created.length, created });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'Could not create meeting tasks.');
+      }
+    }
+
+    if (pathname === '/api/finance/collections-and-forecast' && req.method === 'GET') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const agencyId = String(url.searchParams.get('agencyId') || '');
+        if (!UUID.test(agencyId)) return getError(400, 'Choose a valid agency.');
+        if (!await approved(user, agencyId) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
+        const [clientList, projRes, invRes, balRes, schRes] = await Promise.all([
+          rows(`clients?agency_id=eq.${agencyId}&select=id,name`),
+          supabase(`/rest/v1/op_projects?agency_id=eq.${agencyId}&select=id,client_id,name`, { method: 'GET' }, user.token),
+          supabase(`/rest/v1/op_invoices?agency_id=eq.${agencyId}&select=id,project_id,external_no,phase,currency,state,gross_minor,due_on&limit=200`, { method: 'GET' }, user.token),
+          supabase(`/rest/v1/op_invoice_balances?agency_id=eq.${agencyId}&select=invoice_id,received_minor,tds_minor,outstanding_minor&limit=200`, { method: 'GET' }, user.token),
+          supabase(`/rest/v1/op_billing_schedule?agency_id=eq.${agencyId}&select=id,project_id,phase,currency,gross_minor,bill_on,billed&limit=200`, { method: 'GET' }, user.token),
+        ]);
+        const projects = projRes.ok ? await projRes.json() : [];
+        const invRows = invRes.ok ? await invRes.json() : [];
+        const balRows = balRes.ok ? await balRes.json() : [];
+        const schRows = schRes.ok ? await schRes.json() : [];
+        const cMap = new Map((Array.isArray(clientList) ? clientList : []).map((c: any) => [c.id, c.name]));
+        const pClient = new Map((Array.isArray(projects) ? projects : []).map((p: any) => [p.id, cMap.get(p.client_id) || 'Client']));
+        const bMap = new Map((Array.isArray(balRows) ? balRows : []).map((b: any) => [b.invoice_id, b]));
+        const invoices = (Array.isArray(invRows) ? invRows : []).map((i: any) => {
+          const b: any = bMap.get(i.id);
+          return {
+            id: i.id,
+            project_id: i.project_id,
+            clientName: pClient.get(i.project_id) || 'Client',
+            invoiceNo: i.external_no || i.phase || 'Invoice',
+            currency: i.currency || 'INR',
+            state: i.state || 'issued',
+            grossMinor: Number(i.gross_minor || 0),
+            receivedMinor: Number(b?.received_minor || 0),
+            tdsMinor: Number(b?.tds_minor || 0),
+            outstandingMinor: Number(b?.outstanding_minor ?? i.gross_minor ?? 0),
+            dueOn: String(i.due_on || ''),
+          };
+        });
+        const schedules = (Array.isArray(schRows) ? schRows : []).map((s: any) => ({
+          id: s.id,
+          project_id: s.project_id,
+          clientName: pClient.get(s.project_id) || 'Client',
+          label: s.phase || 'Scheduled Retainer',
+          currency: s.currency || 'INR',
+          amountMinor: Number(s.gross_minor || 0),
+          billOn: String(s.bill_on || ''),
+          billed: Boolean(s.billed),
+        }));
+        const forecast = computeCollectionsAndForecast({ invoices, schedules });
+        return response(200, { ok: true, forecast });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'Collections forecast failed.');
+      }
+    }
+
+    if (pathname === '/api/finance/generate-collection-nudge' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 8192);
+        if (body instanceof Response) return body;
+        const { agencyId, clientName, invoiceNo, currency = 'INR', outstandingFormatted, dueOn, daysOverdue = 0 } = body as Record<string, any>;
+        if (!UUID.test(String(agencyId || ''))) return getError(400, 'Choose a valid agency.');
+        if (!await approved(user, String(agencyId)) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
+        const nudge = await generateCollectionNudge({
+          agencyId: String(agencyId),
+          userId: user.id,
+          clientName: String(clientName || 'Client'),
+          invoiceNo: String(invoiceNo || 'Invoice'),
+          currency: String(currency || 'INR'),
+          outstandingFormatted: String(outstandingFormatted || '₹0'),
+          dueOn: String(dueOn || ''),
+          daysOverdue: Number(daysOverdue || 0),
+          env,
+          onTelemetry: recordAiTelemetry,
+        });
+        return response(200, { ok: true, nudge });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'Collection reminder generation failed.');
       }
     }
 

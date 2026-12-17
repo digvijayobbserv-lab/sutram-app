@@ -442,7 +442,32 @@ export function clientWorkspacePage(opts: {
       return fallback || `${clientName} Summary (${fmtDate(today)}): ${verifiedUnits}/${committedUnits} deliverables verified (${health.label}), ${pendingApprovals.length} pending approvals, ${pendingActions.length} pending actions.`;
     };
 
-    const answer = state.question ? answerClientQuestion(state.question) : '';
+    const copilotContext = {
+      today,
+      services,
+      committedUnits,
+      verifiedUnits,
+      dueToDate,
+      verifiedToDate,
+      healthLabel: health.label,
+      healthScore: health.score,
+      pendingApprovals: pendingApprovals.slice(0, 8).map((d) => ({ title: d.title, dueOn: d.due, service: d.projectName })),
+      pendingActions: pendingActions.slice(0, 8).map((d) => ({ title: d.title, projectName: d.projectName })),
+      recentReports: reports.slice(0, 5).map((r) => ({ title: r.title, periodStart: r.period_start })),
+      commercial: isCommercial ? {
+        currency,
+        totalInvoicedFormatted: fmtMoney(currency, totalInvoiced),
+        totalPaidFormatted: fmtMoney(currency, totalPaid),
+        totalOutstandingFormatted: fmtMoney(currency, totalOutstanding),
+        overdueCount: overdueInvoices.length,
+      } : null,
+    };
+    (state as Record<string, any>)._copilotCtx = { isCommercial, context: copilotContext };
+    const aiAnswer = String((state as Record<string, any>).aiAnswer || '');
+    const aiHighlights = Array.isArray((state as Record<string, any>).aiHighlights) ? (state as Record<string, any>).aiHighlights as string[] : [];
+    const aiSourceNote = String((state as Record<string, any>).aiSourceNote || '');
+    const aiError = String((state as Record<string, any>).aiError || '');
+    const answer = aiAnswer || (state.question ? answerClientQuestion(state.question) : '');
     const prompts = [
       'What has been delivered this month?',
       'Which deliverables require my approval?',
@@ -452,13 +477,16 @@ export function clientWorkspacePage(opts: {
     return {
       title: `${clientName} · Ask Sutram`,
       page: html`<div class="page">
-        <div class="page-head"><div><h1 style="margin:0">What would you like to know?</h1><p class="muted">Ask about your performance, deliverables, scope, approvals, documents or billing — and get answers from your authorized workspace data.</p></div></div>
+        <div class="page-head"><div><h1 style="margin:0">What would you like to know?</h1><p class="muted">24/7 Client AI Copilot — grounded strictly in your authorized ${clientName} workspace records.</p></div></div>
         ${card('Ask Sutram', html`
           <form class="workspace-form" data-submit="portal.ask" data-agency="${agencyId}" data-client="${clientId}">
             <label>Question<input name="question" type="text" required placeholder="e.g., What has been delivered this month? Which approvals are pending?" value="${state.question || ''}"></label>
             <button class="btn btn-primary" type="submit">Ask Sutram</button>
           </form>
-          ${answer ? html`<div style="margin-top:12px;padding:14px;border-left:3px solid var(--red);background:var(--bg);border-radius:6px;white-space:pre-line">${answer}<div class="muted small" style="margin-top:8px">Source: Authorized ${clientName} records · As of ${fmtDate(today)}</div></div>` : ''}
+          ${aiError ? html`<div class="alert alert-error" style="margin-top:12px">${aiError} <button class="btn btn-sm" type="button" data-act="portal.quickAsk" data-agency="${agencyId}" data-client="${clientId}" data-q="${state.question || ''}">Retry</button></div>` : ''}
+          ${answer ? html`<div style="margin-top:12px;padding:14px;border-left:3px solid var(--red);background:var(--bg);border-radius:6px;white-space:pre-line">${answer}
+            ${aiHighlights.length ? html`<ul class="small" style="margin:8px 0 0 18px">${aiHighlights.map((h) => html`<li>${h}</li>`)}</ul>` : ''}
+            <div class="muted small" style="margin-top:8px">${aiSourceNote || `Source: Authorized ${clientName} records · As of ${fmtDate(today)}`}</div></div>` : ''}
           <div class="page-actions" style="margin-top:14px">
             ${prompts.map((q) => html`<button class="btn btn-sm" type="button" data-act="portal.quickAsk" data-agency="${agencyId}" data-client="${clientId}" data-q="${q}">${q}</button>`)}
           </div>
