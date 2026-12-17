@@ -793,7 +793,7 @@ function agencyAdminPage(me: AccountMe, agency: AgencyAccess, tab: string, clien
         return html`<div style="border:1px solid var(--border);border-radius:8px;padding:14px;background:var(--surface,#fff)">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px"><strong>${name}</strong>${badge(m.label,m.ready?'green':'gray')}</div>
           <p class="muted small" style="margin-bottom:${m.action?'10px':'0'}">${m.desc}</p>
-          ${m.action?html`<div class="page-actions"><button class="btn btn-sm" type="button" data-action="${m.action}" data-agency="${agency.agencyId}">${m.btn}</button>${m.extraAction?html`<button class="btn btn-sm btn-primary" type="button" data-action="${m.extraAction}" data-agency="${agency.agencyId}">${m.extraBtn}</button>`:''}</div>`:''}
+          ${m.action?html`<div class="page-actions"><button class="btn btn-sm" type="button" data-act="${m.action}" data-agency="${agency.agencyId}">${m.btn}</button>${m.extraAction?html`<button class="btn btn-sm btn-primary" type="button" data-act="${m.extraAction}" data-agency="${agency.agencyId}">${m.extraBtn}</button>`:''}</div>`:''}
         </div>`;
       })}</div>`))}
       ${card('GA4 & Google Search Console · Client Property Mapping',html`
