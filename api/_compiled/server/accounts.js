@@ -1335,7 +1335,8 @@ export function createAccountHandler(
           text: summaryText,
         });
         const resendKey = String(env.RESEND_API_KEY || env.EMAIL_PROVIDER_API_KEY || '').trim();
-        const fromEmail = String(env.RESEND_FROM_EMAIL || env.EMAIL_FROM || '').trim() || undefined;
+        const rawFrom = String(env.RESEND_FROM_EMAIL || env.EMAIL_FROM || '').trim();
+        const fromEmail = rawFrom && !/\.example\b|your-agency-domain/i.test(rawFrom) ? rawFrom : undefined;
         let emailSent = false;
         let emailNote = '';
         if (resendKey) {
