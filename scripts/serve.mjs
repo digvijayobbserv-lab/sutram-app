@@ -132,7 +132,8 @@ async function handleApi(req, res, url) {
     if (req.socket.remoteAddress) headers.set('x-forwarded-for', req.socket.remoteAddress);
     let request;
     try {
-      request = new Request(`http://localhost${url.pathname}${url.search}`, {
+      const reqHost = req.headers.host || `localhost:${port}`;
+      request = new Request(`http://${reqHost}${url.pathname}${url.search}`, {
         method: req.method,
         headers,
         ...(req.method === 'GET' || req.method === 'HEAD' ? {} : { body: Readable.toWeb(req), duplex: 'half' }),
