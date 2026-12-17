@@ -206,12 +206,18 @@
       if (data.get('bot-field')) return;
       if (status) { status.hidden = false; status.textContent = 'Submitting your enquiry…'; }
       try {
-        const res = await fetch('/contact/', { method: 'POST', body: data });
+        const payload = Object.fromEntries(data.entries());
+        const res = await fetch('/api/public/contact', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
         if (res.ok) {
           contactForm.reset();
           if (status) status.innerHTML = '<strong>Thank you for connecting with us.</strong> Your enquiry has been received. Our team will be in touch to discuss your requirements.';
         } else {
-          if (status) status.textContent = 'Direct form delivery is not enabled on this local server. Please connect Netlify Forms or email your agency enquiry after deployment.';
+          const err = await res.json().catch(() => ({}));
+          if (status) status.textContent = err.error || 'Please check your email and message and try again.';
         }
       } catch {
         if (status) status.textContent = 'Unable to reach the form endpoint right now. Please try again shortly.';

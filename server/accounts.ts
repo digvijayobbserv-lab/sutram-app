@@ -1303,6 +1303,43 @@ export function createAccountHandler(
       }
     }
 
+    if (pathname === '/api/public/contact' && req.method === 'POST') {
+      try {
+        const body = await readBody(req, 16384);
+        if (body instanceof Response) return body;
+        const { name = '', email = '', company = '', teamSize = '', clients = '', interest = '', message = '' } = body as Record<string, any>;
+        const cleanEmail = String(email || '').trim();
+        const cleanMsg = String(message || '').trim();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail) || cleanMsg.length < 3) {
+          return getError(400, 'Please enter a valid work email and message.');
+        }
+        const summaryText =
+          `• Name: ${String(name || 'Website Visitor')}\n` +
+          `• Email: ${cleanEmail}\n` +
+          `• Company: ${String(company || '—')}\n` +
+          `• Team Size: ${String(teamSize || '—')} | Clients: ${String(clients || '—')}\n` +
+          `• Interest: ${String(interest || 'General')}\n` +
+          `• Message: ${cleanMsg.slice(0, 600)}`;
+        await sendTeamsNotification({
+          webhookUrl: env.TEAMS_WEBHOOK_URL,
+          title: `New Sutram Contact Enquiry — ${String(company || cleanEmail)}`,
+          text: summaryText,
+        });
+        if (env.RESEND_API_KEY) {
+          const toEmail = String(env.CONTACT_TO_EMAIL || env.ADMIN_EMAIL || 'digvijay.obbserv@gmail.com').trim();
+          await sendResendEmail({
+            apiKey: env.RESEND_API_KEY,
+            to: toEmail,
+            subject: `Sutram Contact Enquiry: ${String(company || cleanEmail)}`,
+            html: `<pre style="font-family:sans-serif;white-space:pre-wrap">${summaryText.replace(/</g, '&lt;')}</pre>`,
+          }).catch(() => null);
+        }
+        return response(200, { ok: true, message: 'Thank you for connecting with us. Your enquiry has been received.' });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'Could not submit enquiry.');
+      }
+    }
+
     if (pathname.startsWith('/api/public/approval/') && req.method === 'GET') {
       const token = pathname.replace('/api/public/approval/', '').replace(/\/$/, '');
       if (!/^[a-f0-9]{24,64}$/i.test(token)) return getError(400, 'Invalid approval token.');
