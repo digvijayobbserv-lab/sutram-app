@@ -5,6 +5,7 @@ import { operationalRepository } from '../data/operations.ts';
 import { accountApi } from '../data/authClient.ts';
 import { viewState, rerender } from '../app/core.ts';
 import { askWorkspace } from '../core/operationalAnswers.ts';
+import { renderWorkspaceAskSutram } from '../components/askSutramHelper.ts';
 import type { Collection, OperationRow } from '../core/operations.ts';
 import { resolveStage, stageLabel, stageTone } from '../core/workflowEngine.ts';
 import type { QcFinding } from '../core/workflowEngine.ts';
@@ -60,20 +61,27 @@ async function loadExecutionWorkspace(agencyId: string, role: string) {
       if (batch.length < 500) return out;
     }
   }
-  const [projects, clientsRes, tasks, evidence, qaDecisions, reports] = await Promise.all([
-    read('projects'),
-    accountApi<{ clients: Row[] }>(`/clients?agencyId=${agencyId}`).catch(() => ({ clients: [] })),
-    read('work', 'task', !review),
-    read('work', 'evidence', false),
-    read('work', 'qa', false),
-    read('work', 'report', false),
+  const projectsPromise = read('projects').catch(() => []);
+  const viewsPromise = Promise.race([
+    projectsPromise.then((projs) =>
+      Promise.all(projs.filter((x) => x.status === 'active').map(async (p) => {
+        try {
+          const res = await accountApi<any>('/workspace', { method: 'POST', body: { a: agencyId, p: p.id, cmd: 'view', d: {} }, signal: AbortSignal.timeout(1200) });
+          return res.result ? { project: p, view: res.result } : null;
+        } catch { return null; }
+      })).then((arr) => arr.filter((x): x is Row => Boolean(x))),
+    ).catch(() => []),
+    new Promise<Row[]>((resolve) => setTimeout(() => resolve([]), 1300)),
   ]);
-  const views = (await Promise.all(projects.filter((x) => x.status === 'active').map(async (p) => {
-    try {
-      const res = await accountApi<any>('/workspace', { method: 'POST', body: { a: agencyId, p: p.id, cmd: 'view', d: {} }, signal: AbortSignal.timeout(5000) });
-      return res.result ? { project: p, view: res.result } : null;
-    } catch { return null; }
-  }))).filter((x): x is Row => Boolean(x));
+  const [projects, clientsRes, tasks, evidence, qaDecisions, reports, views] = await Promise.all([
+    projectsPromise,
+    accountApi<{ clients: Row[] }>(`/clients?agencyId=${agencyId}`).catch(() => ({ clients: [] })),
+    read('work', 'task', !review).catch(() => []),
+    read('work', 'evidence', false).catch(() => []),
+    read('work', 'qa', false).catch(() => []),
+    read('work', 'report', false).catch(() => []),
+    viewsPromise,
+  ]);
   const activeProjects = projects.filter((x) => x.status === 'active');
   const assignedClientIds = new Set(activeProjects.map((p) => p.client_id).filter(Boolean));
   const clients = (clientsRes.clients || []).filter((c) => !['Archived', 'Inactive'].includes(String(c.status || '')) && assignedClientIds.has(c.id));
@@ -472,24 +480,36 @@ export function executionWorkspacePage(opts: {
   // 10. ASK SUTRAM
   if (tab === 'ask') {
     const v = scopedViews[0]?.view;
-    const answer = state.question && v ? askWorkspace(v, state.question) : '';
     return {
       title: `${agencyName} · Ask Sutram`,
       page: html`<div class="page">
         <div class="page-head"><div><h1 style="margin:0">How can I help you execute better today?</h1><p class="muted">Permission-controlled execution intelligence for your assigned clients and tasks.</p></div></div>
         ${clientBar}
-        ${card('Ask Sutram', html`
-          <form class="workspace-form" data-submit="exec.ask" data-agency="${agencyId}" data-user="${userId}">
-            <label>Question<input name="question" type="text" required placeholder="e.g., Which of my tasks are overdue? What deliverables are due this week?" value="${state.question || ''}"></label>
-            <button class="btn btn-primary" type="submit">Ask Sutram</button>
-          </form>
-          ${answer ? html`<div style="margin-top:12px;padding:14px;border-left:3px solid var(--red);background:var(--bg);border-radius:6px;white-space:pre-line">${answer}</div>` : ''}
-          <div class="page-actions" style="margin-top:14px">
-            <span class="badge badge-gray">What tasks should I prioritize today?</span>
-            <span class="badge badge-gray">Which of my tasks are overdue?</span>
-            <span class="badge badge-gray">Which dependencies are blocking my work?</span>
-          </div>
-        `)}
+        ${renderWorkspaceAskSutram({
+          workspaceKey: `exec:${agencyId}`,
+          role: 'execution',
+          agencyId,
+          userName: userName || 'Execution Team',
+          greetingSummary: `Track pending submissions, content dependencies, QC queue, and due dates across your assigned deliverables.`,
+          suggestedPrompts: [
+            'What do I need to submit today?',
+            'What work is pending for Vistara Living?',
+            'Which tasks are blocked by content?',
+            'Which of my tasks are overdue?',
+          ],
+          context: {
+            clients: clients.map((c) => c.name),
+            pendingTasksCount: allTasks.filter((t) => t.state !== 'approved').length,
+          },
+          fallbackFn: (q) => (v ? askWorkspace(v, q) : ''),
+          navFn: (q) => {
+            const ql = q.toLowerCase();
+            const links: { label: string; href: string }[] = [];
+            if (/submit|pending|vistara|task/.test(ql)) links.push({ label: 'Open Pending Submissions', href: `${base}/my-tasks` });
+            if (/qc|quality/.test(ql)) links.push({ label: 'Open Quality Centre', href: `${base}/qa` });
+            return links;
+          },
+        })}
       </div>`,
     };
   }

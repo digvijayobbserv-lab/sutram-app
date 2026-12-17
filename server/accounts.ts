@@ -33,6 +33,7 @@ import {
   extractMeetingActions,
   computeCollectionsAndForecast,
   generateCollectionNudge,
+  runAskSutram,
 } from './phase3Intel.ts';
 
 type AccountEnv = Record<string, string | undefined>;
@@ -1160,6 +1161,39 @@ export function createAccountHandler(
         return Response.redirect(`${targetBase}?google=connected`, 302);
       } catch {
         return Response.redirect(`${targetBase}?google=error`, 302);
+      }
+    }
+
+    if (pathname === '/api/ask/sutram' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 32768);
+        if (body instanceof Response) return body;
+        const { agencyId, clientId = '', role = 'agency_admin', question, context = {} } = body as Record<string, any>;
+        if (!UUID.test(String(agencyId || ''))) return getError(400, 'Choose a valid agency.');
+        const isAgencyMember = await approved(user, String(agencyId)) || await isPlatformOwner(user.id);
+        if (!isAgencyMember) {
+          if (String(role) !== 'client' || !UUID.test(String(clientId || ''))) {
+            return getError(403, 'Workspace access denied.');
+          }
+          const cu = await rows(`client_users?agency_id=eq.${agencyId}&client_id=eq.${clientId}&user_id=eq.${user.id}&select=id`);
+          if (!cu.length) return getError(403, 'Client workspace access denied.');
+        }
+        const effectiveRole = isAgencyMember ? String(role || 'agency_admin') : 'client';
+        const result = await runAskSutram({
+          agencyId: String(agencyId),
+          userId: user.id,
+          role: effectiveRole,
+          clientId: UUID.test(String(clientId || '')) ? String(clientId) : undefined,
+          question: String(question || ''),
+          context: (context && typeof context === 'object') ? context : {},
+          env,
+          onTelemetry: recordAiTelemetry,
+        });
+        return response(200, { ok: true, result });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'Ask Sutram failed.');
       }
     }
 

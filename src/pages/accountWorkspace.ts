@@ -5,6 +5,7 @@ import { operationalRepository } from '../data/operations.ts';
 import { accountApi } from '../data/authClient.ts';
 import { viewState, rerender } from '../app/core.ts';
 import { askWorkspace } from '../core/operationalAnswers.ts';
+import { renderWorkspaceAskSutram } from '../components/askSutramHelper.ts';
 import { growthStages } from '../core/showGrowth.ts';
 import type { Collection, OperationRow } from '../core/operations.ts';
 import { resolveStage, stageLabel, stageTone } from '../core/workflowEngine.ts';
@@ -77,17 +78,17 @@ async function loadAccountWorkspace(agencyId: string) {
       if (batch.length < 500) return out;
     }
   }
-  const projectsPromise = read('projects');
+  const projectsPromise = read('projects').catch(() => []);
   const viewsPromise = Promise.race([
     projectsPromise.then((projs) =>
       Promise.all(projs.filter((x) => x.status === 'active').map(async (p) => {
         try {
-          const res = await accountApi<any>('/workspace', { method: 'POST', body: { a: agencyId, p: p.id, cmd: 'view', d: {} }, signal: AbortSignal.timeout(2500) });
+          const res = await accountApi<any>('/workspace', { method: 'POST', body: { a: agencyId, p: p.id, cmd: 'view', d: {} }, signal: AbortSignal.timeout(1200) });
           return res.result ? { project: p, view: res.result } : null;
         } catch { return null; }
       })).then((arr) => arr.filter((x): x is Row => Boolean(x))),
     ).catch(() => []),
-    new Promise<Row[]>((resolve) => setTimeout(() => resolve([]), 3000)),
+    new Promise<Row[]>((resolve) => setTimeout(() => resolve([]), 1300)),
   ]);
   const [projects, clientsRes, tasks, reports, invoices, balances, views] = await Promise.all([
     projectsPromise.catch(() => []),
@@ -589,24 +590,40 @@ export function accountWorkspacePage(opts: {
   // 13. ASK SUTRAM
   if (tab === 'ask') {
     const v = scopedViews[0]?.view;
-    const answer = state.question && v ? askWorkspace(v, state.question) : '';
     return {
       title: `${agencyName} · Ask Sutram`,
       page: html`<div class="page">
         <div class="page-head"><div><h1 style="margin:0">What would you like to know about your accounts?</h1><p class="muted">Instant, permission-controlled intelligence across your assigned client portfolio.</p></div></div>
         ${clientBar}
-        ${card('Ask Sutram', html`
-          <form class="workspace-form" data-submit="am.ask" data-agency="${agencyId}">
-            <label>Question<input name="question" type="text" required placeholder="e.g., Which clients require my attention today?" value="${state.question || ''}"></label>
-            <button class="btn btn-primary" type="submit">Ask Sutram</button>
-          </form>
-          ${answer ? html`<div style="margin-top:12px;padding:14px;border-left:3px solid var(--red);background:var(--bg);border-radius:6px;white-space:pre-line">${answer}</div>` : ''}
-          <div class="page-actions" style="margin-top:14px">
-            <span class="badge badge-gray">Which clients require my attention today?</span>
-            <span class="badge badge-gray">What deliverables are delayed across my accounts?</span>
-            <span class="badge badge-gray">Prepare me for tomorrow's client meeting.</span>
-          </div>
-        `)}
+        ${renderWorkspaceAskSutram({
+          workspaceKey: `am:${agencyId}`,
+          role: 'account_manager',
+          agencyId,
+          userName: userName || 'Account Manager',
+          greetingSummary: `${clients.length} assigned client(s) · ${pendingApprovals.length} pending client approval(s) · ${delayedDeliv.length} delayed deliverable(s).`,
+          suggestedPrompts: [
+            'Which clients require my attention today?',
+            'Show me the approvals waiting for my review.',
+            'What deliverables are delayed across my accounts?',
+            'Prepare me for tomorrow\'s client meeting.',
+          ],
+          context: {
+            clients: clients.map((c) => c.name),
+            pendingApprovalsCount: pendingApprovals.length,
+            delayedCount: delayedDeliv.length,
+            verifiedUnits,
+            committedUnits,
+          },
+          fallbackFn: (q) => (v ? askWorkspace(v, q) : ''),
+          navFn: (q) => {
+            const ql = q.toLowerCase();
+            const links: { label: string; href: string }[] = [];
+            if (/approv/.test(ql)) links.push({ label: 'Open Approvals', href: `${base}/approvals` });
+            if (/meet|prep/.test(ql)) links.push({ label: 'Open Meetings', href: `${base}/meetings` });
+            if (/deliver|delay/.test(ql)) links.push({ label: 'Open Deliverables', href: `${base}/deliverables` });
+            return links;
+          },
+        })}
       </div>`,
     };
   }

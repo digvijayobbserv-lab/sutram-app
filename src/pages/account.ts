@@ -24,6 +24,8 @@ import {
   emitNotification,listNotifications,markNotificationRead,recordAudit,searchWorkspaceRecords,
   type PreviewWorkspaceKey,
 } from '../core/integrationBus.ts';
+import {renderWorkspaceAskSutram,sutramActions,sutramSubmits} from '../components/askSutramHelper.ts';
+import {sutramVoice} from '../voice/sutramVoiceController.ts';
 import {adminSections as commonSections} from '../core/trial.ts';
 const adminSections=[
   ['Command Centre','dashboard','','overview'],
@@ -662,7 +664,31 @@ function agencyAdminPage(me: AccountMe, agency: AgencyAccess, tab: string, clien
       ${card('Prep Call & Post-Call Actions',html`<p class="muted" style="margin-bottom:12px">Generate a structured client brief from authorized deliverables, dependencies and approvals, then convert confirmed Post-Call Actions into tracked project tasks.</p>
       <div class="page-actions"><a class="btn btn-primary" href="${base}/clients">Open client workspaces</a><a class="btn" href="${base}/workflows">Review active workflows</a></div>`)}</div>`;
   }
-  if(tab==='ask'&&enabled)return html`<div class="page">${pageHeader('Ask Sutram','Your agency\'s knowledge. One intelligent conversation.')}${liveReport(a,resource)}</div>`;
+  if(tab==='ask'&&enabled)return html`<div class="page">${pageHeader('Ask Sutram','Your agency\'s knowledge. One intelligent conversation.')}
+    ${renderWorkspaceAskSutram({
+      workspaceKey:`admin:${a}`,
+      role:'agency_admin',
+      agencyId:a,
+      userName:me.user.name||'Agency Admin',
+      greetingSummary:'Ask about MRR, client health, overdue invoices, QC bottlenecks, or jump straight to any module.',
+      suggestedPrompts:[
+        'Give me today\'s agency overview.',
+        'Which clients need immediate attention?',
+        'What is our current MRR?',
+        'Show me overdue payments.',
+      ],
+      context:{agencyId:a,agencyName:agency.agencyName,role:'agency_admin'},
+      navFn:(q)=>{
+        const ql=q.toLowerCase();
+        const links:{label:string;href:string}[]=[];
+        if(/client|health|attention|vistara/.test(ql))links.push({label:'Open Clients',href:`${base}/clients`});
+        if(/mrr|invoic|pay|overdue|financ/.test(ql))links.push({label:'Open Finance',href:`${base}/finance`});
+        if(/founder|report/.test(ql))links.push({label:'Founder\'s Report',href:`${base}/reports`});
+        if(/qc|quality|approv/.test(ql))links.push({label:'Quality Centre',href:`${base}/qa-centre`});
+        return links;
+      },
+    })}
+    <div style="margin-top:16px">${liveReport(a,resource)}</div></div>`;
   if(tab==='settings'&&enabled){
     const settings=resource('agency:'+a+':profile',()=>accountApi<any>('/agency-profile?agencyId='+a));
     const aiPrefs=resource('agency:'+a+':ai-prefs',()=>accountApi<any>('/ai-preferences?agencyId='+a));
@@ -2288,7 +2314,9 @@ actions({
       toast('If an account exists for that email, a reset link is on its way.', 'info');
     });
   },
+  ...sutramActions,
   'acct.signout': async () => {
+    sutramVoice.stopAll();
     await signOut();
     resetAccountResources();
     ui.view = {};
@@ -2554,5 +2582,5 @@ actions({
       rerender();
     });
   },
-
+  ...sutramSubmits,
 });

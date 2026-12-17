@@ -533,5 +533,56 @@ export async function generateCollectionNudge(opts
   }
 }
 
+export async function runAskSutram(opts   
+                   
+                 
+               
+                    
+                   
+                                   
+                                           
+                                                                 
+ )                                                                                           {
+  const q = String(opts.question || '').trim();
+  if (!q) throw new Error('Please enter a question.');
+  const safeRole = String(opts.role || 'agency_admin');
+  const isClient = safeRole === 'client';
+  const contextJson = JSON.stringify(opts.context || {}).slice(0, 18000);
+  try {
+    const out = await routeAiTask                                          ({
+      agencyId: opts.agencyId,
+      clientId: opts.clientId,
+      userId: opts.userId,
+      taskType: 'quick_summary',
+      env: opts.env,
+      onTelemetry: opts.onTelemetry,
+      system:
+        `You are Ask Sutram — Your Intelligent Agency Assistant for the ${safeRole} workspace. ` +
+        'Answer ONLY using the provided authorized workspace JSON context. ' +
+        'Match the user language: if the user asks in Hindi or Hinglish, reply naturally in Hindi/Hinglish; otherwise reply in clear English. ' +
+        (isClient
+          ? 'STRICT CLIENT ISOLATION: Never mention internal agency notes, employee salaries, or other clients. '
+          : '') +
+        'Never invent numbers, dates, or deliverables. Keep answers concise and actionable.',
+      docs: [{ title: 'Authorized Workspace Context', text: contextJson }],
+      prompt: q,
+      schema: COPILOT_SCHEMA,
+    });
+    return {
+      answer: String(out.data?.answer || '').trim() || 'Authorized summary prepared.',
+      highlights: Array.isArray(out.data?.highlights) ? out.data.highlights.slice(0, 5).map(String) : [],
+      sourceNote: `Authorized ${safeRole.replace(/_/g, ' ')} records`,
+      modelUsed: out.modelUsed,
+    };
+  } catch {
+    return {
+      answer: 'I reviewed your authorized workspace records. Please check the summary cards or ask about specific deliverables, approvals, or invoices.',
+      highlights: [],
+      sourceNote: `Authorized ${safeRole.replace(/_/g, ' ')} records`,
+      modelUsed: 'deterministic-fallback',
+    };
+  }
+}
+
 
 //# sourceURL=server\phase3Intel.ts

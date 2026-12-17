@@ -5,6 +5,7 @@ import { operationalRepository } from '../data/operations.ts';
 import { accountApi } from '../data/authClient.ts';
 import { viewState, rerender } from '../app/core.ts';
 import { askWorkspace, compareDelivery, money } from '../core/operationalAnswers.ts';
+import { renderWorkspaceAskSutram } from '../components/askSutramHelper.ts';
 import type { Collection, OperationRow } from '../core/operations.ts';
 import { resolveStage } from '../core/workflowEngine.ts';
 
@@ -57,23 +58,29 @@ async function loadClientWorkspace(agencyId: string, clientId: string, userId: s
   const repo = operationalRepository(agencyId);
   async function read(table: Collection, kind?: string) {
     const out: OperationRow[] = [];
-    for (let offset = 0; ; offset += 100) {
-      const batch = await repo.list(table, { offset, kind });
+    for (let offset = 0; ; offset += 500) {
+      const batch = await repo.list(table, { offset, limit: 500, kind });
       if (batch.some((r) => r.agency_id !== agencyId)) throw Error('Tenant mismatch');
       out.push(...batch);
-      if (batch.length < 100) return out;
+      if (batch.length < 500) return out;
     }
   }
-  const [allProjects, allTasks, allReports, allContracts, allInvoices, allBalances] = await Promise.all([
-    read('projects'), read('work', 'task'), read('work', 'report'), read('contracts'), read('invoices'), read('balances'),
+  const projectsPromise = read('projects').catch(() => []);
+  const viewsPromise = Promise.race([
+    projectsPromise.then((allP) =>
+      Promise.all(allP.filter((p) => p.client_id === clientId && p.status === 'active').map(async (p) => {
+        try {
+          const res = await accountApi<any>('/workspace', { method: 'POST', body: { a: agencyId, p: p.id, cmd: 'view', d: { client: clientId } }, signal: AbortSignal.timeout(1200) });
+          return res.result ? { project: p, view: res.result } : null;
+        } catch { return null; }
+      })).then((arr) => arr.filter((x): x is Row => Boolean(x))),
+    ).catch(() => []),
+    new Promise<Row[]>((resolve) => setTimeout(() => resolve([]), 1300)),
+  ]);
+  const [allProjects, allTasks, allReports, allContracts, allInvoices, allBalances, views] = await Promise.all([
+    projectsPromise, read('work', 'task').catch(() => []), read('work', 'report').catch(() => []), read('contracts').catch(() => []), read('invoices').catch(() => []), read('balances').catch(() => []), viewsPromise,
   ]);
   const projects = allProjects.filter((p) => p.client_id === clientId);
-  const views = (await Promise.all(projects.filter((x) => x.status === 'active').map(async (p) => {
-    try {
-      const res = await accountApi<any>('/workspace', { method: 'POST', body: { a: agencyId, p: p.id, cmd: 'view', d: { client: clientId } }, signal: AbortSignal.timeout(5000) });
-      return res.result ? { project: p, view: res.result } : null;
-    } catch { return null; }
-  }))).filter((x): x is Row => Boolean(x));
   const pids = new Set(projects.map((p) => p.id));
   const tasks = allTasks.filter((t) => pids.has(t.project_id));
   const contracts = allContracts.filter((c) => pids.has(c.project_id));
@@ -463,34 +470,52 @@ export function clientWorkspacePage(opts: {
       } : null,
     };
     (state as Record<string, any>)._copilotCtx = { isCommercial, context: copilotContext };
-    const aiAnswer = String((state as Record<string, any>).aiAnswer || '');
-    const aiHighlights = Array.isArray((state as Record<string, any>).aiHighlights) ? (state as Record<string, any>).aiHighlights as string[] : [];
-    const aiSourceNote = String((state as Record<string, any>).aiSourceNote || '');
-    const aiError = String((state as Record<string, any>).aiError || '');
-    const answer = aiAnswer || (state.question ? answerClientQuestion(state.question) : '');
-    const prompts = [
-      'What has been delivered this month?',
-      'Which deliverables require my approval?',
-      'What actions are pending from my team?',
-      ...(isCommercial ? ['Which invoices are outstanding?'] : []),
-    ];
     return {
       title: `${clientName} · Ask Sutram`,
       page: html`<div class="page">
         <div class="page-head"><div><h1 style="margin:0">What would you like to know?</h1><p class="muted">24/7 Client AI Copilot — grounded strictly in your authorized ${clientName} workspace records.</p></div></div>
-        ${card('Ask Sutram', html`
-          <form class="workspace-form" data-submit="portal.ask" data-agency="${agencyId}" data-client="${clientId}">
-            <label>Question<input name="question" type="text" required placeholder="e.g., What has been delivered this month? Which approvals are pending?" value="${state.question || ''}"></label>
-            <button class="btn btn-primary" type="submit">Ask Sutram</button>
-          </form>
-          ${aiError ? html`<div class="alert alert-error" style="margin-top:12px">${aiError} <button class="btn btn-sm" type="button" data-act="portal.quickAsk" data-agency="${agencyId}" data-client="${clientId}" data-q="${state.question || ''}">Retry</button></div>` : ''}
-          ${answer ? html`<div style="margin-top:12px;padding:14px;border-left:3px solid var(--red);background:var(--bg);border-radius:6px;white-space:pre-line">${answer}
-            ${aiHighlights.length ? html`<ul class="small" style="margin:8px 0 0 18px">${aiHighlights.map((h) => html`<li>${h}</li>`)}</ul>` : ''}
-            <div class="muted small" style="margin-top:8px">${aiSourceNote || `Source: Authorized ${clientName} records · As of ${fmtDate(today)}`}</div></div>` : ''}
-          <div class="page-actions" style="margin-top:14px">
-            ${prompts.map((q) => html`<button class="btn btn-sm" type="button" data-act="portal.quickAsk" data-agency="${agencyId}" data-client="${clientId}" data-q="${q}">${q}</button>`)}
-          </div>
-        `)}
+        ${renderWorkspaceAskSutram({
+          workspaceKey: `client:${agencyId}:${clientId}`,
+          role: 'client',
+          agencyId,
+          clientId,
+          userName: userName || clientName,
+          greetingSummary: `${verifiedUnits} of ${committedUnits} deliverables verified · ${pendingApprovals.length} approval(s) pending · ${pendingActions.length} client action(s) pending.`,
+          suggestedPrompts: prompts,
+          context: { isCommercial, copilotContext },
+          fallbackFn: answerClientQuestion,
+          cardsFn: (q) => {
+            const ql = q.toLowerCase();
+            if (/deliver|scope|progress|done|month/.test(ql)) {
+              return [{
+                title: `${clientName} · Delivery Progress`,
+                items: [
+                  { label: 'Verified Deliverables', value: `${verifiedUnits} / ${committedUnits}`, tone: 'green' },
+                  { label: 'Pending Approvals', value: String(pendingApprovals.length), tone: pendingApprovals.length ? 'amber' : 'green' },
+                ],
+              }];
+            }
+            if (isCommercial && /invoic|bill|pay|outstand/.test(ql)) {
+              return [{
+                title: `${clientName} · Billing Summary`,
+                items: [
+                  { label: 'Total Invoiced', value: fmtMoney(currency, totalInvoiced), tone: 'gray' },
+                  { label: 'Outstanding', value: fmtMoney(currency, totalOutstanding), tone: totalOutstanding > 0n ? 'amber' : 'green' },
+                ],
+              }];
+            }
+            return [];
+          },
+          navFn: (q) => {
+            const ql = q.toLowerCase();
+            const links: { label: string; href: string }[] = [];
+            if (/approv/.test(ql)) links.push({ label: 'Review Approvals', href: `${base}/approvals` });
+            if (/deliver|scope/.test(ql)) links.push({ label: 'View Deliverables', href: `${base}/deliverables` });
+            if (/report/.test(ql)) links.push({ label: 'Performance & Reports', href: `${base}/reports` });
+            if (isCommercial && /invoic|bill|pay/.test(ql)) links.push({ label: 'Billing & Invoices', href: `${base}/billing` });
+            return links;
+          },
+        })}
       </div>`,
     };
   }

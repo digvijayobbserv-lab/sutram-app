@@ -5,6 +5,7 @@ import { operationalRepository } from '../data/operations.ts';
 import { accountApi } from '../data/authClient.ts';
 import { viewState, rerender } from '../app/core.ts';
 import { askWorkspace } from '../core/operationalAnswers.ts';
+import { renderWorkspaceAskSutram } from '../components/askSutramHelper.ts';
 import type { Collection, OperationRow } from '../core/operations.ts';
 
 type Row = Record<string, any>;
@@ -72,13 +73,13 @@ async function loadOperationsWorkspace(agencyId: string) {
     }
   }
   const [projects, clientsRes, employeesRes, invitesRes, tasks, evidence, qaDecisions, schedules, invoices, payments, reports] = await Promise.all([
-    read('projects'),
+    read('projects').catch(() => []),
     accountApi<{ clients: Row[] }>(`/clients?agencyId=${agencyId}`).catch(() => ({ clients: [] })),
     accountApi<{ employees: Row[] }>(`/employees?agencyId=${agencyId}`).catch(() => ({ employees: [] })),
     accountApi<{ invitations: Row[] }>(`/invitations?agencyId=${agencyId}`).catch(() => ({ invitations: [] })),
-    read('work', 'task'),
-    read('work', 'evidence'),
-    read('work', 'qa'),
+    read('work', 'task').catch(() => []),
+    read('work', 'evidence').catch(() => []),
+    read('work', 'qa').catch(() => []),
     read('schedules').catch(() => []),
     read('invoices').catch(() => []),
     read('payments').catch(() => []),
@@ -986,20 +987,30 @@ export function operationsWorkspacePage(opts: {
       'Which clients have not been invoiced this month?',
       'Which clients are ready for monthly closure?',
     ];
-    const answer = state.question ? askWorkspace(state.question, { projects, tasks, schedules, invoices, payments, clients, employees }) : null;
     const page = html`<div class="page">
       ${headerBlock('Ask Sutram', 'Your entire agency’s operational intelligence. One conversation.')}
-      <section class="card" style="background:#101010;color:#fff;border-color:#262626">
-        <h3 style="color:#fff;margin-top:0">What would you like to know about your operations?</h3>
-        <form data-submit="ops.ask" data-agency="${agencyId}" style="display:flex;gap:8px;margin:12px 0">
-          <input name="question" value="${state.question}" placeholder="Ask about delivery pace, bottlenecks, billing variance, or monthly closure…" style="flex:1" />
-          <button class="btn btn-primary" type="submit">Ask Sutram</button>
-        </form>
-        <div style="display:flex;gap:6px;flex-wrap:wrap">${prompts.map((q) => html`
-          <button class="btn btn-sm" style="background:#1C1C1C;color:#E5E7EB;border-color:#333" data-act="ops.quickAsk" data-agency="${agencyId}" data-q="${q}">${q}</button>`)}
-        </div>
-      </section>
-      ${answer ? card('Operational Intelligence Response', html`<p class="strong">${answer.summary}</p><p class="muted small">Deterministic basis: ${answer.basis || 'Live agency operational records'} · Freshness: ${fmtDate(today)}</p>`) : ''}
+      ${renderWorkspaceAskSutram({
+        workspaceKey: `ops:${agencyId}`,
+        role: 'operations',
+        agencyId,
+        userName: userName || 'Operations',
+        greetingSummary: `${clients.length} client(s) · ${projects.length} active project(s) · ${tasks.filter((t) => t.state !== 'approved').length} open task(s).`,
+        suggestedPrompts: prompts,
+        context: {
+          clientsCount: clients.length,
+          projectsCount: projects.length,
+          openTasksCount: tasks.filter((t) => t.state !== 'approved').length,
+        },
+        fallbackFn: (q) => askWorkspace(q, { projects, tasks, schedules, invoices, payments, clients, employees })?.summary || '',
+        navFn: (q) => {
+          const ql = q.toLowerCase();
+          const links: { label: string; href: string }[] = [];
+          if (/deliver|target|behind/.test(ql)) links.push({ label: 'Delivery Tracker', href: `${base}/delivery` });
+          if (/depart|alloc/.test(ql)) links.push({ label: 'Work Allocation', href: `${base}/allocation` });
+          if (/clos/.test(ql)) links.push({ label: 'Monthly Closure', href: `${base}/closure` });
+          return links;
+        },
+      })}
     </div>`;
     return { title: `${agencyName} · Ask Sutram`, page };
   }

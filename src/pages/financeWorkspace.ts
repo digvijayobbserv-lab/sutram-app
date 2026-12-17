@@ -6,6 +6,7 @@ import { operationalRepository } from '../data/operations.ts';
 import { accountApi } from '../data/authClient.ts';
 import { viewState, rerender } from '../app/core.ts';
 import { askWorkspace } from '../core/operationalAnswers.ts';
+import { renderWorkspaceAskSutram } from '../components/askSutramHelper.ts';
 import { pulseCsv } from '../core/pulse.ts';
 
 type Row = Record<string, any>;
@@ -56,16 +57,23 @@ const sumBig = (rows: Row[], field: string) => rows.reduce((acc, r) => acc + (to
 
 async function loadFinanceWorkspace(agencyId: string) {
   const repo = operationalRepository(agencyId);
-  const [ledger, clientsRes] = await Promise.all([
-    loadLedger(agencyId, repo),
-    accountApi<{ clients: Row[] }>(`/clients?agencyId=${agencyId}`).catch(() => ({ clients: [] })),
+  const ledgerPromise = loadLedger(agencyId, repo);
+  const viewsPromise = Promise.race([
+    ledgerPromise.then((l) =>
+      Promise.all(l.projects.filter((x) => x.status === 'active').map(async (p) => {
+        try {
+          const res = await accountApi<any>('/workspace', { method: 'POST', body: { a: agencyId, p: p.id, cmd: 'view', d: {} }, signal: AbortSignal.timeout(1200) });
+          return res.result ? { project: p, view: res.result } : null;
+        } catch { return null; }
+      })).then((arr) => arr.filter((x): x is Row => Boolean(x))),
+    ).catch(() => []),
+    new Promise<Row[]>((resolve) => setTimeout(() => resolve([]), 1300)),
   ]);
-  const views = (await Promise.all(ledger.projects.filter((x) => x.status === 'active').map(async (p) => {
-    try {
-      const res = await accountApi<any>('/workspace', { method: 'POST', body: { a: agencyId, p: p.id, cmd: 'view', d: {} } });
-      return res.result ? { project: p, view: res.result } : null;
-    } catch { return null; }
-  }))).filter((x): x is Row => Boolean(x));
+  const [ledger, clientsRes, views] = await Promise.all([
+    ledgerPromise,
+    accountApi<{ clients: Row[] }>(`/clients?agencyId=${agencyId}`).catch(() => ({ clients: [] })),
+    viewsPromise,
+  ]);
   return { ledger, clients: clientsRes.clients || [], views };
 }
 
@@ -476,24 +484,50 @@ export function financeWorkspacePage(opts: {
   // 11. ASK SUTRAM
   if (tab === 'ask') {
     const v = scopedViews[0]?.view;
-    const answer = state.question && v ? askWorkspace(v, state.question) : '';
     return {
       title: `${agencyName} · Ask Sutram`,
       page: html`<div class="page">
         <div class="page-head"><div><h1 style="margin:0">What would you like to know about your finances?</h1><p class="muted">Deterministic financial metrics &amp; AI-powered anomaly explanation.</p></div></div>
         ${filterBar}
-        ${card('Ask Sutram', html`
-          <form class="workspace-form" data-submit="fin.ask" data-agency="${agencyId}">
-            <label>Question<input name="question" type="text" required placeholder="e.g., What is our total outstanding amount? Which invoices are overdue?" value="${state.question || ''}"></label>
-            <button class="btn btn-primary" type="submit">Ask Sutram</button>
-          </form>
-          ${answer ? html`<div style="margin-top:12px;padding:14px;border-left:3px solid var(--red);background:var(--bg);border-radius:6px;white-space:pre-line">${answer}</div>` : ''}
-          <div class="page-actions" style="margin-top:14px">
-            <span class="badge badge-gray">What is our total outstanding amount?</span>
-            <span class="badge badge-gray">How many invoices are pending generation?</span>
-            <span class="badge badge-gray">What is our current MRR?</span>
-          </div>
-        `)}
+        ${renderWorkspaceAskSutram({
+          workspaceKey: `fin:${agencyId}`,
+          role: 'finance',
+          agencyId,
+          userName: userName || 'Finance Team',
+          greetingSummary: `MRR: ${fmtMoney(currency, mrr)} · Total Invoiced: ${fmtMoney(currency, totalInvoiced)} · Outstanding: ${fmtMoney(currency, totalOutstanding)}.`,
+          suggestedPrompts: [
+            'What is our current retainer, how much has been invoiced, and what is overdue?',
+            'What is our total outstanding amount?',
+            'How many invoices are pending generation?',
+            'Show 60-day expected cashflow.',
+          ],
+          context: {
+            currency,
+            mrrFormatted: fmtMoney(currency, mrr),
+            totalInvoicedFormatted: fmtMoney(currency, totalInvoiced),
+            totalCollectedFormatted: fmtMoney(currency, totalCollected),
+            totalOutstandingFormatted: fmtMoney(currency, totalOutstanding),
+            draftInvoicesCount: draftInvoices.length,
+          },
+          fallbackFn: (q) => (v ? askWorkspace(v, q) : ''),
+          cardsFn: () => [{
+            title: 'Agency Financial Snapshot',
+            items: [
+              { label: 'Active MRR', value: fmtMoney(currency, mrr), tone: 'gray' },
+              { label: 'Total Invoiced', value: fmtMoney(currency, totalInvoiced), tone: 'gray' },
+              { label: 'Collected', value: fmtMoney(currency, totalCollected), tone: 'green' },
+              { label: 'Outstanding', value: fmtMoney(currency, totalOutstanding), tone: totalOutstanding > 0n ? 'amber' : 'green' },
+            ],
+          }],
+          navFn: (q) => {
+            const ql = q.toLowerCase();
+            const links: { label: string; href: string }[] = [];
+            if (/invoic|draft/.test(ql)) links.push({ label: 'Open Invoices', href: `${base}/invoices` });
+            if (/collect|overdu|pay/.test(ql)) links.push({ label: 'Open Collections', href: `${base}/collections` });
+            if (/cashflow|forecast|report/.test(ql)) links.push({ label: 'Reports & Forecasts', href: `${base}/reports` });
+            return links;
+          },
+        })}
       </div>`,
     };
   }
