@@ -20,6 +20,7 @@ BEGIN
 
   -- 1. Clean operational clutter in FK-safe order (preserving auth, memberships, settings)
   DELETE FROM public.op_work WHERE agency_id = v_agency;
+  DELETE FROM public.op_payments WHERE agency_id = v_agency;
   DELETE FROM public.op_invoices WHERE agency_id = v_agency;
   DELETE FROM public.op_schedules WHERE agency_id = v_agency;
   DELETE FROM public.op_contracts WHERE agency_id = v_agency;
