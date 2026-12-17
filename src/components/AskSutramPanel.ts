@@ -140,6 +140,9 @@ export function AskSutramPanel(props: AskSutramPanelProps): Raw {
             ${msg.navLinks?.length ? html`<div class="page-actions" style="margin-top:8px">
               ${msg.navLinks.map((lnk) => html`<a class="btn btn-sm" href="${lnk.href}">${lnk.label} →</a>`)}
             </div>` : ''}
+            ${msg.pdfAttachment ? html`<div class="page-actions" style="margin-top:8px">
+              <button class="btn btn-sm btn-primary" type="button" data-act="sutram.downloadPdf" data-ws="${props.workspaceKey}" data-msg-id="${msg.id}">Download PDF (${msg.pdfAttachment.filename})</button>
+            </div>` : ''}
             <div class="ask-sutram-msg-meta">
               <span>${msg.timestamp}${msg.sourceNote ? ` · ${msg.sourceNote}` : ''}</span>
               ${msg.role === 'assistant' ? html`<span class="page-actions">

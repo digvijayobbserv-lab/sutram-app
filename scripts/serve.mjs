@@ -115,7 +115,8 @@ async function handleApi(req, res, url) {
     url.pathname.startsWith('/api/meetings/') ||
     url.pathname.startsWith('/api/finance/') ||
     url.pathname.startsWith('/api/ask/') ||
-    url.pathname === '/api/ai/check-scope-creep'
+    url.pathname === '/api/ai/check-scope-creep' ||
+    url.pathname === '/api/ai/quality-check'
   ) {
     let mod;
     try { mod = await import('../server/accounts.ts'); }

@@ -43,6 +43,12 @@ import {
 } from './phase4Intel.ts';
 import { listMcpTools } from './mcpRegistry.ts';
 import {
+  runRuleBasedQualityCheck,
+  generateCrossSellPitch,
+  autoOnboardWebsiteAndSow,
+} from './showdownIntel.ts';
+import { generateDocument, getAgencyBranding } from '../src/core/documentEngine.ts';
+import {
   runClientCopilot,
   parseSowForOnboarding,
   extractMeetingActions,
@@ -1534,19 +1540,239 @@ export function createAccountHandler(
           if (!cu.length) return getError(403, 'Client workspace access denied.');
         }
         const effectiveRole = isAgencyMember ? String(role || 'agency_admin') : 'client';
+        const qStr = String(question || '');
+        const enrichedContext: Record<string, unknown> = (context && typeof context === 'object') ? { ...context } : {};
+
+        // Fetch lean live Supabase context (contracts, pending invoices, deliverables) for grounded answers & PDFs
+        let liveClients: any[] = [];
+        let liveContracts: any[] = [];
+        let liveInvoices: any[] = [];
+        let liveBalances: any[] = [];
+        let liveWork: any[] = [];
+        try {
+          const [cRows, projsRes, conRes, invRes, balRes, workRes] = await Promise.all([
+            rows(`clients?agency_id=eq.${agencyId}&status=eq.Active&select=id,name,industry,website`),
+            supabase(`/rest/v1/op_projects?agency_id=eq.${agencyId}&select=id,client_id,name`, { method: 'GET' }, user.token),
+            supabase(`/rest/v1/op_contracts?agency_id=eq.${agencyId}&select=id,project_id,effective_on,ends_on,terms&limit=30`, { method: 'GET' }, user.token),
+            supabase(`/rest/v1/op_invoices?agency_id=eq.${agencyId}&state=neq.draft&select=id,project_id,external_no,phase,currency,gross_minor,due_on&limit=100`, { method: 'GET' }, user.token),
+            supabase(`/rest/v1/op_invoice_balances?agency_id=eq.${agencyId}&select=invoice_id,received_minor,tds_minor,outstanding_minor&limit=100`, { method: 'GET' }, user.token),
+            supabase(`/rest/v1/op_work?agency_id=eq.${agencyId}&kind=eq.task&select=id,project_id,title,state,due_on,details&limit=120`, { method: 'GET' }, user.token),
+          ]);
+          const projs = projsRes.ok ? await projsRes.json() : [];
+          const projMap = new Map((Array.isArray(projs) ? projs : []).map((p: any) => [p.id, p]));
+          liveClients = UUID.test(String(clientId || '')) ? cRows.filter((c: any) => c.id === clientId) : cRows;
+          const allowedClientIds = new Set(liveClients.map((c: any) => c.id));
+          const allowedProj = (pid: string) => {
+            const pr: any = projMap.get(pid);
+            return !UUID.test(String(clientId || '')) || (pr && allowedClientIds.has(pr.client_id));
+          };
+          liveContracts = (conRes.ok ? await conRes.json() : []).filter((x: any) => allowedProj(x.project_id));
+          liveInvoices = (invRes.ok ? await invRes.json() : []).filter((x: any) => allowedProj(x.project_id));
+          liveBalances = balRes.ok ? await balRes.json() : [];
+          liveWork = (workRes.ok ? await workRes.json() : []).filter((x: any) => allowedProj(x.project_id));
+
+          enrichedContext.clients = liveClients.map((c: any) => ({ name: c.name, industry: c.industry, website: c.website }));
+          enrichedContext.stored_contracts = liveContracts.map((c: any) => ({
+            client: liveClients.find((cl: any) => cl.id === (projMap.get(c.project_id) as any)?.client_id)?.name || 'Client',
+            title: c.terms?.title || 'Signed SOW Contract',
+            summary: c.terms?.summary || JSON.stringify(c.terms || {}).slice(0, 220),
+            signed_on: c.effective_on,
+          }));
+          const bMap = new Map((Array.isArray(liveBalances) ? liveBalances : []).map((b: any) => [b.invoice_id, b]));
+          enrichedContext.pending_invoices = liveInvoices
+            .map((i: any) => {
+              const bal: any = bMap.get(i.id);
+              const outMinor = Number(bal?.outstanding_minor ?? i.gross_minor ?? 0);
+              return {
+                client: liveClients.find((cl: any) => cl.id === (projMap.get(i.project_id) as any)?.client_id)?.name || 'Client',
+                invoice: i.external_no || i.phase,
+                outstanding_inr: Math.round(outMinor / 100),
+                due_on: i.due_on,
+              };
+            })
+            .filter((i: any) => i.outstanding_inr > 0);
+          enrichedContext.ai_quality_items = liveWork
+            .filter((w: any) => w.details?.ai_quality?.overall_score != null || w.details?.qc_score != null)
+            .slice(0, 10)
+            .map((w: any) => ({
+              title: w.title,
+              stage: w.details?.workflow_stage || w.state,
+              score: w.details?.ai_quality?.overall_score ?? w.details?.qc_score,
+              rationale: w.details?.ai_quality?.decision_rationale || w.details?.qc_notes || '',
+            }));
+        } catch {
+          // Keep existing context if lean query fails
+        }
+
         const result = await runAskSutram({
           agencyId: String(agencyId),
           userId: user.id,
           role: effectiveRole,
           clientId: UUID.test(String(clientId || '')) ? String(clientId) : undefined,
-          question: String(question || ''),
-          context: (context && typeof context === 'object') ? context : {},
+          question: qStr,
+          context: enrichedContext,
           env,
           onTelemetry: recordAiTelemetry,
         });
-        return response(200, { ok: true, result });
+
+        let pdfAttachment: { filename: string; mimeType: string; base64: string } | undefined;
+        if (/\b(pdf|export|download|statement|report)\b/i.test(qStr)) {
+          const pendingInv = Array.isArray(enrichedContext.pending_invoices) ? (enrichedContext.pending_invoices as any[]) : [];
+          const contractsList = Array.isArray(enrichedContext.stored_contracts) ? (enrichedContext.stored_contracts as any[]) : [];
+          const pdfDoc = generateDocument({
+            agencyId: String(agencyId),
+            branding: getAgencyBranding(String(agencyId), 'Sutram'),
+            title: 'AskSutram Intelligence Export',
+            clientName: liveClients[0]?.name || 'Agency Portfolio',
+            templateId: 'performance_report',
+            format: 'pdf',
+            periodLabel: new Date().toISOString().slice(0, 10),
+            generatedBy: user.email,
+            audience: effectiveRole === 'client' ? 'client' : 'internal',
+            sections: [
+              { heading: 'AskSutram Summary', body: [result.answer, ...(result.highlights || [])] },
+              ...(pendingInv.length
+                ? [{
+                    heading: 'Client-Wise Pending Invoices',
+                    table: {
+                      headers: ['Client', 'Invoice', 'Outstanding (INR)', 'Due Date'],
+                      rows: pendingInv.map((i) => [i.client, i.invoice, `INR ${Number(i.outstanding_inr).toLocaleString('en-IN')}`, i.due_on || '—']),
+                    },
+                  }]
+                : []),
+              ...(contractsList.length
+                ? [{
+                    heading: 'Stored Onboarding Contracts / SOWs',
+                    bullets: contractsList.map((c) => `${c.client} (${c.title}): ${String(c.summary || '').slice(0, 220)}`),
+                  }]
+                : []),
+            ],
+          });
+          pdfAttachment = {
+            filename: pdfDoc.filename,
+            mimeType: pdfDoc.mimeType,
+            base64: Buffer.from(pdfDoc.bytes).toString('base64'),
+          };
+        }
+
+        return response(200, { ok: true, result: { ...result, ...(pdfAttachment ? { pdfAttachment } : {}) } });
       } catch (e) {
         return getError(500, e instanceof Error ? e.message : 'Ask Sutram failed.');
+      }
+    }
+
+    if (pathname === '/api/ai/quality-check' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 32768);
+        if (body instanceof Response) return body;
+        const { agencyId, workId, projectId, title = 'Deliverable', deliverableType = 'Reddit Thread', clientName = 'Client', content = '', briefContext = '' } = body as Record<string, any>;
+        if (!UUID.test(String(agencyId || ''))) return getError(400, 'Choose a valid agency.');
+        if (!await approved(user, String(agencyId)) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
+
+        const settings = await readAgencyAiSettings(String(agencyId));
+        const qc = await runRuleBasedQualityCheck({
+          agencyId: String(agencyId),
+          userId: user.id,
+          title: String(title),
+          deliverableType: String(deliverableType),
+          clientName: String(clientName),
+          content: String(content),
+          briefContext: String(briefContext),
+          threshold: Number(settings.ai_auto_advance_threshold || 85),
+          env,
+          onTelemetry: recordAiTelemetry,
+        });
+
+        if (UUID.test(String(workId || ''))) {
+          const curRes = await supabase(`/rest/v1/op_work?id=eq.${workId}&agency_id=eq.${agencyId}&select=id,state,details`, { method: 'GET' }, user.token);
+          const curRows = curRes.ok ? await curRes.json() : [];
+          const cur = Array.isArray(curRows) ? curRows[0] : null;
+          if (cur) {
+            const nextStage = qc.auto_approved_internal ? 'Awaiting Client Approval' : 'Revision Required';
+            const nextDbState = qc.auto_approved_internal ? 'complete' : 'rework';
+            const nextDetails = {
+              ...(cur.details || {}),
+              workflow_stage: nextStage,
+              ai_approved_internal: qc.auto_approved_internal,
+              qc_auto_advanced: qc.auto_approved_internal,
+              qc_score: qc.overall_score,
+              ai_quality: qc,
+            };
+            await supabase(`/rest/v1/op_work?id=eq.${workId}&agency_id=eq.${agencyId}`, {
+              method: 'PATCH',
+              headers: { Prefer: 'return=minimal' },
+              body: JSON.stringify({ state: nextDbState, details: nextDetails }),
+            }, user.token);
+          }
+        }
+        return response(200, { ok: true, qc });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'Quality check failed.');
+      }
+    }
+
+    if (pathname === '/api/growth/generate-cross-sell-pitch' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 16384);
+        if (body instanceof Response) return body;
+        const { agencyId, clientId } = body as Record<string, any>;
+        if (!UUID.test(String(agencyId || '')) || !UUID.test(String(clientId || ''))) {
+          return getError(400, 'Valid agencyId and clientId are required.');
+        }
+        if (!await approved(user, String(agencyId)) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
+        const [cRows, projRes, workRes] = await Promise.all([
+          rows(`clients?id=eq.${clientId}&agency_id=eq.${agencyId}&select=id,name,industry`),
+          supabase(`/rest/v1/op_projects?agency_id=eq.${agencyId}&client_id=eq.${clientId}&status=eq.active&select=id,name`, { method: 'GET' }, user.token),
+          supabase(`/rest/v1/op_work?agency_id=eq.${agencyId}&kind=eq.task&state=eq.approved&select=project_id&limit=300`, { method: 'GET' }, user.token),
+        ]);
+        if (!cRows.length) return getError(404, 'Client not found.');
+        const projs = projRes.ok ? await projRes.json() : [];
+        const pids = new Set((Array.isArray(projs) ? projs : []).map((p: any) => p.id));
+        const verifiedUnits = (workRes.ok ? await workRes.json() : []).filter((w: any) => pids.has(w.project_id)).length;
+        const pitch = await generateCrossSellPitch({
+          agencyId: String(agencyId),
+          clientId: String(clientId),
+          clientName: cRows[0].name,
+          industry: cRows[0].industry || 'Digital Growth',
+          userId: user.id,
+          activeServices: (Array.isArray(projs) ? projs : []).map((p: any) => String(p.name || '')),
+          verifiedUnits,
+          env,
+          onTelemetry: recordAiTelemetry,
+        });
+        return response(200, { ok: true, pitch });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'Cross-sell pitch generation failed.');
+      }
+    }
+
+    if (pathname === '/api/onboarding/auto-onboard' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 64000);
+        if (body instanceof Response) return body;
+        const { agencyId, clientName = 'New Client', websiteUrl = '', sowText = '' } = body as Record<string, any>;
+        if (!UUID.test(String(agencyId || ''))) return getError(400, 'Choose a valid agency.');
+        if (!await approved(user, String(agencyId)) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
+        const empRows = await rows(`employees?agency_id=eq.${agencyId}&active=eq.true&select=user_id,full_name,role,department`);
+        const out = await autoOnboardWebsiteAndSow({
+          agencyId: String(agencyId),
+          userId: user.id,
+          clientName: String(clientName || 'New Client'),
+          websiteUrl: String(websiteUrl || ''),
+          sowText: String(sowText || ''),
+          employees: Array.isArray(empRows) ? empRows : [],
+          env,
+          onTelemetry: recordAiTelemetry,
+        });
+        return response(200, { ok: true, ...out });
+      } catch (e) {
+        return getError(400, e instanceof Error ? e.message : 'Auto-onboarding failed.');
       }
     }
 

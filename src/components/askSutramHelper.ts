@@ -131,6 +131,7 @@ export async function submitSutramQuestion(wsKey: string, rawQuestion: string): 
   let highlights: string[] = [];
   let sourceNote = `Authorized ${st.role.replace(/_/g, ' ')} records`;
   let modelUsed = '';
+  let pdfAttachment: { filename: string; mimeType: string; base64: string } | undefined;
 
   try {
     const sess = currentSession();
@@ -166,6 +167,7 @@ export async function submitSutramQuestion(wsKey: string, rawQuestion: string): 
       highlights = Array.isArray(data.result.highlights) ? data.result.highlights : [];
       sourceNote = data.result.sourceNote || sourceNote;
       modelUsed = data.result.modelUsed || '';
+      if (data.result.pdfAttachment) pdfAttachment = data.result.pdfAttachment;
     }
   } catch {
     // Fall back gracefully to deterministic workspace answer
@@ -195,6 +197,7 @@ export async function submitSutramQuestion(wsKey: string, rawQuestion: string): 
       highlights,
       cards,
       navLinks,
+      pdfAttachment,
       modelUsed,
     },
   ];
@@ -314,6 +317,22 @@ export const sutramActions: Record<string, (el: HTMLElement) => void> = {
     if (!msg) return;
     navigator.clipboard?.writeText(msg.text);
     toast('Response copied to clipboard.', 'success');
+  },
+  'sutram.downloadPdf': (el) => {
+    const st = getSutramState(el.dataset.ws || '');
+    const msg = st.messages.find((m) => m.id === el.dataset.msgId);
+    const pdf = msg?.pdfAttachment;
+    if (!pdf?.base64) return;
+    const bin = atob(pdf.base64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const blob = new Blob([bytes], { type: pdf.mimeType || 'application/pdf' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = pdf.filename || 'Sutram_Report.pdf';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
   },
 };
 

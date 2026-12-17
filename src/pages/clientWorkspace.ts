@@ -352,10 +352,12 @@ export function clientWorkspacePage(opts: {
           : card('Pending Approvals', clientPending.length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Service &amp; Deliverable</th><th>Approved Content Preview</th><th>Version</th><th>Decision</th></tr></thead><tbody>
             ${clientPending.map((t) => {
               const d = (t.details || {}) as Record<string, any>;
+              const qScore = d.ai_quality?.overall_score ?? d.qc_score;
+              const qSummary = d.ai_quality?.client_quality_summary || '';
               return html`<tr>
-                <td><span class="strong">${t.title}</span><span class="muted small block">${d.service || 'Service'} · Due ${fmtDate(t.due_on)}</span></td>
+                <td><span class="strong">${t.title}</span><span class="muted small block">${d.service || 'Service'} · Due ${fmtDate(t.due_on)}</span>${qSummary ? html`<span class="muted small block">${qSummary}</span>` : ''}</td>
                 <td class="small">${String(d.submitted_content || '').slice(0, 180)}…</td>
-                <td>${badge(`v${d.current_version || 1}`, 'sky')}</td>
+                <td>${badge(`v${d.current_version || 1}`, 'sky')} ${qScore != null ? html`<span style="margin-left:4px">${badge(`AI Approved · ${qScore}/100`, 'green')}</span>` : ''}</td>
                 <td><form data-submit="workflow.transition" data-agency="${agencyId}" data-project="${t.project_id}" data-id="${t.id}" class="page-actions" style="margin:0">
                   <input name="comment" placeholder="Feedback (required if requesting changes)" style="min-width:160px">
                   <button class="btn btn-sm btn-primary" type="submit" name="action" value="client_approve">Approve →</button>

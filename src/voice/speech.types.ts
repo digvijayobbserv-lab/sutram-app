@@ -50,6 +50,7 @@ export interface SutramChatMessage {
   highlights?: string[];
   cards?: SutramResponseCard[];
   navLinks?: SutramNavLink[];
+  pdfAttachment?: { filename: string; mimeType: string; base64: string };
   modelUsed?: string;
 }
 

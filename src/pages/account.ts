@@ -923,20 +923,22 @@ function clientsTab(agency: AgencyAccess): Raw {
   const sowCard = card('Zero-Touch SOW-to-Onboarding (AI Draft)', html`
     <p class="muted small" style="margin-bottom:10px">Paste signed SOW or scope text to extract services, monthly deliverables, commercial terms, and ambiguity flags before activating a client.</p>
     <form data-submit="acct.parseSow" data-agency="${agency.agencyId}" class="workspace-form">
-      <div class="grid-2">
-        <label>Client Name<input name="clientName" type="text" required placeholder="e.g., Vistara Living" value="${sowState.clientName || ''}"></label>
+      <div class="grid-3">
+        <label>Client Name<input name="clientName" type="text" required placeholder="e.g., Kaveri Mobility" value="${sowState.clientName || ''}"></label>
+        <label>Client Website (optional)<input name="websiteUrl" type="url" placeholder="https://example.com" value="${sowState.websiteUrl || ''}"></label>
         <label>Billing Cycle<select name="billingCycle"><option value="Monthly">Monthly</option><option value="Quarterly">Quarterly</option></select></label>
       </div>
       <label>SOW / Agreement Scope Text<textarea name="sowText" rows="4" required placeholder="Paste SOW scope, deliverables, monthly quantities, retainer amount, and payment terms...">${sowState.sowText || ''}</textarea></label>
-      <button class="btn btn-primary btn-sm" type="submit">Auto-Populate from SOW with AI</button>
+      <button class="btn btn-primary btn-sm" type="submit">Auto-Populate &amp; Allocate Tasks with AI</button>
     </form>
     ${sowState.draft ? html`<div style="margin-top:14px;border-top:1px solid var(--border);padding-top:12px">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><strong>AI-Extracted Draft — Review Before Activation</strong>${badge(sowState.modelUsed || 'AI Draft', 'green')}</div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><strong>AI-Extracted Draft &amp; Auto-Allocated Tasks</strong>${badge(sowState.modelUsed || 'AI Draft', 'green')}</div>
       <div class="small"><strong>Commercial Draft:</strong> ${sowState.draft.commercial_draft?.detected_currency || 'INR'} ${sowState.draft.commercial_draft?.retainer_amount ?? 'Needs Confirmation'} · ${sowState.draft.commercial_draft?.billing_frequency || 'Monthly'} · ${sowState.draft.commercial_draft?.payment_terms || ''}</div>
       ${(sowState.draft.services || []).map((s: any) => html`<div style="margin-top:8px;padding:8px;border:1px solid var(--border);border-radius:6px">
         <strong>${s.service_name}</strong> <span class="muted small">(${s.department_hint})</span>
         <ul class="small" style="margin:4px 0 0 18px">${(s.deliverables || []).map((d: any) => html`<li>${d.title}: <strong>${d.monthly_quantity ?? 'Needs Confirmation'}</strong> ${d.unit} ${d.requires_client_approval ? badge('Client Approval', 'amber') : ''}</li>`)}</ul>
       </div>`)}
+      ${(sowState.allocatedTasks || []).length ? html`<div style="margin-top:10px"><strong class="small">Auto-Allocated Tasks (${sowState.allocatedTasks.length})</strong><ul class="small" style="margin:4px 0 0 18px">${sowState.allocatedTasks.map((t: any) => html`<li><strong>${t.title}</strong> → ${t.assigneeName} (${t.assigneeRole}) — <span class="muted">${t.assignmentReason}</span></li>`)}</ul></div>` : ''}
       ${(sowState.draft.ambiguous_items || []).length ? html`<div class="alert alert-error" style="margin-top:10px"><strong>Needs Confirmation:</strong> ${(sowState.draft.ambiguous_items || []).join(' · ')}</div>` : ''}
     </div>` : ''}
   `);
@@ -2166,22 +2168,47 @@ actions({
     const a=form.dataset.agency||'';
     const fd=new FormData(form);
     const clientName=String(fd.get('clientName')||'');
-    const billingCycle=String(fd.get('billingCycle')||'Monthly');
+    const websiteUrl=String(fd.get('websiteUrl')||'');
     const sowText=String(fd.get('sowText')||'');
     await submitting(form,async()=>{
       const sess=currentSession();
-      const res=await fetch('/api/onboarding/parse-sow',{
+      const res=await fetch('/api/onboarding/auto-onboard',{
         method:'POST',
         headers:{'Content-Type':'application/json',...(sess?.accessToken?{Authorization:'Bearer '+sess.accessToken}:{})},
-        body:JSON.stringify({agencyId:a,clientName,billingCycle,sowText}),
+        body:JSON.stringify({agencyId:a,clientName,websiteUrl,sowText}),
       });
       const data=await res.json().catch(()=>({}));
-      if(!res.ok)throw new AppError(data.error||'SOW parsing failed.');
+      if(!res.ok)throw new AppError(data.error||'SOW auto-onboarding failed.');
       const st=viewState<Record<string,any>>(`acct:${a}:sowDraft`,{});
-      st.clientName=clientName;st.sowText=sowText;st.draft=data.draft;st.modelUsed=data.modelUsed;
-      toast('SOW draft extracted. Review before activating client.','success');
+      st.clientName=clientName;st.websiteUrl=websiteUrl;st.sowText=sowText;st.draft=data.sowDraft;st.allocatedTasks=data.allocatedTasks||[];st.modelUsed=data.modelUsed;
+      toast(`Extracted scope & allocated ${st.allocatedTasks.length} task(s).`,'success');
       rerender();
     });
+  },
+  'growth.crossSellPitch':async el=>{
+    const a=el.dataset.agency||'',c=el.dataset.client||'';
+    if(!c)throw new AppError('Select a client to generate a cross-sell pitch.');
+    const sess=currentSession();
+    const res=await fetch('/api/growth/generate-cross-sell-pitch',{
+      method:'POST',
+      headers:{'Content-Type':'application/json',...(sess?.accessToken?{Authorization:'Bearer '+sess.accessToken}:{})},
+      body:JSON.stringify({agencyId:a,clientId:c}),
+    });
+    const data=await res.json().catch(()=>({}));
+    if(!res.ok)throw new AppError(data.error||'Cross-sell pitch failed.');
+    const p=data.pitch||{};
+    openModal(()=>modalShell(`Pro Cross-Sell Playbook · ${p.client_name||''}`,html`
+      <div class="stack" style="gap:10px;max-height:70vh;overflow-y:auto">
+        <div><strong class="small">1. Current Scope vs. Gap</strong><p class="small" style="margin:2px 0">${p.current_scope_vs_gap||''}</p></div>
+        <div><strong class="small">2. Data-Backed Trigger</strong><p class="small" style="margin:2px 0">${p.data_backed_trigger||''}</p></div>
+        <div><strong class="small">3. Pitch Angle &amp; Value</strong><p class="small" style="margin:2px 0">${p.pitch_angle_and_value||''}</p></div>
+        <div><strong class="small">4. How to Convince</strong><ul class="small" style="margin:4px 0 0 18px">${(p.how_to_convince||[]).map((x:string)=>html`<li>${x}</li>`)}</ul></div>
+        <div><strong class="small">5. Objection Handling</strong><ul class="small" style="margin:4px 0 0 18px">${(p.objection_handling||[]).map((o:any)=>html`<li><strong>"${o.objection}"</strong> → ${o.counter}</li>`)}</ul></div>
+        <div><strong class="small">6. Outreach Script</strong><pre class="small" style="white-space:pre-wrap;padding:8px;border:1px solid var(--border);border-radius:6px;font-family:inherit">${p.outreach_script||''}</pre></div>
+        <div><strong class="small">7. Recommended Add-on Scope</strong><p class="small" style="margin:2px 0">${p.recommended_addon_scope?.target_service||''} · ${p.recommended_addon_scope?.monthly_units||''} · Est. ₹${Number(p.recommended_addon_scope?.estimated_monthly_inr||0).toLocaleString('en-IN')}/mo</p></div>
+        <div class="page-actions"><button class="btn btn-sm" type="button" data-act="modal.close">Close</button></div>
+      </div>
+    `));
   },
   'am.extractMeetingActions':async el=>{
     const form=el.closest('form') as HTMLFormElement;

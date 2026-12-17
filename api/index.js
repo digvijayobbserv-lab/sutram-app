@@ -63,7 +63,8 @@ export default async function handler(req, res) {
       path.startsWith('/api/meetings/') ||
       path.startsWith('/api/finance/') ||
       path.startsWith('/api/ask/') ||
-      path === '/api/ai/check-scope-creep'
+      path === '/api/ai/check-scope-creep' ||
+      path === '/api/ai/quality-check'
     ) {
       out = await handleAccounts(webReq);
     } else if (path === '/api/registration/research') {
