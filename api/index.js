@@ -55,6 +55,9 @@ export default async function handler(req, res) {
       path.startsWith('/api/growth/') ||
       path.startsWith('/api/intelligence/') ||
       path.startsWith('/api/integrations/') ||
+      path.startsWith('/api/approvals/') ||
+      path.startsWith('/api/public/') ||
+      path.startsWith('/api/mcp/') ||
       path.startsWith('/api/client/') ||
       path.startsWith('/api/onboarding/') ||
       path.startsWith('/api/meetings/') ||

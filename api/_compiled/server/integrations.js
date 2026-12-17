@@ -117,7 +117,7 @@ export async function exchangeGoogleOAuthCode(opts
                
                       
                          
- )                                                          {
+ )                                                                               {
   if (!opts.clientId || !opts.clientSecret) {
     throw new Error('GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are required.');
   }
@@ -137,6 +137,7 @@ export async function exchangeGoogleOAuthCode(opts
     signal: AbortSignal.timeout(10000),
   });
   const data = (await res.json().catch(() => ({})))     
+                          
                    
                         
                                
@@ -149,6 +150,7 @@ export async function exchangeGoogleOAuthCode(opts
     ok: true,
     scope: String(data.scope || ''),
     tokenType: String(data.token_type || 'Bearer'),
+    accessToken: String(data.access_token || ''),
   };
 }
 

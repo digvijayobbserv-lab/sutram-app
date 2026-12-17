@@ -382,7 +382,9 @@ export function accountWorkspacePage(opts: {
     return {
       title: `${agencyName} · Approvals`,
       page: html`<div class="page">
-        <div class="page-head"><div><h1 style="margin:0">Account Manager Approvals</h1><p class="muted">Cross-validate QC-approved submissions before Client release, and publish verified deliverables.</p></div></div>
+        <div class="page-head"><div><h1 style="margin:0">Account Manager Approvals</h1><p class="muted">Cross-validate QC-approved submissions before Client release, and publish verified deliverables.</p></div>
+          <div class="page-actions"><button class="btn btn-sm" type="button" data-act="am.runApprovalNudges" data-agency="${agencyId}">Run 48h Nudges</button></div>
+        </div>
         ${clientBar}
         <div class="kpi-strip">
           <div class="kpi-strip-item"><small>Pending AM Cross-Validation</small><strong style="color:${amQueue.length ? 'var(--amber)' : 'inherit'}">${amQueue.length}</strong><span>QC approved</span></div>
@@ -390,6 +392,14 @@ export function accountWorkspacePage(opts: {
           <div class="kpi-strip-item"><small>Ready for Final Release</small><strong style="color:${releaseQueue.length ? 'var(--blue)' : 'inherit'}">${releaseQueue.length}</strong><span>Evidence verified</span></div>
           <div class="kpi-strip-item"><small>Released to Client</small><strong style="color:var(--green)">${releasedCount}</strong><span>Completed delivery</span></div>
         </div>
+        ${clientQueue.length ? card(`Awaiting Client Approval (${clientQueue.length})`, html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Client / Service</th><th>Deliverable</th><th>Version</th><th>1-Click Approval</th></tr></thead><tbody>
+          ${clientQueue.map((t) => html`<tr>
+            <td><span class="strong">${clientNameOf(t.project_id)}</span><span class="muted small block">${t.details?.service || 'Service'}</span></td>
+            <td><span class="strong">${t.title}</span></td>
+            <td>${badge(`v${t.details?.current_version || 1}`, 'sky')}</td>
+            <td><button class="btn btn-sm btn-primary" type="button" data-act="am.createApprovalLink" data-agency="${agencyId}" data-id="${t.id}">Generate 1-Click Link</button></td>
+          </tr>`)}
+        </tbody></table></div>`) : ''}
         ${card(`Pending AM Cross-Validation (${amQueue.length})`, amQueue.length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Client / Service</th><th>Requirement &amp; QC</th><th>Version</th><th>AM Decision</th></tr></thead><tbody>
           ${amQueue.map((t) => {
             const d = (t.details || {}) as Record<string, any>;

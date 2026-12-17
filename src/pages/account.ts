@@ -755,13 +755,25 @@ function agencyAdminPage(me: AccountMe, agency: AgencyAccess, tab: string, clien
       ${card('Account access',html`<div class="list-row"><span class="list-main"><strong>${me.user.email}</strong></span><a class="btn btn-sm" href="#/account">My access</a></div>`)}</div>`;
   }
   if(tab==='integrations'){
-    const intStatus=resource(`integrations:status:${agency.agencyId}`,async()=>{
+    const intStatusRes=resource(`integrations:status:${agency.agencyId}`,async()=>{
       const sess=currentSession();
       const res=await fetch(`/api/integrations/status?agencyId=${encodeURIComponent(agency.agencyId)}`,{
         headers:sess?.accessToken?{Authorization:'Bearer '+sess.accessToken}:{},
       });
-      return res.ok?await res.json():{teamsConfigured:false,resendConfigured:false,googleConfigured:false};
-    })||{teamsConfigured:false,resendConfigured:false,googleConfigured:false};
+      return res.ok?await res.json():{teamsConfigured:false,resendConfigured:false,googleConfigured:false,googleOAuthConnected:false,mcpToolsCount:5};
+    });
+    const intStatus=intStatusRes.data||{teamsConfigured:false,resendConfigured:false,googleConfigured:false,googleOAuthConnected:false,mcpToolsCount:5};
+    const mcpRes=resource(`integrations:mcp:${agency.agencyId}`,async()=>{
+      const sess=currentSession();
+      const res=await fetch(`/api/mcp/tools?agencyId=${encodeURIComponent(agency.agencyId)}`,{
+        headers:sess?.accessToken?{Authorization:'Bearer '+sess.accessToken}:{},
+      });
+      return res.ok?await res.json():{tools:[]};
+    });
+    const mcpTools=(mcpRes.data?.tools||[]) as Array<{name:string;description:string;status:string}>;
+    const clientsRes=resource(`agency:${agency.agencyId}:clients`,()=>accountApi<{clients:ClientRow[]}>(`/clients?agencyId=${agency.agencyId}`));
+    const clientList=clientsRes.data?.clients||[];
+    const gaState=viewState<Record<string,any>>(`ga4:${agency.agencyId}`,{});
     const cats=[
       ['Communication & Storage',['Microsoft Teams','Resend Email','Google Drive','Slack','Gmail','Microsoft OneDrive']],
       ['Calendar & Meetings',['Google Calendar','Microsoft Outlook','Fireflies.ai']],
@@ -769,11 +781,11 @@ function agencyAdminPage(me: AccountMe, agency: AgencyAccess, tab: string, clien
       ['CRM & Finance',['Zoho CRM','HubSpot','Zoho Books','QuickBooks','Razorpay']],
     ] as const;
     const toolMeta=(name:string)=>{
-      if(name==='Microsoft Teams')return {ready:Boolean(intStatus.teamsConfigured),label:intStatus.teamsConfigured?'Webhook Ready':'Connection Required',action:'integration.teams.test',btn:'Send Test Alert',desc:'Real-time workflow, churn, and scope-creep alerts via TEAMS_WEBHOOK_URL.'};
-      if(name==='Resend Email')return {ready:Boolean(intStatus.resendConfigured),label:intStatus.resendConfigured?'API Key Ready':'Connection Required',action:'integration.email.test',btn:'Send Test Email',desc:'Transactional approval, report release, and invoice emails via RESEND_API_KEY.'};
-      if(name==='Google Calendar'||name==='Google Drive')return {ready:Boolean(intStatus.googleConfigured),label:intStatus.googleConfigured?'OAuth Ready':'Connection Required',action:'integration.google.connect',btn:'Authorize Google',desc:'Google Workspace OAuth 2.0 integration via GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET.'};
-      if(name==='Google Analytics 4'||name==='Google Search Console')return {ready:Boolean(intStatus.googleConfigured),label:intStatus.googleConfigured?'OAuth Ready':'Connection Required',action:'',btn:'',desc:'Google OAuth credentials configured on server; analytics property mapping pending.'};
-      return {ready:false,label:'Connection Required',action:'',btn:'',desc:'Authorized OAuth integration required before syncing records to this workspace.'};
+      if(name==='Microsoft Teams')return {ready:Boolean(intStatus.teamsConfigured),label:intStatus.teamsConfigured?'Connected':'Available to Connect',action:'integration.teams.test',btn:'Send Test Alert',extraAction:'integration.teams.digest',extraBtn:'Push Daily Digest Now',desc:'Real-time workflow, churn, and daily ops digest via TEAMS_WEBHOOK_URL.'};
+      if(name==='Resend Email')return {ready:Boolean(intStatus.resendConfigured),label:intStatus.resendConfigured?'Connected':'Available to Connect',action:'integration.email.test',btn:'Send Test Email',extraAction:'',extraBtn:'',desc:'Transactional approval links, 48h nudges, and invoice emails via RESEND_API_KEY.'};
+      if(name==='Google Calendar'||name==='Google Drive')return {ready:Boolean(intStatus.googleConfigured),label:intStatus.googleConfigured?'OAuth Ready':'Available to Connect',action:'integration.google.connect',btn:'Connect Google',extraAction:'',extraBtn:'',desc:'Google Workspace OAuth 2.0 integration via GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET.'};
+      if(name==='Google Analytics 4'||name==='Google Search Console')return {ready:Boolean(intStatus.googleOAuthConnected||intStatus.googleConfigured),label:intStatus.googleOAuthConnected?'Connected':intStatus.googleConfigured?'OAuth Ready':'Available to Connect',action:'integration.google.connect',btn:'Connect Google',extraAction:'',extraBtn:'',desc:'Read-only GA4 & Search Console live connector.'};
+      return {ready:false,label:'Connection Required',action:'',btn:'',extraAction:'',extraBtn:'',desc:'Authorized OAuth integration required before syncing records to this workspace.'};
     };
     return html`<div class="page">${pageHeader('Integrations','Connect your existing tools and bring agency intelligence into one workspace.')}
       ${cats.map(([cat,tools])=>card(cat,html`<div class="cx-portfolio">${tools.map(name=>{
@@ -781,9 +793,25 @@ function agencyAdminPage(me: AccountMe, agency: AgencyAccess, tab: string, clien
         return html`<div style="border:1px solid var(--border);border-radius:8px;padding:14px;background:var(--surface,#fff)">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px"><strong>${name}</strong>${badge(m.label,m.ready?'green':'gray')}</div>
           <p class="muted small" style="margin-bottom:${m.action?'10px':'0'}">${m.desc}</p>
-          ${m.action?html`<button class="btn btn-sm" type="button" data-action="${m.action}" data-agency="${agency.agencyId}">${m.btn}</button>`:''}
+          ${m.action?html`<div class="page-actions"><button class="btn btn-sm" type="button" data-action="${m.action}" data-agency="${agency.agencyId}">${m.btn}</button>${m.extraAction?html`<button class="btn btn-sm btn-primary" type="button" data-action="${m.extraAction}" data-agency="${agency.agencyId}">${m.extraBtn}</button>`:''}</div>`:''}
         </div>`;
-      })}</div>`))}</div>`;
+      })}</div>`))}
+      ${card('GA4 & Google Search Console · Client Property Mapping',html`
+        <form data-submit="integration.google.mapClient" data-agency="${agency.agencyId}" class="form-grid">
+          <label>Client<select name="clientId" required>${clientList.map(c=>html`<option value="${c.id}">${c.name}</option>`)}</select></label>
+          <label>GA4 Property ID<input name="ga4PropertyId" placeholder="e.g., 384920194" /></label>
+          <label>Search Console Site URL<input name="gscSiteUrl" placeholder="https://example.com/" /></label>
+          <div style="grid-column:1/-1" class="page-actions">
+            <button class="btn btn-sm btn-primary" type="submit">Save Property Mapping</button>
+            <button class="btn btn-sm" type="button" data-act="integration.google.syncMetrics" data-agency="${agency.agencyId}">Sync Now</button>
+          </div>
+        </form>
+        ${gaState.snapshot?html`<div class="alert alert-info" style="margin-top:10px"><strong>${gaState.snapshot.note}</strong>${gaState.snapshot.ga4?` · Sessions: ${gaState.snapshot.ga4.sessions}, Users: ${gaState.snapshot.ga4.activeUsers}`:''}${gaState.snapshot.gsc?` · Clicks: ${gaState.snapshot.gsc.clicks}, Impressions: ${gaState.snapshot.gsc.impressions}`:''}</div>`:''}
+      `)}
+      ${card(`MCP-Compatible Tool Layer (${mcpTools.length} tools)`,mcpTools.length?html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Tool</th><th>Capability</th><th>Status</th></tr></thead><tbody>
+        ${mcpTools.map(t=>html`<tr><td class="strong"><code>${t.name}</code></td><td class="small">${t.description}</td><td>${badge(t.status==='active'?'Active':'Needs Config',t.status==='active'?'green':'amber')}</td></tr>`)}
+      </tbody></table></div>`:empty('Loading MCP tools...'))}
+    </div>`;
   }
   if (section && !['employees','clients'].includes(tab)) {
     const title = section[0];
@@ -926,6 +954,37 @@ export function accountView(route: Route): { page: Raw; title: string } {
   if (cfg.mode === 'unavailable') return { page: unavailablePage(cfg.error || ''), title: 'Sign-in unavailable' };
   const path = route.path;
   if (path === 'auth/continue') return { page: continuePage(), title: 'Signing in' };
+  if (path.startsWith('approve/')) {
+    const token = path.slice('approve/'.length).split('/')[0] || '';
+    const res = resource(`public:approval:${token}`, async () => {
+      const r = await fetch(`/api/public/approval/${encodeURIComponent(token)}`);
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new AppError(d.error || 'Approval link is invalid or expired.');
+      return d.item;
+    });
+    const done = viewState<Record<string, any>>(`public:approval:done:${token}`, {});
+    return {
+      title: '1-Click Client Approval · Sutram',
+      page: html`<main class="join" style="max-width:640px;margin:32px auto;padding:0 16px">
+        <div style="margin-bottom:16px">${logoFull(140)}</div>
+        ${done.submitted
+          ? card('Response Recorded', html`<div class="alert alert-info"><strong>${done.decision === 'approve' ? 'Approved!' : 'Changes Requested'}</strong> — Thank you. The Sutram team has been notified and the deliverable status has been updated.</div>`)
+          : res.status === 'loading' ? loading('Loading deliverable details…')
+          : res.status === 'error' ? card('Approval Link Unavailable', alertBox('error', res.error || 'This link has expired or already been used.'))
+          : card(`${res.data.clientName} · Client Approval`, html`
+              <p class="muted small">Deliverable: <strong>${res.data.title}</strong> · ${res.data.service} · v${res.data.version} · Due ${dateText(res.data.dueOn)}</p>
+              <div style="padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--bg);margin:12px 0;white-space:pre-line">${res.data.contentPreview || 'No text preview attached.'}</div>
+              <form data-submit="public.approval.respond" data-token="${token}" class="stack" style="gap:10px">
+                <label>Feedback (required if requesting changes)<textarea name="feedback" rows="3" placeholder="Optional approval note or requested edits..."></textarea></label>
+                <div class="page-actions">
+                  <button class="btn btn-primary" type="submit" name="decision" value="approve">Approve Deliverable →</button>
+                  <button class="btn" type="submit" name="decision" value="request_changes">Request Changes</button>
+                </div>
+              </form>
+            `)}
+      </main>`,
+    };
+  }
   if (!currentSession()) {
     if (path === 'register') return { page: registerPage(), title: 'Register your agency' };
     if (path === 'product-owner/login') return { page: loginPage('owner'), title: 'Product Owner sign-in' };
@@ -1348,6 +1407,105 @@ actions({
     const data=await res.json().catch(()=>({}));
     if(!res.ok||!data.authUrl)throw new AppError(data.error||'Could not start Google OAuth.');
     window.open(data.authUrl,'_blank','noopener');
+  },
+  'integration.teams.digest':async el=>{
+    const a=el.dataset.agency||'';
+    const sess=currentSession();
+    const res=await fetch('/api/integrations/teams/digest',{
+      method:'POST',
+      headers:{'Content-Type':'application/json',...(sess?.accessToken?{Authorization:'Bearer '+sess.accessToken}:{})},
+      body:JSON.stringify({agencyId:a}),
+    });
+    const data=await res.json().catch(()=>({}));
+    if(!res.ok)throw new AppError(data.error||'Teams digest failed.');
+    toast(data.delivered?'Daily digest pushed to Microsoft Teams.':(data.reason||'Teams webhook not configured.'),data.delivered?'success':'warning');
+  },
+  'integration.google.mapClient':async el=>{
+    const form=el.closest('form') as HTMLFormElement;
+    const a=form.dataset.agency||'';
+    const fd=new FormData(form);
+    const clientId=String(fd.get('clientId')||'');
+    await submitting(form,async()=>{
+      const sess=currentSession();
+      const res=await fetch('/api/integrations/google/map-client',{
+        method:'POST',
+        headers:{'Content-Type':'application/json',...(sess?.accessToken?{Authorization:'Bearer '+sess.accessToken}:{})},
+        body:JSON.stringify({agencyId:a,clientId,ga4PropertyId:String(fd.get('ga4PropertyId')||''),gscSiteUrl:String(fd.get('gscSiteUrl')||'')}),
+      });
+      const data=await res.json().catch(()=>({}));
+      if(!res.ok)throw new AppError(data.error||'Could not save property mapping.');
+      (viewState<Record<string,any>>(`ga4:${a}`,{})).lastClientId=clientId;
+      toast('GA4 / GSC property mapping saved.','success');
+    });
+  },
+  'integration.google.syncMetrics':async el=>{
+    const a=el.dataset.agency||'';
+    const form=el.closest('form') as HTMLFormElement;
+    const clientId=String((form?new FormData(form).get('clientId'):'')||(viewState<Record<string,any>>(`ga4:${a}`,{})).lastClientId||'');
+    if(!clientId)throw new AppError('Select a client first.');
+    const sess=currentSession();
+    const res=await fetch('/api/integrations/google/sync-metrics',{
+      method:'POST',
+      headers:{'Content-Type':'application/json',...(sess?.accessToken?{Authorization:'Bearer '+sess.accessToken}:{})},
+      body:JSON.stringify({agencyId:a,clientId}),
+    });
+    const data=await res.json().catch(()=>({}));
+    if(!res.ok)throw new AppError(data.error||'Sync failed.');
+    (viewState<Record<string,any>>(`ga4:${a}`,{})).snapshot=data.snapshot;
+    toast(data.snapshot?.note||'GA4/GSC sync complete.',data.snapshot?.connected?'success':'warning');
+    rerender();
+  },
+  'am.createApprovalLink':async el=>{
+    const a=el.dataset.agency||'',w=el.dataset.id||'';
+    const sess=currentSession();
+    const res=await fetch('/api/approvals/create-share-link',{
+      method:'POST',
+      headers:{'Content-Type':'application/json',...(sess?.accessToken?{Authorization:'Bearer '+sess.accessToken}:{})},
+      body:JSON.stringify({agencyId:a,workId:w}),
+    });
+    const data=await res.json().catch(()=>({}));
+    if(!res.ok)throw new AppError(data.error||'Could not create approval link.');
+    openModal(()=>modalShell('1-Click Client Approval Link',html`
+      <div class="stack" style="gap:10px">
+        <p class="muted small">Share this link with the client to let them Approve or Request Changes in 1 click without logging in (valid 7 days).</p>
+        <input readonly value="${data.approvalUrl||''}" />
+        <div class="page-actions">
+          <button class="btn btn-primary btn-sm" type="button" onclick="navigator.clipboard?.writeText('${data.approvalUrl||''}')">Copy Link</button>
+          <a class="btn btn-sm" href="${data.approvalUrl||'#'}" target="_blank" rel="noopener">Open Preview</a>
+          <button class="btn btn-sm" type="button" data-act="modal.close">Close</button>
+        </div>
+      </div>
+    `));
+  },
+  'am.runApprovalNudges':async el=>{
+    const a=el.dataset.agency||'';
+    const sess=currentSession();
+    const res=await fetch('/api/approvals/run-nudges',{
+      method:'POST',
+      headers:{'Content-Type':'application/json',...(sess?.accessToken?{Authorization:'Bearer '+sess.accessToken}:{})},
+      body:JSON.stringify({agencyId:a}),
+    });
+    const data=await res.json().catch(()=>({}));
+    if(!res.ok)throw new AppError(data.error||'48h nudge check failed.');
+    toast(`48h nudge check complete: ${data.nudgedCount||0} item(s) nudged.`,'success');
+  },
+  'public.approval.respond':async el=>{
+    const form=el.closest('form') as HTMLFormElement;
+    const token=form.dataset.token||'';
+    const decision=(el as HTMLButtonElement).value||((document.activeElement as HTMLButtonElement)?.value)||'approve';
+    const feedback=String(new FormData(form).get('feedback')||'');
+    await submitting(form,async()=>{
+      const res=await fetch(`/api/public/approval/${encodeURIComponent(token)}/respond`,{
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({decision,feedback}),
+      });
+      const data=await res.json().catch(()=>({}));
+      if(!res.ok)throw new AppError(data.error||'Could not submit approval.');
+      const st=viewState<Record<string,any>>(`public:approval:done:${token}`,{});
+      st.submitted=true;st.decision=decision;
+      rerender();
+    });
   },
   'am.checkScopeCreep':async el=>{
     const form=el.closest('form') as HTMLFormElement;

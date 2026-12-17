@@ -28,6 +28,21 @@ import {
   exchangeGoogleOAuthCode,
 } from './integrations.js';
 import {
+  sendTeamsNotification,
+  buildTeamsDigestPayload,
+  createApprovalShareToken,
+  hashApprovalToken,
+  isApprovalTokenValid,
+  isEligibleFor48hNudge,
+  dispatchApprovalEmail,
+  buildGa4GscAuthUrl,
+  setAgencyGoogleTokens,
+  isAgencyGoogleConnected,
+  saveClientGoogleMapping,
+  syncClientGa4GscMetrics,
+} from './phase4Intel.js';
+import { listMcpTools } from './mcpRegistry.js';
+import {
   runClientCopilot,
   parseSowForOnboarding,
   extractMeetingActions,
@@ -1072,7 +1087,50 @@ export function createAccountHandler(
       if (agencyId && UUID.test(agencyId)) {
         if (!await approved(user, agencyId) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
       }
-      return response(200, getIntegrationStatus(env));
+      return response(200, {
+        ...getIntegrationStatus(env),
+        googleOAuthConnected: agencyId ? isAgencyGoogleConnected(agencyId) : false,
+        mcpToolsCount: listMcpTools(env, agencyId).length,
+      });
+    }
+
+    if (pathname === '/api/integrations/teams/digest' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 8192);
+        if (body instanceof Response) return body;
+        const agencyId = String((body       ).agencyId || '');
+        if (!UUID.test(agencyId)) return getError(400, 'Choose a valid agency.');
+        if (!await approved(user, agencyId) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
+        const today = new Date().toISOString().slice(0, 10);
+        const [agencyRows, workRes, invRes] = await Promise.all([
+          rows(`agencies?id=eq.${agencyId}&select=name`),
+          supabase(`/rest/v1/op_work?agency_id=eq.${agencyId}&kind=eq.task&select=state,due_on,details&limit=500`, { method: 'GET' }, user.token),
+          supabase(`/rest/v1/op_invoices?agency_id=eq.${agencyId}&state=neq.draft&select=gross_minor&limit=200`, { method: 'GET' }, user.token),
+        ]);
+        const workRows = workRes.ok ? await workRes.json() : [];
+        const invRows = invRes.ok ? await invRes.json() : [];
+        const overdueCount = (Array.isArray(workRows) ? workRows : []).filter((w     ) => w.state !== 'approved' && w.due_on && w.due_on < today).length;
+        const pendingApprovalsCount = (Array.isArray(workRows) ? workRows : []).filter((w     ) => w.details?.workflow_stage === 'Awaiting Client Approval').length;
+        const totalMinor = (Array.isArray(invRows) ? invRows : []).reduce((s        , i     ) => s + Number(i.gross_minor || 0), 0);
+        const digest = buildTeamsDigestPayload({
+          agencyName: agencyRows[0]?.name || 'Sutram Agency',
+          today,
+          overdueCount,
+          pendingApprovalsCount,
+          atRiskClientsCount: overdueCount > 0 ? 1 : 0,
+          openReceivablesFormatted: `₹${Math.round(totalMinor / 100).toLocaleString('en-IN')}`,
+        });
+        const out = await sendTeamsNotification({
+          webhookUrl: env.TEAMS_WEBHOOK_URL,
+          title: digest.title,
+          text: digest.text,
+        });
+        return response(200, { ok: out.delivered, ...out, digest });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'Teams digest failed.');
+      }
     }
 
     if (pathname === '/api/integrations/teams/test' && req.method === 'POST') {
@@ -1134,7 +1192,7 @@ export function createAccountHandler(
         }
         const origin = new URL(req.url).origin;
         const redirectUri = `${origin}/api/integrations/google/callback`;
-        const authUrl = buildGoogleOAuthUrl({ clientId, redirectUri, state: agencyId });
+        const authUrl = buildGa4GscAuthUrl({ clientId, redirectUri, state: agencyId });
         return response(200, { ok: true, authUrl, redirectUri });
       } catch (e) {
         return getError(500, e instanceof Error ? e.message : 'Could not build Google OAuth URL.');
@@ -1152,16 +1210,236 @@ export function createAccountHandler(
         return Response.redirect(`${targetBase}?google=error`, 302);
       }
       try {
-        await exchangeGoogleOAuthCode({
+        const tokenRes = await exchangeGoogleOAuthCode({
           clientId: String(env.GOOGLE_CLIENT_ID || '').trim(),
           clientSecret: String(env.GOOGLE_CLIENT_SECRET || '').trim(),
           code,
           redirectUri: `${origin}/api/integrations/google/callback`,
         });
+        if (UUID.test(agencyId) && (tokenRes       ).accessToken) {
+          setAgencyGoogleTokens(agencyId, { accessToken: (tokenRes       ).accessToken });
+        }
         return Response.redirect(`${targetBase}?google=connected`, 302);
       } catch {
         return Response.redirect(`${targetBase}?google=error`, 302);
       }
+    }
+
+    if (pathname === '/api/integrations/google/map-client' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 8192);
+        if (body instanceof Response) return body;
+        const { agencyId, clientId, ga4PropertyId = '', gscSiteUrl = '' } = body                       ;
+        if (!UUID.test(String(agencyId || '')) || !UUID.test(String(clientId || ''))) {
+          return getError(400, 'Valid agencyId and clientId are required.');
+        }
+        if (!await approved(user, String(agencyId)) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
+        const mapping = saveClientGoogleMapping(String(agencyId), {
+          clientId: String(clientId),
+          ga4PropertyId: String(ga4PropertyId || '').trim(),
+          gscSiteUrl: String(gscSiteUrl || '').trim(),
+        });
+        return response(200, { ok: true, mapping });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'Could not save property mapping.');
+      }
+    }
+
+    if (pathname === '/api/integrations/google/sync-metrics' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 8192);
+        if (body instanceof Response) return body;
+        const { agencyId, clientId } = body                       ;
+        if (!UUID.test(String(agencyId || '')) || !UUID.test(String(clientId || ''))) {
+          return getError(400, 'Valid agencyId and clientId are required.');
+        }
+        if (!await approved(user, String(agencyId)) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
+        const snapshot = await syncClientGa4GscMetrics({ agencyId: String(agencyId), clientId: String(clientId) });
+        return response(200, { ok: true, snapshot });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'GA4/GSC sync failed.');
+      }
+    }
+
+    if (pathname === '/api/approvals/create-share-link' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 8192);
+        if (body instanceof Response) return body;
+        const { agencyId, projectId, workId, recipientEmail = '' } = body                       ;
+        if (!UUID.test(String(agencyId || '')) || !UUID.test(String(workId || ''))) {
+          return getError(400, 'Valid agencyId and workId are required.');
+        }
+        if (!await approved(user, String(agencyId)) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
+        const curRes = await supabase(`/rest/v1/op_work?id=eq.${workId}&agency_id=eq.${agencyId}&select=id,title,project_id,due_on,details`, { method: 'GET' }, user.token);
+        const curRows = curRes.ok ? await curRes.json() : [];
+        const cur = Array.isArray(curRows) ? curRows[0] : null;
+        if (!cur) return getError(404, 'Deliverable not found.');
+        const { rawToken, record } = createApprovalShareToken({ recipientEmail: String(recipientEmail || '').trim() || undefined });
+        const nextDetails = { ...(cur.details || {}), approval_share: record };
+        const upd = await supabase(`/rest/v1/op_work?id=eq.${workId}&agency_id=eq.${agencyId}`, {
+          method: 'PATCH',
+          headers: { Prefer: 'return=minimal' },
+          body: JSON.stringify({ details: nextDetails }),
+        }, user.token);
+        if (!upd.ok) return getError(500, 'Could not persist approval link.');
+        const origin = new URL(req.url).origin;
+        const approvalUrl = `${origin}/tool.html#/approve/${rawToken}`;
+        const emailResult = await dispatchApprovalEmail({
+          resendApiKey: env.RESEND_API_KEY,
+          to: recipientEmail ? String(recipientEmail) : undefined,
+          clientName: String(cur.details?.client_name || 'Client'),
+          deliverableTitle: cur.title,
+          approvalUrl,
+        });
+        return response(200, { ok: true, approvalUrl, token: rawToken, expiresAt: record.expires_at, emailSent: emailResult.sent });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'Approval link creation failed.');
+      }
+    }
+
+    if (pathname.startsWith('/api/public/approval/') && req.method === 'GET') {
+      const token = pathname.replace('/api/public/approval/', '').replace(/\/$/, '');
+      if (!/^[a-f0-9]{24,64}$/i.test(token)) return getError(400, 'Invalid approval token.');
+      const tokenHash = hashApprovalToken(token);
+      const found = await rows(`op_work?details->approval_share->>token_hash=eq.${tokenHash}&select=id,agency_id,project_id,title,due_on,details`);
+      const work = found[0];
+      if (!work) return getError(404, 'Approval link not found.');
+      const check = isApprovalTokenValid(work.details?.approval_share);
+      if (!check.ok) return getError(410, check.reason || 'Approval link is no longer valid.');
+      const projRows = await rows(`op_projects?id=eq.${work.project_id}&select=client_id,name`);
+      const clientId = projRows[0]?.client_id;
+      const clientRows = clientId ? await rows(`clients?id=eq.${clientId}&select=name`) : [];
+      return response(200, {
+        ok: true,
+        item: {
+          title: work.title,
+          clientName: clientRows[0]?.name || 'Client',
+          service: work.details?.service || projRows[0]?.name || 'Service',
+          version: work.details?.current_version || 1,
+          dueOn: work.due_on || '',
+          contentPreview: String(work.details?.submitted_content || '').slice(0, 600),
+          expiresAt: work.details?.approval_share?.expires_at,
+        },
+      });
+    }
+
+    if (pathname.startsWith('/api/public/approval/') && pathname.endsWith('/respond') && req.method === 'POST') {
+      try {
+        const token = pathname.replace('/api/public/approval/', '').replace(/\/respond$/, '');
+        if (!/^[a-f0-9]{24,64}$/i.test(token)) return getError(400, 'Invalid approval token.');
+        const body = await readBody(req, 8192);
+        if (body instanceof Response) return body;
+        const { decision, feedback = '' } = body                       ;
+        if (decision !== 'approve' && decision !== 'request_changes') {
+          return getError(400, 'Decision must be approve or request_changes.');
+        }
+        if (decision === 'request_changes' && !String(feedback || '').trim()) {
+          return getError(400, 'Feedback is required when requesting changes.');
+        }
+        const tokenHash = hashApprovalToken(token);
+        const found = await rows(`op_work?details->approval_share->>token_hash=eq.${tokenHash}&select=id,agency_id,project_id,title,state,details`);
+        const work = found[0];
+        if (!work) return getError(404, 'Approval link not found.');
+        const check = isApprovalTokenValid(work.details?.approval_share);
+        if (!check.ok) return getError(410, check.reason || 'Approval link is no longer valid.');
+
+        const currentStage = resolveStage({ state: work.state, details: work.details || {} });
+        const computed = computeNextTransition({
+          currentStage,
+          action: decision === 'approve' ? 'client_approve' : 'client_request_changes',
+          actorName: 'Client (1-Click Link)',
+          effectiveRole: 'client',
+          comment: String(feedback || (decision === 'approve' ? 'Approved via 1-Click Approval Link' : '')),
+          details: work.details || {},
+        });
+        if (!computed.ok) return getError(409, computed.error || 'Workflow transition unavailable.');
+
+        const nextDetails = {
+          ...(computed.nextDetails || {}),
+          approval_share: {
+            ...(work.details?.approval_share || {}),
+            status: 'used',
+            responded_at: new Date().toISOString(),
+            decision,
+          },
+        };
+        const upd = await fetch(`${env.SUPABASE_URL}/rest/v1/op_work?id=eq.${work.id}`, {
+          method: 'PATCH',
+          headers: { ...serviceHeaders(), 'Content-Type': 'application/json', Prefer: 'return=minimal' },
+          body: JSON.stringify({ state: computed.nextDbState, details: nextDetails }),
+        });
+        if (!upd.ok) return getError(500, 'Could not save approval response.');
+
+        await sendTeamsNotification({
+          webhookUrl: env.TEAMS_WEBHOOK_URL,
+          title: decision === 'approve' ? `Client Approved: ${work.title}` : `Client Requested Changes: ${work.title}`,
+          text: decision === 'approve'
+            ? `Deliverable **${work.title}** was approved via 1-Click Link and is now Ready for Execution.`
+            : `Feedback on **${work.title}**: ${String(feedback).slice(0, 200)}`,
+        });
+
+        return response(200, { ok: true, decision, nextStage: computed.nextStage });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'Approval submission failed.');
+      }
+    }
+
+    if (pathname === '/api/approvals/run-nudges' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 8192);
+        if (body instanceof Response) return body;
+        const agencyId = String((body       ).agencyId || '');
+        if (!UUID.test(agencyId)) return getError(400, 'Choose a valid agency.');
+        if (!await approved(user, agencyId) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
+        const workRes = await supabase(`/rest/v1/op_work?agency_id=eq.${agencyId}&kind=eq.task&select=id,title,details&limit=500`, { method: 'GET' }, user.token);
+        const workRows = workRes.ok ? await workRes.json() : [];
+        const eligible = (Array.isArray(workRows) ? workRows : []).filter((w     ) =>
+          w.details?.workflow_stage === 'Awaiting Client Approval' &&
+          isEligibleFor48hNudge(w.details?.approval_share, w.details?.am_approved_at),
+        );
+        let nudgedCount = 0;
+        for (const w of eligible.slice(0, 10)) {
+          const share = {
+            ...(w.details?.approval_share || {}),
+            nudge_count: Number(w.details?.approval_share?.nudge_count || 0) + 1,
+            last_nudge_at: new Date().toISOString(),
+          };
+          await supabase(`/rest/v1/op_work?id=eq.${w.id}&agency_id=eq.${agencyId}`, {
+            method: 'PATCH',
+            headers: { Prefer: 'return=minimal' },
+            body: JSON.stringify({ details: { ...(w.details || {}), approval_share: share } }),
+          }, user.token);
+          nudgedCount += 1;
+        }
+        if (nudgedCount > 0) {
+          await sendTeamsNotification({
+            webhookUrl: env.TEAMS_WEBHOOK_URL,
+            title: `48h Client Approval Nudge (${nudgedCount} item(s))`,
+            text: `Sent 48h reminder for ${nudgedCount} pending client approval(s).`,
+          });
+        }
+        return response(200, { ok: true, nudgedCount });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : '48h nudge check failed.');
+      }
+    }
+
+    if (pathname === '/api/mcp/tools' && req.method === 'GET') {
+      const user = await requireUser(req);
+      if (user instanceof Response) return user;
+      const agencyId = String(url.searchParams.get('agencyId') || '');
+      if (agencyId && UUID.test(agencyId)) {
+        if (!await approved(user, agencyId) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
+      }
+      return response(200, { ok: true, tools: listMcpTools(env, agencyId || undefined) });
     }
 
     if (pathname === '/api/ask/sutram' && req.method === 'POST') {
