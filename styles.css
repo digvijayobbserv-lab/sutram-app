@@ -1109,6 +1109,10 @@ input:disabled, select:disabled, textarea:disabled { background: var(--gray-50);
 :root[data-theme="dark"] .ask-sutram-settings { background: #0d1320; border-color: #273244; color: #f1f5f9; }
 :root[data-theme="dark"] .ask-sutram-notice { background: #292011; color: #fde68a; border-color: #453519; }
 
+@media (min-width: 961px) {
+  body { zoom: 0.84; }
+}
+
 @media (max-width: 640px) {
   .ask-sutram-avatar-band { flex-direction: column; align-items: center; text-align: center; }
   .sutram-av-wrap { width: 132px; }

@@ -428,6 +428,10 @@ p:last-child { margin-bottom: 0; }
 .sc-tag.green { background: rgba(34, 197, 94, 0.15); color: #86EFAC; border: 1px solid rgba(34, 197, 94, 0.35); }
 .sc-tag.red { background: rgba(230, 0, 0, 0.18); color: #FCA5A5; border: 1px solid rgba(230, 0, 0, 0.4); }
 
+@media (min-width: 961px) {
+  body { zoom: 0.84; }
+}
+
 @media (max-width: 900px) {
   .sutram-sc-panel { grid-template-columns: 1fr; gap: 18px; }
   .sutram-sc-panels { padding: 18px 16px; }
