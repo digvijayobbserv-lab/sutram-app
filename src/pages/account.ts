@@ -772,7 +772,8 @@ function agencyAdminPage(me: AccountMe, agency: AgencyAccess, tab: string, clien
     });
     const mcpTools=(mcpRes.data?.tools||[]) as Array<{name:string;description:string;status:string}>;
     const clientsRes=resource(`agency:${agency.agencyId}:clients`,()=>accountApi<{clients:ClientRow[]}>(`/clients?agencyId=${agency.agencyId}`));
-    const clientList=clientsRes.data?.clients||[];
+    const rawClients=clientsRes.data?.clients||[];
+    const clientList=rawClients.filter(c=>!['Archived','Inactive'].includes(String(c.status||'')));
     const gaState=viewState<Record<string,any>>(`ga4:${agency.agencyId}`,{});
     const cats=[
       ['Communication & Storage',['Microsoft Teams','Resend Email','Google Drive','Slack','Gmail','Microsoft OneDrive']],
@@ -798,12 +799,13 @@ function agencyAdminPage(me: AccountMe, agency: AgencyAccess, tab: string, clien
       })}</div>`))}
       ${card('GA4 & Google Search Console · Client Property Mapping',html`
         <form data-submit="integration.google.mapClient" data-agency="${agency.agencyId}" class="form-grid">
-          <label>Client<select name="clientId" required>${clientList.map(c=>html`<option value="${c.id}">${c.name}</option>`)}</select></label>
+          <label>Client<select name="clientId" required>${clientList.length?clientList.map(c=>html`<option value="${c.id}">${c.name}</option>`):html`<option value="">${clientsRes.status==='loading'?'Loading clients...':'No active clients found'}</option>`}</select></label>
           <label>GA4 Property ID<input name="ga4PropertyId" placeholder="e.g., 384920194" /></label>
           <label>Search Console Site URL<input name="gscSiteUrl" placeholder="https://example.com/" /></label>
           <div style="grid-column:1/-1" class="page-actions">
-            <button class="btn btn-sm btn-primary" type="submit">Save Property Mapping</button>
+            <button class="btn btn-sm btn-primary" type="submit" ${clientList.length?'':'disabled'}>Save Property Mapping</button>
             <button class="btn btn-sm" type="button" data-act="integration.google.syncMetrics" data-agency="${agency.agencyId}">Sync Now</button>
+            ${!clientList.length?html`<button class="btn btn-sm" type="button" data-act="acct.refresh" data-prefix="agency:${agency.agencyId}:clients">Refresh Clients</button>`:''}
           </div>
         </form>
         ${gaState.snapshot?html`<div class="alert alert-info" style="margin-top:10px"><strong>${gaState.snapshot.note}</strong>${gaState.snapshot.ga4?` · Sessions: ${gaState.snapshot.ga4.sessions}, Users: ${gaState.snapshot.ga4.activeUsers}`:''}${gaState.snapshot.gsc?` · Clicks: ${gaState.snapshot.gsc.clicks}, Impressions: ${gaState.snapshot.gsc.impressions}`:''}</div>`:''}
