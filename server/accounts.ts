@@ -1329,21 +1329,49 @@ export function createAccountHandler(
           `• Team Size: ${String(teamSize || '—')} | Clients: ${String(clients || '—')}\n` +
           `• Interest: ${String(interest || 'General')}\n` +
           `• Message: ${cleanMsg.slice(0, 600)}`;
-        await sendTeamsNotification({
+        const teamsRes = await sendTeamsNotification({
           webhookUrl: env.TEAMS_WEBHOOK_URL,
           title: `New Sutram Contact Enquiry — ${String(company || cleanEmail)}`,
           text: summaryText,
         });
-        if (env.RESEND_API_KEY) {
-          const toEmail = String(env.CONTACT_TO_EMAIL || env.ADMIN_EMAIL || 'digvijay.obbserv@gmail.com').trim();
-          await sendResendEmail({
-            apiKey: env.RESEND_API_KEY,
-            to: toEmail,
-            subject: `Sutram Contact Enquiry: ${String(company || cleanEmail)}`,
-            html: `<pre style="font-family:sans-serif;white-space:pre-wrap">${summaryText.replace(/</g, '&lt;')}</pre>`,
-          }).catch(() => null);
+        const resendKey = String(env.RESEND_API_KEY || env.EMAIL_PROVIDER_API_KEY || '').trim();
+        const fromEmail = String(env.RESEND_FROM_EMAIL || env.EMAIL_FROM || '').trim() || undefined;
+        let emailSent = false;
+        let emailNote = '';
+        if (resendKey) {
+          let toEmail = String(env.CONTACT_TO_EMAIL || env.ADMIN_EMAIL || '').trim();
+          if (!toEmail) {
+            try {
+              const owners = await rows('platform_owners?select=user_id&limit=1');
+              if (owners[0]?.user_id) {
+                const profs = await rows(`profiles?id=eq.${owners[0].user_id}&select=email`);
+                if (profs[0]?.email) toEmail = String(profs[0].email).trim();
+              }
+            } catch { /* fallback below */ }
+          }
+          if (!toEmail) toEmail = 'digvijay.obbserv@gmail.com';
+          try {
+            await sendResendEmail({
+              apiKey: resendKey,
+              from: fromEmail,
+              to: toEmail,
+              subject: `Sutram Contact Enquiry: ${String(company || cleanEmail)}`,
+              html: `<pre style="font-family:sans-serif;white-space:pre-wrap">${summaryText.replace(/</g, '&lt;')}</pre>`,
+            });
+            emailSent = true;
+          } catch (e) {
+            emailNote = e instanceof Error ? e.message : 'Resend delivery failed';
+          }
+        } else {
+          emailNote = 'RESEND_API_KEY not configured';
         }
-        return response(200, { ok: true, message: 'Thank you for connecting with us. Your enquiry has been received.' });
+        return response(200, {
+          ok: true,
+          message: 'Thank you for connecting with us. Your enquiry has been received.',
+          teamsSent: teamsRes.delivered,
+          emailSent,
+          ...(emailNote ? { emailNote } : {}),
+        });
       } catch (e) {
         return getError(500, e instanceof Error ? e.message : 'Could not submit enquiry.');
       }
