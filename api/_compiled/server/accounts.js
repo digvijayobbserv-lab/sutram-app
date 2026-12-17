@@ -1307,7 +1307,15 @@ export function createAccountHandler(
       try {
         const body = await readBody(req, 16384);
         if (body instanceof Response) return body;
-        const { name = '', email = '', company = '', teamSize = '', clients = '', interest = '', message = '' } = body                       ;
+        const b = body                       ;
+        const name = b.fullName || b.name || '';
+        const email = b.workEmail || b.email || '';
+        const company = b.companyName || b.company || '';
+        const phone = b.phoneNumber || b.phone || '';
+        const teamSize = b.agencySize || b.teamSize || '';
+        const clients = b.activeClients || b.clients || '';
+        const interest = b.interest || 'General';
+        const message = b.message || '';
         const cleanEmail = String(email || '').trim();
         const cleanMsg = String(message || '').trim();
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail) || cleanMsg.length < 3) {
@@ -1317,6 +1325,7 @@ export function createAccountHandler(
           `• Name: ${String(name || 'Website Visitor')}\n` +
           `• Email: ${cleanEmail}\n` +
           `• Company: ${String(company || '—')}\n` +
+          (phone ? `• Phone: ${String(phone)}\n` : '') +
           `• Team Size: ${String(teamSize || '—')} | Clients: ${String(clients || '—')}\n` +
           `• Interest: ${String(interest || 'General')}\n` +
           `• Message: ${cleanMsg.slice(0, 600)}`;
