@@ -218,4 +218,76 @@
       }
     });
   }
+
+  // Embedded 20-second Sutram Process Showcase (no visible timers, auto-pauses out of view)
+  const scRoot = document.getElementById('sutram-process-showcase');
+  if (scRoot) {
+    const TOTAL = 20000;
+    const STEP_MS = 4000;
+    const tabs = Array.from(scRoot.querySelectorAll('[data-sc-step]'));
+    const panels = Array.from(scRoot.querySelectorAll('[data-sc-panel]'));
+    const bar = document.getElementById('sc-progress-bar');
+    const toggleBtn = document.getElementById('sc-toggle');
+    const replayBtn = document.getElementById('sc-replay');
+
+    let elapsed = 0;
+    let paused = false;
+    let inView = true;
+    let lastTick = performance.now();
+
+    function renderStep() {
+      const idx = Math.min(4, Math.floor((elapsed % TOTAL) / STEP_MS));
+      tabs.forEach((t, i) => t.setAttribute('aria-selected', i === idx ? 'true' : 'false'));
+      panels.forEach((p, i) => p.classList.toggle('is-active', i === idx));
+      if (bar) bar.style.width = `${Math.min(100, ((elapsed % TOTAL) / TOTAL) * 100)}%`;
+      if (toggleBtn) {
+        toggleBtn.textContent = paused ? 'Play' : 'Pause';
+        toggleBtn.setAttribute('aria-pressed', paused ? 'true' : 'false');
+      }
+    }
+
+    tabs.forEach((tab) => {
+      tab.addEventListener('click', () => {
+        const idx = Number(tab.getAttribute('data-sc-step') || 0);
+        elapsed = idx * STEP_MS;
+        renderStep();
+      });
+    });
+
+    if (toggleBtn) {
+      toggleBtn.addEventListener('click', () => {
+        paused = !paused;
+        lastTick = performance.now();
+        renderStep();
+      });
+    }
+
+    if (replayBtn) {
+      replayBtn.addEventListener('click', () => {
+        elapsed = 0;
+        paused = false;
+        lastTick = performance.now();
+        renderStep();
+      });
+    }
+
+    if ('IntersectionObserver' in window) {
+      const io = new IntersectionObserver((entries) => {
+        inView = entries.some((e) => e.isIntersecting);
+        lastTick = performance.now();
+      }, { threshold: 0.2 });
+      io.observe(scRoot);
+    }
+
+    setInterval(() => {
+      const now = performance.now();
+      if (!paused && inView && !document.hidden) {
+        elapsed = (elapsed + (now - lastTick)) % TOTAL;
+        renderStep();
+      }
+      lastTick = now;
+    }, 100);
+
+    renderStep();
+  }
 })();

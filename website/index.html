@@ -149,6 +149,115 @@
       </div>
     </section>
 
+    <!-- Embedded Interactive Walkthrough — How Sutram Works -->
+    <section class="section sutram-showcase-band" id="sutram-process-showcase" aria-label="How Sutram Works">
+      <div class="wrap">
+        <div class="sutram-sc-head">
+          <div>
+            <p class="eyebrow">How Sutram Works</p>
+            <h2 class="section-h2" style="margin-bottom:6px">From signed SOW to verified revenue.</h2>
+            <p class="muted" style="margin:0;max-width:620px">Watch how Sutram connects onboarding, AI content production, live proof verification, 1-click client approvals, and cashflow intelligence in one continuous loop.</p>
+          </div>
+          <div class="sutram-sc-controls">
+            <button type="button" class="btn btn-outline btn-sm sutram-sc-btn" id="sc-toggle" aria-pressed="false">Pause</button>
+            <button type="button" class="btn btn-outline btn-sm sutram-sc-btn" id="sc-replay">Replay</button>
+          </div>
+        </div>
+
+        <div class="sutram-sc-stage">
+          <div class="sutram-sc-progress" aria-hidden="true"><div class="sutram-sc-progress-bar" id="sc-progress-bar"></div></div>
+
+          <div class="sutram-sc-tabs" role="tablist" aria-label="Sutram workflow steps">
+            <button type="button" class="sutram-sc-tab" role="tab" data-sc-step="0" aria-selected="true">1. SOW Scan</button>
+            <button type="button" class="sutram-sc-tab" role="tab" data-sc-step="1" aria-selected="false">2. AI Draft</button>
+            <button type="button" class="sutram-sc-tab" role="tab" data-sc-step="2" aria-selected="false">3. QC &amp; Proof</button>
+            <button type="button" class="sutram-sc-tab" role="tab" data-sc-step="3" aria-selected="false">4. Approvals</button>
+            <button type="button" class="sutram-sc-tab" role="tab" data-sc-step="4" aria-selected="false">5. Billing &amp; ROI</button>
+          </div>
+
+          <div class="sutram-sc-panels">
+            <!-- Step 1 -->
+            <div class="sutram-sc-panel is-active" data-sc-panel="0">
+              <div>
+                <span class="sutram-sc-pill">Zero-Touch SOW Onboarding</span>
+                <h3>Upload SOW PDF → AI builds your scope, monthly units &amp; GST schedule.</h3>
+                <p>Drop a signed contract or paste scope terms. Sutram extracts services, committed quantities, client dependencies, and ambiguity flags for admin confirmation before activation.</p>
+              </div>
+              <div class="sutram-sc-mock">
+                <div class="sutram-sc-mock-head"><span>Vistara_Living_SOW.pdf</span><span class="sc-tag green">AI-Extracted Draft</span></div>
+                <div class="sutram-sc-row"><span>Reddit Marketing</span><strong>20 Threads · 60 Comments / mo</strong></div>
+                <div class="sutram-sc-row"><span>SEO &amp; GEO/AEO</span><strong>8 Articles · 6 AI Answer Assets</strong></div>
+                <div class="sutram-sc-row"><span>Commercial Schedule</span><strong>₹4,50,000 + 18% GST · Net 15d</strong></div>
+              </div>
+            </div>
+
+            <!-- Step 2 -->
+            <div class="sutram-sc-panel" data-sc-panel="1">
+              <div>
+                <span class="sutram-sc-pill">AI Brief-to-First-Draft &amp; Revision Resolver</span>
+                <h3>3-Panel Content Studio writes brand-aligned drafts in one click.</h3>
+                <p>Writers see the approved brief on the left, live editor in the center, and AI QC feedback on the right—with a 1-Click Revision Resolver that maps every reviewer comment to a tracked fix.</p>
+              </div>
+              <div class="sutram-sc-mock">
+                <div class="sutram-sc-mock-head"><span>Content Studio · Reddit / SEO / GEO</span><span class="sc-tag red">1-Click Revision Ready</span></div>
+                <div class="sutram-sc-row"><span>First Draft Engine</span><strong>Grounded in Client Brand Guidelines</strong></div>
+                <div class="sutram-sc-row"><span>Version History</span><strong>v1 AI Draft → v2 Writer Edit → v3 Fixed</strong></div>
+                <div class="sutram-sc-row"><span>Reviewer Diff</span><strong>3 Feedback Points Mapped &amp; Preserved</strong></div>
+              </div>
+            </div>
+
+            <!-- Step 3 -->
+            <div class="sutram-sc-panel" data-sc-panel="2">
+              <div>
+                <span class="sutram-sc-pill">Autonomous QC &amp; Live Proof-of-Work</span>
+                <h3>Confidence-Based Auto-Advance QC, real HTTP link checks &amp; Margin Guard.</h3>
+                <p>High-scoring submissions pass deterministic + AI checks automatically to AM review, while live URL verification confirms published links and Scope-Creep Guard flags uncontracted asks.</p>
+              </div>
+              <div class="sutram-sc-mock">
+                <div class="sutram-sc-mock-head"><span>Quality Centre &amp; Execution</span><span class="sc-tag green">Auto-Verified by AI · 95%</span></div>
+                <div class="sutram-sc-row"><span>Live URL Check</span><strong>HTTP 200 OK · Brand Mention Verified</strong></div>
+                <div class="sutram-sc-row"><span>Scope-Creep Guard</span><strong>Out-of-Scope Ask Flagged vs. SOW</strong></div>
+                <div class="sutram-sc-row"><span>Governance Boundary</span><strong>AM &amp; Client Sign-Off Always Preserved</strong></div>
+              </div>
+            </div>
+
+            <!-- Step 4 -->
+            <div class="sutram-sc-panel" data-sc-panel="3">
+              <div>
+                <span class="sutram-sc-pill">Zero-Friction Approvals &amp; Copilot</span>
+                <h3>1-Click tokenized client approval links, Teams alerts &amp; 24/7 Client Copilot.</h3>
+                <p>Clients approve or request edits from a secure 1-click link without portal login friction, Microsoft Teams receives instant digests, and the 24/7 Client Copilot answers scoped questions.</p>
+              </div>
+              <div class="sutram-sc-mock">
+                <div class="sutram-sc-mock-head"><span>Client Approval &amp; Teams</span><span class="sc-tag green">1-Click Link Active</span></div>
+                <div class="sutram-sc-row"><span>Tokenized Approval</span><strong>Single-Use · 7-Day Expiry · Audit Logged</strong></div>
+                <div class="sutram-sc-row"><span>Microsoft Teams</span><strong>Daily Digest &amp; 48h Nudge Delivered</strong></div>
+                <div class="sutram-sc-row"><span>Ask Sutram Voice</span><strong>EN / HI / Hinglish + Animated Avatar</strong></div>
+              </div>
+            </div>
+
+            <!-- Step 5 -->
+            <div class="sutram-sc-panel" data-sc-panel="4">
+              <div>
+                <span class="sutram-sc-pill">Billing, Risk &amp; Expansion ROI</span>
+                <h3>60-day cashflow forecast, Churn Radar &amp; 1-Click 16:9 Expansion Deck.</h3>
+                <p>Track receivables ageing and TDS mismatches deterministically, spot at-risk accounts 2–3 weeks early, and generate a client-ready 16:9 upsell deck from verified delivery wins.</p>
+                <div style="margin-top:16px">
+                  <a class="btn btn-primary" href="/signup/">Start Free Trial →</a>
+                </div>
+              </div>
+              <div class="sutram-sc-mock">
+                <div class="sutram-sc-mock-head"><span>Finance &amp; Growth Intelligence</span><span class="sc-tag red">60-Day Forecast Ready</span></div>
+                <div class="sutram-sc-row"><span>Next 30 Days Inflow</span><strong>Scheduled + Weighted Receivables</strong></div>
+                <div class="sutram-sc-row"><span>Predictive Churn Radar</span><strong>Explainable Signals + 3-Point Plan</strong></div>
+                <div class="sutram-sc-row"><span>White-Space Upsell</span><strong>1-Click 16:9 Executive Pitch Deck</strong></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- Section 02 — The Agency Problem -->
     <section class="section">
       <div class="wrap split-editorial">
