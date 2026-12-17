@@ -227,11 +227,8 @@
     const tabs = Array.from(scRoot.querySelectorAll('[data-sc-step]'));
     const panels = Array.from(scRoot.querySelectorAll('[data-sc-panel]'));
     const bar = document.getElementById('sc-progress-bar');
-    const toggleBtn = document.getElementById('sc-toggle');
-    const replayBtn = document.getElementById('sc-replay');
 
     let elapsed = 0;
-    let paused = false;
     let inView = true;
     let lastTick = performance.now();
 
@@ -240,10 +237,6 @@
       tabs.forEach((t, i) => t.setAttribute('aria-selected', i === idx ? 'true' : 'false'));
       panels.forEach((p, i) => p.classList.toggle('is-active', i === idx));
       if (bar) bar.style.width = `${Math.min(100, ((elapsed % TOTAL) / TOTAL) * 100)}%`;
-      if (toggleBtn) {
-        toggleBtn.textContent = paused ? 'Play' : 'Pause';
-        toggleBtn.setAttribute('aria-pressed', paused ? 'true' : 'false');
-      }
     }
 
     tabs.forEach((tab) => {
@@ -253,23 +246,6 @@
         renderStep();
       });
     });
-
-    if (toggleBtn) {
-      toggleBtn.addEventListener('click', () => {
-        paused = !paused;
-        lastTick = performance.now();
-        renderStep();
-      });
-    }
-
-    if (replayBtn) {
-      replayBtn.addEventListener('click', () => {
-        elapsed = 0;
-        paused = false;
-        lastTick = performance.now();
-        renderStep();
-      });
-    }
 
     if ('IntersectionObserver' in window) {
       const io = new IntersectionObserver((entries) => {
@@ -281,7 +257,7 @@
 
     setInterval(() => {
       const now = performance.now();
-      if (!paused && inView && !document.hidden) {
+      if (inView && !document.hidden) {
         elapsed = (elapsed + (now - lastTick)) % TOTAL;
         renderStep();
       }
