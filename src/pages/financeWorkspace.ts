@@ -132,10 +132,16 @@ export function financeWorkspacePage(opts: {
     viewFees: scopedViews.map((x) => Number(x.view.fee || 0)).filter((n) => n > 0),
     today,
   });
+  const totalInvoicedNet = BigInt(canonFin.invoicedBaseMinor);
+  const totalInvoicedGst = BigInt(canonFin.invoicedGstMinor);
   const totalInvoiced = BigInt(canonFin.invoicedGrossMinor);
+  const totalCollectedNet = BigInt(canonFin.collectedBaseMinor);
   const totalCollected = BigInt(canonFin.collectedCashMinor);
   const totalTds = BigInt(canonFin.collectedTdsMinor);
+  const totalOutstandingNet = BigInt(canonFin.outstandingBaseMinor);
   const totalOutstanding = BigInt(canonFin.outstandingMinor);
+  const totalOverdueNet = BigInt(canonFin.overdueBaseMinor);
+  const totalUnbilledNet = BigInt(canonFin.unbilledMinor);
   const mrr = BigInt(canonFin.mrrMinor);
   const scheduledTotal = BigInt(canonFin.expectedBillingMinor);
 
@@ -237,12 +243,12 @@ export function financeWorkspacePage(opts: {
         <div class="page-head"><div><h1 style="margin:0">Your financial command centre.</h1><p class="muted">Financial clarity. Revenue accountability. Predictable growth. · ${userName}</p></div></div>
         ${filterBar}
         <div class="kpi-strip">
-          <div class="kpi-strip-item"><small>Monthly Recurring Revenue</small><strong>${fmtMoney(currency, mrr)}</strong><span>Confirmed retainers</span></div>
-          <div class="kpi-strip-item"><small>Scheduled Billing</small><strong>${fmtMoney(currency, scheduledTotal)}</strong><span>Contracted schedules</span></div>
-          <div class="kpi-strip-item"><small>Total Invoiced</small><strong>${fmtMoney(currency, totalInvoiced)}</strong><span>Issued &amp; historical</span></div>
-          <div class="kpi-strip-item"><small>Collections Received</small><strong style="color:var(--green)">${fmtMoney(currency, totalCollected)}</strong><span>Verified receipts</span></div>
-          <div class="kpi-strip-item"><small>Outstanding Receivables</small><strong style="color:${totalOutstanding > 0n ? 'var(--red)' : 'var(--green)'}">${fmtMoney(currency, totalOutstanding)}</strong><span>${fmtMoney(currency, totalTds)} TDS verified</span></div>
-          <div class="kpi-strip-item"><small>Overdue Receivables</small><strong style="color:${totalOverdue > 0n ? 'var(--red)' : 'inherit'}">${fmtMoney(currency, totalOverdue)}</strong><span>${overdueInvoices.length} overdue invoice(s)</span></div>
+          <div class="kpi-strip-item"><small>Active Retainer (MRR)</small><strong>${fmtMoney(currency, mrr)}</strong><span>Before applicable taxes</span></div>
+          <div class="kpi-strip-item"><small>Invoice Raised (Net)</small><strong>${fmtMoney(currency, totalInvoicedNet)}</strong><span>GST ${fmtMoney(currency, totalInvoicedGst)} · Gross ${fmtMoney(currency, totalInvoiced)}</span></div>
+          <div class="kpi-strip-item"><small>Collected (Net)</small><strong style="color:var(--green)">${fmtMoney(currency, totalCollectedNet)}</strong><span>Gross cash ${fmtMoney(currency, totalCollected)} + TDS ${fmtMoney(currency, totalTds)}</span></div>
+          <div class="kpi-strip-item"><small>Outstanding (Net)</small><strong style="color:${totalOutstandingNet > 0n ? 'var(--red)' : 'var(--green)'}">${fmtMoney(currency, totalOutstandingNet)}</strong><span>Gross due ${fmtMoney(currency, totalOutstanding)}</span></div>
+          <div class="kpi-strip-item"><small>Overdue (Net)</small><strong style="color:${totalOverdueNet > 0n ? 'var(--red)' : 'inherit'}">${fmtMoney(currency, totalOverdueNet)}</strong><span>${overdueInvoices.length} overdue · Gross ${fmtMoney(currency, totalOverdue)}</span></div>
+          <div class="kpi-strip-item"><small>Unbilled Retainer</small><strong style="color:${totalUnbilledNet > 0n ? 'var(--amber)' : 'inherit'}">${fmtMoney(currency, totalUnbilledNet)}</strong><span>Draft / ready to raise</span></div>
         </div>
         ${card('Receivables Ageing', html`<div class="kpi-strip" style="margin:0">${buckets.map((bk) => html`<div class="kpi-strip-item"><small>${bk.label}</small><strong>${fmtMoney(currency, bk.amount)}</strong><span>${bk.count} invoice(s)</span></div>`)}</div>`)}
         ${card('Client Financial Overview', clientSummary.length ? html`<div class="table-wrap"><table class="data-table">
@@ -324,7 +330,7 @@ export function financeWorkspacePage(opts: {
               <td style="text-align:right">${out === null ? '—' : fmtMoney(i.currency, out)}</td>
               <td>${invoiceStatusBadge(i)}</td>
               <td>
-                ${i.state === 'draft' && isLead ? deskForm(i.project_id, 'issue', 'Issue Invoice PDF', html`<label>Approved PDF<input name="file" type="file" accept="application/pdf" required></label>`, i.id) : ''}
+                ${i.state === 'draft' ? html`<button class="btn btn-sm btn-primary" type="button" data-act="fin.openRaiseModal" data-agency="${agencyId}" data-id="${i.id}" data-client="${clientNameOf(i.project_id)}" data-project="${projectName(i.project_id)}" data-base="${Number(i.base_minor || 0)}" data-currency="${i.currency || 'INR'}">Review &amp; Raise Invoice →</button>` : ''}
                 ${i.file_id ? deskForm(i.project_id, 'invoice', 'Download PDF', '', i.file_id) : ''}
               </td>
             </tr>`;
@@ -361,9 +367,9 @@ export function financeWorkspacePage(opts: {
               <td style="text-align:right">${fmtMoney(i.currency, rec)}</td>
               <td class="strong" style="text-align:right">${fmtMoney(i.currency, out)}</td>
               <td>${fmtDate(i.due_on)}</td>
-              <td>${out > 0n ? html`<div class="stack" style="gap:6px">
+              <td>${out > 0n ? html`<div class="page-actions" style="flex-wrap:wrap;gap:6px">
+                <button class="btn btn-sm btn-primary" type="button" data-act="fin.openPaymentModal" data-agency="${agencyId}" data-id="${i.id}" data-client="${cName}" data-invoice="${i.external_no || i.phase}" data-out="${Number(out)}" data-base="${Number(i.base_minor || 0)}">Record Payment</button>
                 <button class="btn btn-sm" type="button" data-act="fin.draftNudge" data-agency="${agencyId}" data-client="${cName}" data-invoice="${i.external_no || i.phase}" data-currency="${i.currency}" data-amount="${fmtMoney(i.currency, out)}" data-due="${i.due_on}" data-days="${daysOv}">Draft Reminder</button>
-                ${deskForm(i.project_id, 'payment', 'Submit Receipt', html`<input name="reference" placeholder="Ref #" required><input name="paid_on" type="date" value="${today}" required><input name="cash_minor" type="number" placeholder="Cash (paise)" required><input name="tds_minor" type="number" value="0" required><input name="file" type="file" required>`, i.id)}
               </div>` : badge('Settled', 'green')}</td></tr>`;
           })}</tbody>
         </table></div>` : empty('All recorded receivables are currently within their payment terms.'))}

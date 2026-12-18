@@ -27,6 +27,10 @@ export type WorkflowAction =
   | 'start_work'
   | 'save_draft'
   | 'submit_content'
+  | 'submit_strategy'
+  | 'submit_brief'
+  | 'submit_dependency_response'
+  | 'allocate_task'
   | 'request_content'
   | 'exec_qc_approve'
   | 'exec_qc_rework'
@@ -223,6 +227,96 @@ export function computeNextTransition(params: {
     case 'start_work': {
       nextStage = contentRequired && ['planned', 'assigned'].includes(currentStage) ? 'in_progress' : 'execution_in_progress';
       nextState = 'open';
+      break;
+    }
+    case 'allocate_task': {
+      nextDetails.awaiting_allocation = false;
+      nextDetails.allocated_by = actorName;
+      nextDetails.allocated_at = now;
+      if (payload.department) nextDetails.department = String(payload.department);
+      if (payload.assigned_owner) nextDetails.assigned_owner = String(payload.assigned_owner);
+      if (payload.assigned_owner_name) nextDetails.assigned_owner_name = String(payload.assigned_owner_name);
+      if (payload.due_on) nextDetails.allocated_due_on = String(payload.due_on);
+      if (payload.client_approval_required !== undefined) {
+        nextDetails.client_approval_required = payload.client_approval_required === true || payload.client_approval_required === 'true' || payload.client_approval_required === 'on';
+      }
+      nextStage = currentStage === 'planned' ? 'assigned' : currentStage;
+      nextState = 'open';
+      break;
+    }
+    case 'submit_strategy': {
+      const communities = String(payload.communities || '').trim();
+      const topicMapping = String(payload.topic_mapping || '').trim();
+      const audienceIntent = String(payload.audience_intent || '').trim();
+      const formats = String(payload.recommended_formats || '').trim();
+      const rationale = String(payload.strategic_rationale || '').trim();
+      const compliance = String(payload.compliance_requirements || '').trim();
+      const fileName = String(payload.file_name || '').trim();
+      if (!communities && !topicMapping && !rationale && !fileName) {
+        throw new Error('Provide strategy details (communities, mapping, rationale) or attach a strategy document.');
+      }
+      nextDetails.strategy_submission = {
+        communities,
+        topic_mapping: topicMapping,
+        audience_intent: audienceIntent,
+        recommended_formats: formats,
+        strategic_rationale: rationale,
+        compliance_requirements: compliance,
+        file_name: fileName,
+        submitted_by: actorName,
+        submitted_at: now,
+      };
+      // Strategy submission advances into quality/AM validation without falsely marking final delivery completed
+      nextDetails.submitted_content = [communities, topicMapping, audienceIntent, rationale, compliance].filter(Boolean).join('\n\n');
+      nextStage = 'awaiting_final_qc';
+      nextState = 'complete';
+      break;
+    }
+    case 'submit_brief': {
+      const topic = String(payload.topic || details.brief?.topic || '').trim();
+      const objective = String(payload.objective || '').trim();
+      if (!topic || !objective) {
+        throw new Error('Topic and Objective are required to activate the Content Brief.');
+      }
+      nextDetails.brief = {
+        topic,
+        objective,
+        target_audience: String(payload.target_audience || ''),
+        recommended_community: String(payload.recommended_community || ''),
+        search_intent: String(payload.search_intent || ''),
+        word_count: String(payload.word_count || '350'),
+        key_points: String(payload.key_points || ''),
+        brand_guidelines: String(payload.brand_guidelines || ''),
+        reference_links: String(payload.reference_links || ''),
+        deadline: String(payload.deadline || ''),
+        conversation_context: String(payload.recommended_community || objective),
+        acceptance_criteria: String(payload.brand_guidelines || 'Follow client tone and community rules.'),
+        submitted_by: actorName,
+        submitted_at: now,
+      };
+      nextDetails.brief_submitted = true;
+      nextDetails.content_required = true;
+      // Keep the deliverable active/open in content creation (do not mark completed)
+      nextStage = 'in_progress';
+      nextState = 'open';
+      break;
+    }
+    case 'submit_dependency_response': {
+      const responseNote = String(payload.response_note || comment || '').trim();
+      const fileName = String(payload.file_name || '').trim();
+      const refUrl = String(payload.reference_url || '').trim();
+      if (!responseNote && !fileName && !refUrl) {
+        throw new Error('Enter your response, link, or upload the requested file.');
+      }
+      nextDetails.client_response = {
+        note: responseNote,
+        file_name: fileName,
+        reference_url: refUrl,
+        submitted_by: actorName,
+        submitted_at: now,
+      };
+      nextStage = 'completed';
+      nextState = 'approved';
       break;
     }
     case 'save_draft': {

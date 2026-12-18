@@ -1715,6 +1715,7 @@ actions({
     const isAdmin=Boolean(me?.agencies.some(a=>a.agencyId===agencyId&&a.role==='super_admin'&&a.status==='active'&&a.agencyStatus==='Active'));
     if(!isAdmin||!me)return;
     viewState('acct:shell:ui',{switcherOpen:false,notifOpen:false,notifCat:'all',searchQ:''}).switcherOpen=false;
+    for(const pfx of [`agency:${agencyId}`,`ops:${agencyId}`,`exec:${agencyId}`,`content:${agencyId}`,`am:${agencyId}`,`fin:${agencyId}`,`portal:${agencyId}`])invalidate(pfx);
     if(ws==='overview'){
       stopWorkspacePreview(me.user.id);
       navigate(`#/agency/${agencyId}/overview`);
@@ -1731,8 +1732,10 @@ actions({
     const me=(resources.get('me') as Resource<AccountMe>|undefined)?.data;
     const agencyId=el.dataset.agency||getWorkspacePreview()?.agencyId||'';
     stopWorkspacePreview(me?.user.id||'admin');
-    if(agencyId)navigate(`#/agency/${agencyId}/overview`);
-    else rerender();
+    if(agencyId){
+      for(const pfx of [`agency:${agencyId}`,`ops:${agencyId}`,`exec:${agencyId}`,`content:${agencyId}`,`am:${agencyId}`,`fin:${agencyId}`,`portal:${agencyId}`])invalidate(pfx);
+      navigate(`#/agency/${agencyId}/overview`);
+    }else rerender();
   },
   'acct.switchClient':el=>{
     const me=(resources.get('me') as Resource<AccountMe>|undefined)?.data;
@@ -1743,6 +1746,7 @@ actions({
     if(!me||!agencyId||!cid)return;
     const isAdmin=Boolean(me.agencies.some(a=>a.agencyId===agencyId&&a.role==='super_admin'&&a.status==='active'&&a.agencyStatus==='Active'));
     if(!isAdmin)return;
+    for(const pfx of [`portal:${agencyId}`,`agency:${agencyId}`])invalidate(pfx);
     startWorkspacePreview({isSuperAdmin:true,initiatorUserId:me.user.id,agencyId,agencyName:el.dataset.name||'Agency',targetWorkspace:'portal',clientId:cid,clientName:cname});
     navigate(`#/portal/${agencyId}/${cid}/dashboard`);
   },
@@ -2293,6 +2297,122 @@ actions({
     if(!res.ok)throw new AppError(data.error||'Could not load cashflow forecast.');
     (viewState(`fin:${a}:workspace:ui`,{}) as Record<string,any>).cashflowForecast=data.forecast;
     toast('60-day cashflow forecast updated.','success');
+    rerender();
+  },
+  'fin.openRaiseModal':el=>{
+    const a=el.dataset.agency||'';
+    const id=el.dataset.id||'';
+    const client=el.dataset.client||'Client';
+    const project=el.dataset.project||'Retainer';
+    const baseMinor=Number(el.dataset.base||0);
+    const baseInr=Math.round(baseMinor/100);
+    const org=getOrganizationBillingProfile(a,'Opositive');
+    const today=new Date().toISOString().slice(0,10);
+    const due=new Date(Date.now()+15*86400000).toISOString().slice(0,10);
+    openModal(()=>modalShell(`Generate & Raise Tax Invoice · ${client}`,html`
+      <form data-submit="fin.raiseInvoice" data-agency="${a}" data-id="${id}" class="stack" style="gap:10px">
+        <div class="alert alert-info small"><strong>Supplier Entity:</strong> ${org.legalName} · GSTIN: ${org.gstin} · Bank: ${org.bankName} (A/C ${org.accountNumber})</div>
+        <div class="small"><strong>Bill To:</strong> ${client} (${project}) · <strong>Taxable Retainer:</strong> ₹${baseInr.toLocaleString('en-IN')}</div>
+        <div class="grid-2">
+          <label>Invoice Number<input name="externalNo" required value="INV-${client.slice(0,2).toUpperCase()}-2026-12" /></label>
+          <label>GST Rate (bps, 1800 = 18%)<input name="gstBps" type="number" min="0" max="2800" value="1800" required /></label>
+          <label>Invoice Date<input name="invoiceOn" type="date" value="${today}" required /></label>
+          <label>Due Date<input name="dueOn" type="date" value="${due}" required /></label>
+        </div>
+        <p class="muted small">At 18% GST: Tax ₹${Math.round(baseInr*0.18).toLocaleString('en-IN')} · Gross Payable ₹${Math.round(baseInr*1.18).toLocaleString('en-IN')} · Expected TDS (10%) ₹${Math.round(baseInr*0.10).toLocaleString('en-IN')}.</p>
+        <div class="page-actions">
+          <button class="btn btn-primary btn-sm" type="submit">Generate PDF &amp; Raise Invoice →</button>
+          <button class="btn btn-sm" type="button" data-act="modal.close">Cancel</button>
+        </div>
+      </form>
+    `));
+  },
+  'fin.raiseInvoice':async el=>{
+    const form=el.closest('form') as HTMLFormElement;
+    const a=form.dataset.agency||'',invoiceId=form.dataset.id||'';
+    const fd=new FormData(form);
+    await submitting(form,async()=>{
+      const sess=currentSession();
+      const res=await fetch('/api/finance/raise-invoice',{
+        method:'POST',
+        headers:{'Content-Type':'application/json',...(sess?.accessToken?{Authorization:'Bearer '+sess.accessToken}:{})},
+        body:JSON.stringify({
+          agencyId:a,
+          invoiceId,
+          externalNo:String(fd.get('externalNo')||''),
+          gstBps:Number(fd.get('gstBps')||1800),
+          invoiceOn:String(fd.get('invoiceOn')||''),
+          dueOn:String(fd.get('dueOn')||''),
+        }),
+      });
+      const data=await res.json().catch(()=>({}));
+      if(!res.ok)throw new AppError(data.error||'Could not raise invoice.');
+      for(const pfx of [`fin:${a}`,`agency:${a}`,`portal:${a}`,`ops:${a}`,`am:${a}`])invalidate(pfx);
+      closeModal();
+      toast(`Raised invoice ${data.invoice?.external_no||''} — Client Portal & Leadership updated.`,'success');
+      rerender();
+    });
+  },
+  'fin.openPaymentModal':el=>{
+    const a=el.dataset.agency||'',id=el.dataset.id||'';
+    const client=el.dataset.client||'Client',invNo=el.dataset.invoice||'Invoice';
+    const outMinor=Number(el.dataset.out||0),baseMinor=Number(el.dataset.base||0);
+    const tdsSug=Math.round(baseMinor*0.10/100);
+    const cashSug=Math.max(0,Math.round(outMinor/100)-tdsSug);
+    const today=new Date().toISOString().slice(0,10);
+    openModal(()=>modalShell(`Record Payment · ${invNo} (${client})`,html`
+      <form data-submit="fin.recordPayment" data-agency="${a}" data-id="${id}" class="stack" style="gap:10px">
+        <label>UTR / Payment Reference<input name="reference" required value="UTR-${Date.now().toString().slice(-8)}" /></label>
+        <div class="grid-3">
+          <label>Payment Date<input name="paidOn" type="date" value="${today}" required /></label>
+          <label>Cash Received (₹)<input name="cashInr" type="number" min="0" value="${cashSug}" required /></label>
+          <label>TDS Deducted (₹)<input name="tdsInr" type="number" min="0" value="${tdsSug}" required /></label>
+        </div>
+        <div class="page-actions">
+          <button class="btn btn-primary btn-sm" type="submit">Verify &amp; Record Payment →</button>
+          <button class="btn btn-sm" type="button" data-act="modal.close">Cancel</button>
+        </div>
+      </form>
+    `));
+  },
+  'fin.recordPayment':async el=>{
+    const form=el.closest('form') as HTMLFormElement;
+    const a=form.dataset.agency||'',invoiceId=form.dataset.id||'';
+    const fd=new FormData(form);
+    await submitting(form,async()=>{
+      const sess=currentSession();
+      const res=await fetch('/api/finance/record-payment',{
+        method:'POST',
+        headers:{'Content-Type':'application/json',...(sess?.accessToken?{Authorization:'Bearer '+sess.accessToken}:{})},
+        body:JSON.stringify({
+          agencyId:a,
+          invoiceId,
+          reference:String(fd.get('reference')||''),
+          paidOn:String(fd.get('paidOn')||''),
+          cashInr:Number(fd.get('cashInr')||0),
+          tdsInr:Number(fd.get('tdsInr')||0),
+        }),
+      });
+      const data=await res.json().catch(()=>({}));
+      if(!res.ok)throw new AppError(data.error||'Could not record payment.');
+      for(const pfx of [`fin:${a}`,`agency:${a}`,`portal:${a}`,`ops:${a}`,`am:${a}`])invalidate(pfx);
+      closeModal();
+      toast('Payment recorded and reconciled across Finance & Leadership.','success');
+      rerender();
+    });
+  },
+  'growth.convertToTask':async el=>{
+    const a=el.dataset.agency||'',c=el.dataset.client||'',title=el.dataset.title||'',svc=el.dataset.service||'Growth';
+    const sess=currentSession();
+    const res=await fetch('/api/growth/convert-to-task',{
+      method:'POST',
+      headers:{'Content-Type':'application/json',...(sess?.accessToken?{Authorization:'Bearer '+sess.accessToken}:{})},
+      body:JSON.stringify({agencyId:a,clientId:c,title,service:svc}),
+    });
+    const data=await res.json().catch(()=>({}));
+    if(!res.ok)throw new AppError(data.error||'Could not create task.');
+    for(const pfx of [`agency:${a}`,`am:${a}`,`exec:${a}`,`ops:${a}`])invalidate(pfx);
+    toast(`Created actionable task: ${title}`,'success');
     rerender();
   },
   'acct.theme':()=>{

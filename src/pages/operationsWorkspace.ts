@@ -745,8 +745,28 @@ export function operationsWorkspacePage(opts: {
       }).length,
     }));
 
+    const unallocatedTasks = filteredTasks.filter((t) => t.details?.awaiting_allocation === true || (!t.assignee && !t.details?.assigned_owner && !isCompleted(t)));
     const page = html`<div class="page">
-      ${headerBlock('Workflow Monitor', 'Compact cross-department workflow stages and bottleneck intervention.')}
+      ${headerBlock('Work Allocation & Workflow Monitor', 'Allocate pending deliverables to departments and owners without duplicating tasks.')}
+      ${card(`Pending Work Allocation Queue (${unallocatedTasks.length})`, unallocatedTasks.length ? html`<div class="table-wrap"><table class="table">
+        <thead><tr><th>Client</th><th>Deliverable / Task</th><th>Service</th><th>Allocate Department, Owner &amp; Due Date</th></tr></thead>
+        <tbody>${unallocatedTasks.slice(0, 15).map((t) => html`<tr>
+          <td class="strong">${clientName(t.client_id)}</td>
+          <td><span class="strong">${t.title || t.name}</span>${t.details?.awaiting_allocation ? html`<span style="margin-left:6px">${badge('Awaiting Allocation', 'amber')}</span>` : ''}</td>
+          <td class="small">${t.details?.service || t.service || 'General'}</td>
+          <td><form data-submit="workflow.transition" data-agency="${agencyId}" data-project="${t.project_id}" data-id="${t.id}" data-action="allocate_task" class="page-actions" style="margin:0;flex-wrap:wrap;gap:6px">
+            <select name="department" required>
+              ${['Reddit & Content', 'SEO & GEO', 'Execution', 'Client Servicing', 'Quality Assurance'].map((dp) => html`<option value="${dp}" ${String(t.details?.department || '').includes(dp) ? 'selected' : ''}>${dp}</option>`)}
+            </select>
+            <select name="assigned_owner_name" required>
+              ${employees.map((e) => html`<option value="${e.name || e.full_name}" ${String(t.details?.assigned_owner_name || '') === (e.name || e.full_name) ? 'selected' : ''}>${e.name || e.full_name} (${e.designation || e.role || 'Team'})</option>`)}
+            </select>
+            <input type="date" name="due_on" value="${String(t.due_on || today).slice(0, 10)}" required />
+            <label class="small" style="display:flex;align-items:center;gap:4px"><input type="checkbox" name="client_approval_required" ${t.details?.client_approval_required !== false ? 'checked' : ''} /> Client Approval</label>
+            <button class="btn btn-sm btn-primary" type="submit">Allocate Task →</button>
+          </form></td>
+        </tr>`)}</tbody>
+      </table></div>` : alertBox('info', 'All current monthly deliverables are allocated to responsible team owners.'))}
       ${card('Configured Lifecycle Pipeline', html`<div class="kpi-strip">${stageCounts.map((st) => html`
         <div class="kpi-strip-item"><small>${st.label}</small><strong>${st.count}</strong></div>`)}</div>`)}
       ${card('Active Workflow Exceptions', filteredTasks.length ? html`<div class="table-wrap"><table class="table">
@@ -754,9 +774,9 @@ export function operationsWorkspacePage(opts: {
         <tbody>${filteredTasks.slice(0, 25).map((t) => html`<tr>
           <td class="strong">${t.title || t.name}</td>
           <td>${clientName(t.client_id)}</td>
-          <td>${t.department || t.team || 'General'}</td>
-          <td>${empName(t.assignee_id || t.owner_id)}</td>
-          <td>${badge(String(t.state || t.status || 'Open'), isCompleted(t) ? 'green' : isBlocked(t) ? 'red' : 'blue')}</td>
+          <td>${t.details?.department || t.department || t.team || 'General'}</td>
+          <td>${t.details?.assigned_owner_name || empName(t.assignee_id || t.owner_id)}</td>
+          <td>${badge(String(t.details?.stage || t.state || t.status || 'Open'), isCompleted(t) ? 'green' : isBlocked(t) ? 'red' : 'blue')}</td>
           <td>${fmtDate(t.due_on || t.due_date)}</td>
           <td><button class="btn btn-sm" data-act="ops.flagDiscrepancy" data-agency="${agencyId}" data-id="${t.id}" data-label="Delay flagged: ${t.title || 'Task'}">Flag Delay</button></td>
         </tr>`)}</tbody>

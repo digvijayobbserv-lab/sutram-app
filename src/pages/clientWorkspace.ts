@@ -77,17 +77,25 @@ async function loadClientWorkspace(agencyId: string, clientId: string, userId: s
     ).catch(() => []),
     new Promise<Row[]>((resolve) => setTimeout(() => resolve([]), 1300)),
   ]);
-  const [allProjects, allTasks, allReports, allContracts, allInvoices, allBalances, views] = await Promise.all([
-    projectsPromise, read('work', 'task').catch(() => []), read('work', 'report').catch(() => []), read('contracts').catch(() => []), read('invoices').catch(() => []), read('balances').catch(() => []), viewsPromise,
+  const [allProjects, allTasks, allDeps, allReports, allContracts, allInvoices, allBalances, views] = await Promise.all([
+    projectsPromise,
+    read('work', 'task').catch(() => []),
+    read('work', 'dependency').catch(() => []),
+    read('work', 'report').catch(() => []),
+    read('contracts').catch(() => []),
+    read('invoices').catch(() => []),
+    read('balances').catch(() => []),
+    viewsPromise,
   ]);
   const projects = allProjects.filter((p) => p.client_id === clientId);
   const pids = new Set(projects.map((p) => p.id));
   const tasks = allTasks.filter((t) => pids.has(t.project_id));
+  const dependencies = allDeps.filter((d) => pids.has(d.project_id));
   const contracts = allContracts.filter((c) => pids.has(c.project_id));
   const reports = allReports.filter((r) => pids.has(r.project_id) && r.state === 'published');
   const invoices = allInvoices.filter((i) => pids.has(i.project_id) && i.state !== 'draft');
   const balances = allBalances.filter((b) => pids.has(b.project_id) && invoices.some((i) => i.id === b.id));
-  return { projects, tasks, contracts, views, reports, invoices, balances, userId };
+  return { projects, tasks, dependencies, contracts, views, reports, invoices, balances, userId };
 }
 
 export function clientWorkspacePage(opts: {
@@ -117,7 +125,8 @@ export function clientWorkspacePage(opts: {
     };
   }
 
-  const { projects, tasks, contracts, views, reports, invoices, balances } = res.data as Awaited<ReturnType<typeof loadClientWorkspace>>;
+  const { projects, tasks, dependencies = [], contracts, views, reports, invoices, balances } = res.data as Awaited<ReturnType<typeof loadClientWorkspace>>;
+  const projectOf = (pid?: string) => projects.find((p) => p.id === pid)?.name || clientName;
   const primary = views[0];
   const v = primary?.view;
   const today = v?.today || new Date().toISOString().slice(0, 10);
@@ -322,9 +331,24 @@ export function clientWorkspacePage(opts: {
           <div class="kpi-strip-item"><small>Action Required</small><strong style="color:${pendingActions.length ? 'var(--red)' : 'inherit'}">${pendingActions.length}</strong><span>Pending client input</span></div>
           <div class="kpi-strip-item"><small>Completed</small><strong>${allDeps.length - pendingActions.length}</strong><span>Resolved items</span></div>
         </div>
-        ${card('Required Client Inputs & Dependencies', allDeps.length ? html`<div class="table-wrap"><table class="data-table">
-          <thead><tr><th>Action</th><th>Project</th><th>Due Date</th><th>Status</th></tr></thead>
-          <tbody>${allDeps.map((d) => html`<tr><td class="strong">${d.title}</td><td>${d.projectName}</td><td>${fmtDate(d.due)}</td><td>${d.state === 'approved' || d.state === 'complete' ? badge('Completed', 'green') : badge('Action Required', 'amber')}</td></tr>`)}</tbody>
+        ${card('Required Client Inputs & Dependencies', (dependencies.length || allDeps.length) ? html`<div class="table-wrap"><table class="data-table">
+          <thead><tr><th>Action Required</th><th>Project</th><th>Due Date</th><th>Status</th><th>Submit Input</th></tr></thead>
+          <tbody>${(dependencies.length ? dependencies : allDeps).map((d) => {
+            const done = d.state === 'approved' || d.state === 'complete';
+            const resp = d.details?.client_response;
+            return html`<tr>
+              <td><span class="strong">${d.title}</span>${resp ? html`<span class="muted small block">Submitted: ${resp.note || resp.file_name || resp.reference_url}</span>` : ''}</td>
+              <td>${projectOf(d.project_id) || d.projectName || 'Engagement'}</td>
+              <td>${fmtDate(d.due_on || d.due)}</td>
+              <td>${done ? badge('Completed', 'green') : badge('Action Required', 'amber')}</td>
+              <td>${done ? badge('Received', 'green') : html`<form data-submit="workflow.transition" data-agency="${agencyId}" data-project="${d.project_id}" data-id="${d.id}" data-action="submit_dependency_response" class="workspace-form" style="margin:0;min-width:220px">
+                <input name="response_note" required placeholder="Provide response / confirmation">
+                <input name="reference_url" placeholder="Link (optional)">
+                <input type="file" name="file" accept=".pdf,.doc,.docx,.png,.jpg">
+                <button class="btn btn-sm btn-primary" type="submit">Submit to Agency →</button>
+              </form>`}</td>
+            </tr>`;
+          })}</tbody>
         </table></div>` : empty("You're up to date", 'Your agency will notify you when an input is required.'))}
       </div>`,
     };
@@ -386,6 +410,19 @@ export function clientWorkspacePage(opts: {
           <tbody>${docs.map((doc) => html`<tr><td class="strong">${doc.name}</td><td>${badge(doc.category, 'gray')}</td><td>${fmtDate(doc.date)}</td>
             <td>${doc.fileId ? actionForm(doc.projectId, doc.category === 'Agreements & Scope' ? 'invoice' : 'evidence', 'Download', '', doc.fileId) : '—'}</td></tr>`)}</tbody>
         </table></div>` : empty('No shared documents yet', 'Approved reports, evidence and agreements will appear here.'))}
+        ${card('Engagement Reference Pack (Downloadable PDFs)', html`
+          <p class="muted small" style="margin-bottom:10px">Download structured engagement documents for review or offline archiving.</p>
+          <div class="page-actions" style="flex-wrap:wrap;gap:8px">
+            ${[
+              ['statement_of_work', 'Scope of Work (SOW)', 'pdf'],
+              ['client_agreement', 'Service Agreement', 'pdf'],
+              ['content_brief', 'Reddit & SEO Content Brief', 'pdf'],
+              ['performance_report', 'Monthly Performance Report', 'pdf'],
+              ['meeting_summary', 'Meeting Summary & Action Plan', 'pdf'],
+              ['quality_assessment', 'SEO/GEO Audit & QC Report', 'pdf'],
+            ].map(([tpl, lbl, fmt]) => html`<button class="btn btn-sm" type="button" data-act="doc.generate" data-agency="${agencyId}" data-client="${clientId}" data-cname="${clientName}" data-role="${role}" data-audience="client" data-tpl="${tpl}" data-fmt="${fmt}" data-title="${clientName} — ${lbl}">Download ${lbl}</button>`)}
+          </div>
+        `)}
       </div>`,
     };
   }

@@ -279,23 +279,50 @@ export function executionWorkspacePage(opts: {
           <tbody>${filtered.slice(0, 60).map((t) => {
             const d = (t.details || {}) as Record<string, any>;
             const stg = resolveStage(t);
-            const contentReq = d.content_required === true;
+            const taskMode = String(d.task_mode || '').toLowerCase();
+            const isStrategy = taskMode === 'strategy_prep' || (!taskMode && /strategy/i.test(t.title) && !d.strategy_submission);
+            const isBriefTask = taskMode === 'content_brief' || (!taskMode && /brief/i.test(String(d.workflow_stage || '')) && !d.brief_submitted);
+            const contentReq = d.content_required === true && !isBriefTask && !isStrategy;
             const canSubmitEvidence = !contentReq || ['ready_for_execution', 'execution_in_progress'].includes(stg);
+            const btnLbl = isStrategy ? 'Prepare Strategy' : isBriefTask ? 'Create Content Brief' : canSubmitEvidence ? 'Submit Evidence' : 'Manage';
             return html`<tr>
               <td><span class="strong">${clientOf(t.project_id)}</span><span class="muted small block">${d.service || 'General'} · ${d.deliverable_type || 'Deliverable'}</span></td>
               <td class="strong">${t.title}${d.revision_reason ? html`<span class="muted small block" style="color:var(--red)">Feedback: ${d.revision_reason}</span>` : ''}</td>
-              <td class="small">${contentReq ? badge(stg === 'ready_for_execution' ? 'Content Approved' : 'Content Required', stg === 'ready_for_execution' ? 'green' : 'amber') : badge('Execution-Only', 'gray')}</td>
+              <td class="small">${isStrategy ? badge('Strategy Prep', 'blue') : isBriefTask ? badge('Brief Creation', 'amber') : contentReq ? badge(stg === 'ready_for_execution' ? 'Content Approved' : 'Content Required', stg === 'ready_for_execution' ? 'green' : 'amber') : badge('Execution-Only', 'gray')}</td>
               <td style="white-space:nowrap">${fmtDate(t.due_on)}</td>
               <td>${statusBadge(t)}</td>
-              <td>${t.state !== 'approved' ? html`<details><summary class="btn btn-sm btn-primary" style="display:inline-flex;cursor:pointer">${canSubmitEvidence ? 'Submit Evidence' : 'Manage'}</summary>
-                <div style="margin-top:8px;min-width:260px">
+              <td>${t.state !== 'approved' ? html`<details><summary class="btn btn-sm btn-primary" style="display:inline-flex;cursor:pointer">${btnLbl}</summary>
+                <div style="margin-top:8px;min-width:300px;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--surface,#fff)">
                   ${['assigned', 'planned'].includes(stg) ? html`<button class="btn btn-sm" style="margin-bottom:8px" data-act="workflow.transition" data-agency="${agencyId}" data-project="${t.project_id}" data-id="${t.id}" data-action="start_work">Start Work</button>` : ''}
-                  ${canSubmitEvidence ? html`<form data-submit="workflow.transition" data-agency="${agencyId}" data-project="${t.project_id}" data-id="${t.id}" data-action="submit_evidence" class="workspace-form" style="margin:0">
-                    <label>Work Description<input name="work_description" required placeholder="Summary of work completed"></label>
-                    <label>URL / Reference (optional)<input name="publication_url" placeholder="https://... or internal ref"></label>
-                    <label>Evidence File (optional)<input type="file" name="file" accept=".pdf,.png,.jpg,.jpeg,.docx"></label>
-                    <label>Execution Notes<input name="execution_notes" placeholder="Notes for Lead QC"></label>
-                    <button class="btn btn-sm btn-primary" type="submit">Submit for Final QC →</button>
+                  ${isStrategy ? html`<form data-submit="workflow.transition" data-agency="${agencyId}" data-project="${t.project_id}" data-id="${t.id}" data-action="submit_strategy" class="workspace-form" style="margin:0">
+                    <label>Relevant Communities<input name="communities" required placeholder="e.g., r/IndiaInvestments, r/CreditCardsIndia, r/PersonalFinanceIndia"></label>
+                    <label>Topic &amp; Opportunity Mapping<input name="topic_mapping" required placeholder="High-intent investor queries & comparison gaps"></label>
+                    <label>Audience Intent<input name="audience_intent" required placeholder="Salaried professionals comparing zero-fee instruments"></label>
+                    <label>Recommended Content Formats<input name="recommended_formats" required placeholder="Educational breakdown threads, peer Q&amp;A comments"></label>
+                    <label>Strategic Rationale<textarea name="strategic_rationale" rows="2" required placeholder="Why these communities & formats convert without self-promotion"></textarea></label>
+                    <label>Quality &amp; Compliance Requirements<input name="compliance_requirements" required placeholder="SEBI/RBI compliant neutral framing; zero fabricated claims"></label>
+                    <label>Strategy Attachment (optional)<input type="file" name="file" accept=".pdf,.doc,.docx"></label>
+                    <button class="btn btn-sm btn-primary" type="submit">Submit Strategy for QC →</button>
+                  </form>`
+                  : isBriefTask ? html`<form data-submit="workflow.transition" data-agency="${agencyId}" data-project="${t.project_id}" data-id="${t.id}" data-action="submit_brief" class="workspace-form" style="margin:0">
+                    <label>Topic<input name="topic" required value="${d.brief?.topic || t.title}"></label>
+                    <label>Objective<input name="objective" required placeholder="Educate retail investors transparently"></label>
+                    <label>Target Audience<input name="target_audience" required placeholder="Salaried professionals aged 24–40"></label>
+                    <label>Recommended Community<input name="recommended_community" required placeholder="r/IndiaInvestments / r/PersonalFinanceIndia"></label>
+                    <label>Search Intent<input name="search_intent" required placeholder="Informational + Comparison"></label>
+                    <label>Word Count<input name="word_count" required value="${d.brief?.word_count || '300–450 words'}"></label>
+                    <label>Key Discussion Points<textarea name="key_points" rows="2" required placeholder="Risk-adjusted comparisons, fee structure, disclosure rules"></textarea></label>
+                    <label>Brand Guidelines<input name="brand_guidelines" required placeholder="Objective, zero jargon, RBI-safe phrasing"></label>
+                    <label>Reference Links<input name="reference_links" placeholder="https://..."></label>
+                    <label>Submission Deadline<input type="date" name="deadline" value="${String(t.due_on || today).slice(0, 10)}" required></label>
+                    <button class="btn btn-sm btn-primary" type="submit">Submit Brief &amp; Activate Content Task →</button>
+                  </form>`
+                  : canSubmitEvidence ? html`<form data-submit="workflow.transition" data-agency="${agencyId}" data-project="${t.project_id}" data-id="${t.id}" data-action="submit_evidence" class="workspace-form" style="margin:0">
+                    <label>Work Description / Findings<textarea name="work_description" rows="2" required placeholder="Summary of audit/execution completed"></textarea></label>
+                    <label>Supporting / Publication URL<input name="publication_url" placeholder="https://... or internal ref"></label>
+                    <label>Upload Audit / Spreadsheet / Screenshot<input type="file" name="file" accept=".pdf,.csv,.xlsx,.png,.jpg,.jpeg,.docx"></label>
+                    <label>Performance Evidence &amp; Notes<input name="execution_notes" placeholder="Indexation, SERP/AI citation metrics or QC notes"></label>
+                    <button class="btn btn-sm btn-primary" type="submit">Submit Evidence &amp; Run AI QC →</button>
                   </form>` : html`<p class="muted small">Waiting on Content / Approval pipeline (${stageLabel(stg)}).</p>`}
                 </div>
               </details>` : badge('Released', 'green')}</td>
@@ -394,10 +421,11 @@ export function executionWorkspacePage(opts: {
                 <td><span class="strong">${clientOf(t.project_id)}</span><span class="muted small block">${d.service || 'Service'} · v${d.current_version || 1}</span></td>
                 <td><span class="strong">${t.title}</span><span class="muted small block">${String(d.submitted_content || '').slice(0, 160)}…</span></td>
                 <td class="small">${ai ? html`${badge(`${(ai.passed || []).length} Pass`, 'green')} ${(ai.failed || []).length ? badge(`${ai.failed.length} Fix`, 'red') : ''}` : badge('Manual QC', 'gray')}</td>
-                <td><form data-submit="workflow.transition" data-agency="${agencyId}" data-project="${t.project_id}" data-id="${t.id}" class="page-actions" style="margin:0">
-                  <input name="comment" placeholder="QC feedback / notes" style="min-width:160px">
+                <td><form data-submit="workflow.transition" data-agency="${agencyId}" data-project="${t.project_id}" data-id="${t.id}" class="page-actions" style="margin:0;flex-wrap:wrap;gap:4px">
+                  <input name="comment" placeholder="QC feedback / revision notes" style="min-width:160px">
                   <button class="btn btn-sm btn-primary" type="submit" name="action" value="exec_qc_approve">Approve QC → AM</button>
-                  <button class="btn btn-sm" type="submit" name="action" value="exec_qc_rework">Request Changes</button>
+                  <button class="btn btn-sm" type="submit" name="action" value="exec_qc_rework">Request Revision</button>
+                  <button class="btn btn-sm" type="submit" name="action" value="exec_qc_rework" onclick="const inp=this.form.querySelector('input[name=comment]');if(!inp.value.trim())inp.value='Rejected in Quality Centre: missing brief requirements.';">Reject</button>
                 </form></td>
               </tr>`;
             })}
@@ -425,10 +453,11 @@ export function executionWorkspacePage(opts: {
                   </div>` : ''}
                 </td>
                 <td class="small">${ev.submitted_by || 'Execution'} · ${fmtDate(String(ev.executed_on || '').slice(0, 10))}</td>
-                <td><form data-submit="workflow.transition" data-agency="${agencyId}" data-project="${t.project_id}" data-id="${t.id}" class="page-actions" style="margin:0">
-                  <input name="comment" placeholder="Verification notes" style="min-width:150px">
-                  <button class="btn btn-sm btn-primary" type="submit" name="action" value="verify_evidence">Verify → AM Release</button>
-                  <button class="btn btn-sm" type="submit" name="action" value="reject_evidence">Reject</button>
+                <td><form data-submit="workflow.transition" data-agency="${agencyId}" data-project="${t.project_id}" data-id="${t.id}" class="page-actions" style="margin:0;flex-wrap:wrap;gap:4px">
+                  <input name="comment" placeholder="Verification / rejection notes" style="min-width:150px">
+                  <button class="btn btn-sm btn-primary" type="submit" name="action" value="verify_evidence">Approve → AM Release</button>
+                  <button class="btn btn-sm" type="submit" name="action" value="reject_evidence">Request Revision</button>
+                  <button class="btn btn-sm" type="submit" name="action" value="reject_evidence" onclick="const inp=this.form.querySelector('input[name=comment]');if(!inp.value.trim())inp.value='Rejected: incomplete or unverified audit evidence.';">Reject</button>
                 </form></td>
               </tr>`;
             })}

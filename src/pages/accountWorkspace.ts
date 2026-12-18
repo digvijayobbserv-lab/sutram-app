@@ -406,7 +406,20 @@ export function accountWorkspacePage(opts: {
             const needClient = d.client_approval_required !== false;
             return html`<tr>
               <td><span class="strong">${clientNameOf(t.project_id)}</span><span class="muted small block">${d.service || 'Service'}</span></td>
-              <td><span class="strong">${t.title}</span><span class="muted small block">${String(d.submitted_content || '').slice(0, 140)}…</span>${d.human_qc?.notes ? html`<span class="muted small block">QC: ${d.human_qc.notes}</span>` : ''}</td>
+              <td><span class="strong">${t.title}</span><span class="muted small block">${String(d.submitted_content || '').slice(0, 140)}…</span>
+                ${d.report_payload ? html`<details style="margin-top:6px"><summary class="small" style="cursor:pointer;color:var(--red)">View 7-Section Monthly Performance Report</summary>
+                  <div class="small" style="margin-top:6px;padding:8px;border:1px solid var(--border);border-radius:6px">
+                    <div><strong>Objectives:</strong> ${d.report_payload.objectives || '—'}</div>
+                    <div><strong>Completed:</strong> ${d.report_payload.work_completed || '—'}</div>
+                    <div><strong>Metrics:</strong> ${d.report_payload.metrics || '—'}</div>
+                    <div><strong>Observations:</strong> ${d.report_payload.observations || '—'}</div>
+                    <div><strong>Dependencies:</strong> ${d.report_payload.dependencies || '—'}</div>
+                    <div><strong>Next Actions:</strong> ${d.report_payload.upcoming_actions || '—'}</div>
+                    <div><strong>Growth:</strong> ${d.report_payload.growth_opportunities || '—'}</div>
+                  </div>
+                </details>` : ''}
+                ${d.human_qc?.notes ? html`<span class="muted small block">${badge('Internal AI/QC Note (Private)', 'gray')} ${d.human_qc.notes}</span>` : ''}
+              </td>
               <td>${badge(`v${d.current_version || 1}`, 'sky')} ${d.qc_auto_advanced ? html`<button type="button" class="badge badge-green" style="border:0;cursor:pointer;margin-left:4px" data-act="workflow.openQcReport" data-agency="${agencyId}" data-id="${t.id}">Auto-Verified by AI · ${d.qc_score || 90}%</button>` : ''}</td>
               <td><form data-submit="workflow.transition" data-agency="${agencyId}" data-project="${t.project_id}" data-id="${t.id}" class="page-actions" style="margin:0">
                 <input name="comment" placeholder="AM review note" style="min-width:140px">
@@ -591,7 +604,11 @@ export function accountWorkspacePage(opts: {
         ${clients.length ? card('Pro Cross-Sell Playbook Generator', html`<div class="page-actions">${clients.map((c) => html`<button class="btn btn-sm" type="button" data-act="growth.crossSellPitch" data-agency="${agencyId}" data-client="${c.id}">Cross-Sell Pitch: ${c.name}</button>`)}</div>`) : ''}
         ${scanned.length ? card(`Detected White-Space Opportunities (${scanned.length})`, html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Client</th><th>Missing Service</th><th>Evidence &amp; Rationale</th><th>Actions</th></tr></thead><tbody>
           ${scanned.map((o: any, idx: number) => html`<tr><td class="strong">${o.clientName}</td><td>${badge(o.targetService, 'blue')}</td><td class="small">${o.rationale}</td>
-            <td><div class="page-actions"><button class="btn btn-sm" type="button" data-act="growth.crossSellPitch" data-agency="${agencyId}" data-client="${o.clientId || ''}">Cross-Sell Pitch</button><button class="btn btn-sm btn-primary" type="button" data-act="growth.generateDeck" data-agency="${agencyId}" data-idx="${idx}" data-scope="am">16:9 Deck</button></div></td></tr>`)}
+            <td><div class="page-actions" style="flex-wrap:wrap;gap:4px">
+              <button class="btn btn-sm" type="button" data-act="growth.crossSellPitch" data-agency="${agencyId}" data-client="${o.clientId || ''}">Cross-Sell Pitch</button>
+              <button class="btn btn-sm" type="button" data-act="growth.convertToTask" data-agency="${agencyId}" data-client="${o.clientId || ''}" data-title="Expansion Kickoff: ${o.targetService} for ${o.clientName}" data-service="${o.targetService}">Convert → Task</button>
+              <button class="btn btn-sm btn-primary" type="button" data-act="growth.generateDeck" data-agency="${agencyId}" data-idx="${idx}" data-scope="am">16:9 Deck</button>
+            </div></td></tr>`)}
         </tbody></table></div>`) : ''}
         ${card('Opportunity Portfolio', allGrowth.length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Client</th><th>Service</th><th>Evidence</th><th style="text-align:right">Est. Monthly Value</th><th>Stage</th></tr></thead><tbody>
           ${allGrowth.map((g) => html`<tr><td class="strong">${g.clientName}</td><td>${g.target_service}</td><td class="small">${g.finding}</td><td style="text-align:right">${fmtMoney(g.currency, g.monthly_increment_minor)}</td><td>${badge(growthStages[Math.max(0, ['identified', 'review', 'ready', 'pitched', 'negotiation', 'won', 'lost', 'hold'].indexOf(g.state))] || g.state, g.state === 'won' ? 'green' : 'blue')}</td></tr>`)}

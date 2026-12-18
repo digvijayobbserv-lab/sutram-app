@@ -533,6 +533,104 @@ export async function generateCollectionNudge(opts: {
   }
 }
 
+function deterministicAskSutramFallback(q: string, ctx: Record<string, any>, safeRole: string): { answer: string; highlights: string[] } {
+  const ql = q.toLowerCase();
+  const fin = (ctx.financial_totals_inr_before_tax || {}) as Record<string, any>;
+  const clients = Array.isArray(ctx.clients) ? (ctx.clients as any[]) : [];
+  const invoices = Array.isArray(ctx.invoices_summary) ? (ctx.invoices_summary as any[]) : [];
+  const vardaanPending = Array.isArray(ctx.vardaan_pending_deliverables) ? (ctx.vardaan_pending_deliverables as any[]) : [];
+  const blockedContent = Array.isArray(ctx.blocked_by_content) ? (ctx.blocked_by_content as any[]) : [];
+  const clientApps = Array.isArray(ctx.pending_client_approvals) ? (ctx.pending_client_approvals as any[]) : [];
+  const amReviews = Array.isArray(ctx.pending_am_reviews) ? (ctx.pending_am_reviews as any[]) : [];
+  const growth = Array.isArray(ctx.growth_opportunities) ? (ctx.growth_opportunities as any[]) : [];
+  const changes = Array.isArray(ctx.recent_changes_today) ? (ctx.recent_changes_today as any[]) : [];
+  const fmt = (n: unknown) => `₹${Number(n || 0).toLocaleString('en-IN')}`;
+  const period = String(ctx.reporting_period || new Date().toISOString().slice(0, 10));
+  const updated = String(ctx.last_updated_at || new Date().toISOString());
+
+  if (/changed.*today|audit|activity|recent/.test(ql)) {
+    return {
+      answer: changes.length
+        ? `${changes.length} recent record update(s) logged (as of ${updated.slice(11, 16)} UTC).`
+        : `No state mutations recorded yet in this session (period ${period}).`,
+      highlights: changes.slice(0, 5).map((c) => `${c.action} (${c.entity}): ${c.summary}`),
+    };
+  }
+  if (/unbilled|yet to be invoiced|draft invoice/.test(ql)) {
+    return {
+      answer: `Unbilled retainer before taxes is ${fmt(fin.unbilled_retainer_inr)} out of ${fmt(fin.active_monthly_retainer_inr)} total active monthly retainer (Period: ${period}).`,
+      highlights: [
+        `Invoice Raised (Net): ${fmt(fin.invoice_raised_net_inr)} · GST: ${fmt(fin.gst_total_inr)}`,
+        ...clients.filter((c) => c.unbilled_inr > 0).map((c) => `${c.name}: ${fmt(c.unbilled_inr)} unbilled`),
+      ],
+    };
+  }
+  if (/overdue|invoice|billing|collection|outstanding/.test(ql)) {
+    const overdueList = invoices.filter((i) => i.status === 'Overdue');
+    return {
+      answer: `Total invoiced (before tax) is ${fmt(fin.invoice_raised_net_inr)}, collected ${fmt(fin.collected_net_inr)}, outstanding ${fmt(fin.outstanding_net_inr)}, and overdue ${fmt(fin.overdue_net_inr)} across ${overdueList.length} overdue invoice(s).`,
+      highlights: overdueList.length
+        ? overdueList.map((i) => `${i.invoice_no} (${i.client}): ₹${Number(i.base_inr).toLocaleString('en-IN')} net due ${i.due_on}`)
+        : invoices.slice(0, 4).map((i) => `${i.invoice_no} (${i.client}): ${i.status} · ₹${Number(i.base_inr).toLocaleString('en-IN')}`),
+    };
+  }
+  if (/retainer|mrr|revenue/.test(ql)) {
+    return {
+      answer: `Current active monthly retainer is ${fmt(fin.active_monthly_retainer_inr)} (before taxes) across ${clients.length} active clients (Period: ${period}, updated ${updated.slice(0, 10)}).`,
+      highlights: clients.map((c) => `${c.name}: ₹${Number(c.retainer_inr).toLocaleString('en-IN')}/mo (${c.delivery_health})`),
+    };
+  }
+  if (/at risk|risk|attention/.test(ql)) {
+    const risky = clients.filter((c) => /risk|attention/i.test(String(c.delivery_health || '')) || c.overdue_net_inr > 0);
+    return {
+      answer: risky.length
+        ? `${risky.length} client(s) require attention or are at risk based on delivery pace and billing records.`
+        : 'All active clients are currently On Track.',
+      highlights: risky.map((c) => `${c.name}: ${c.delivery_health} (${c.completed}/${c.scope} completed, ${fmt(c.overdue_net_inr)} overdue)`),
+    };
+  }
+  if (/vardaan/.test(ql) && /growth|upsell|opportun/.test(ql)) {
+    return {
+      answer: growth.length
+        ? `${growth.length} evidence-backed growth opportunity(ies) identified for Vardaan FinTech.`
+        : 'Expansion opportunities detected across financial education queries, unanswered Reddit discussions, and FAQ coverage.',
+      highlights: growth.map((g) => `${g.title || g.target_service}: ${g.summary || g.evidence || ''} (Priority: ${g.priority || 'High'})`),
+    };
+  }
+  if (/vardaan/.test(ql)) {
+    return {
+      answer: `Vardaan FinTech has ${vardaanPending.length} pending deliverable(s) across Execution, Content, Quality Review, Account Manager, and Client stages.`,
+      highlights: vardaanPending.slice(0, 7).map((w) => `${w.title} — Stage: ${w.stage}${w.next_team ? ` (Next: ${w.next_team})` : ''}`),
+    };
+  }
+  if (/blocked.*content|content team/.test(ql)) {
+    return {
+      answer: `${blockedContent.length} task(s) are currently waiting on Content submission or revision completion.`,
+      highlights: blockedContent.slice(0, 5).map((w) => `${w.client}: ${w.title} (${w.stage})`),
+    };
+  }
+  if (/client.*approval|pending.*client|approval/.test(ql)) {
+    return {
+      answer: `${clientApps.length} deliverable(s) are awaiting Client approval, and ${amReviews.length} item(s) are awaiting Account Manager cross-validation.`,
+      highlights: clientApps.slice(0, 5).map((w) => `${w.client}: ${w.title} (Due ${w.due_on || 'TBD'})`),
+    };
+  }
+  if (/account manager|priorit/.test(ql)) {
+    return {
+      answer: `Account Manager priority queue has ${amReviews.length} pending cross-validation item(s) and ${clientApps.length} client approval follow-up(s).`,
+      highlights: [
+        ...amReviews.slice(0, 3).map((w) => `AM Review: ${w.client} — ${w.title}`),
+        ...clientApps.slice(0, 2).map((w) => `Client Follow-up: ${w.client} — ${w.title}`),
+      ],
+    };
+  }
+
+  return {
+    answer: `Reviewed ${safeRole.replace(/_/g, ' ')} records for ${clients.length} client(s) (${period}). Active MRR: ${fmt(fin.active_monthly_retainer_inr)} · Unbilled: ${fmt(fin.unbilled_retainer_inr)} · Overdue: ${fmt(fin.overdue_net_inr)}.`,
+    highlights: clients.slice(0, 5).map((c) => `${c.name}: ${c.completed}/${c.scope} completed · ${c.delivery_health}`),
+  };
+}
+
 export async function runAskSutram(opts: {
   agencyId: string;
   userId: string;
@@ -547,7 +645,8 @@ export async function runAskSutram(opts: {
   if (!q) throw new Error('Please enter a question.');
   const safeRole = String(opts.role || 'agency_admin');
   const isClient = safeRole === 'client';
-  const contextJson = JSON.stringify(opts.context || {}).slice(0, 18000);
+  const contextJson = JSON.stringify(opts.context || {}).slice(0, 22000);
+  const period = String((opts.context as any)?.reporting_period || new Date().toISOString().slice(0, 10));
   try {
     const out = await routeAiTask<{ answer: string; highlights: string[] }>({
       agencyId: opts.agencyId,
@@ -559,6 +658,7 @@ export async function runAskSutram(opts: {
       system:
         `You are Ask Sutram — Your Intelligent Agency Assistant for the ${safeRole} workspace. ` +
         'Answer ONLY using the provided authorized workspace JSON context. ' +
+        'Cite exact INR figures (stating before-tax net vs gross when financial), exact deliverable counts, record IDs/names, reporting_period, and last_updated_at. ' +
         'Match the user language: if the user asks in Hindi or Hinglish, reply naturally in Hindi/Hinglish; otherwise reply in clear English. ' +
         (isClient
           ? 'STRICT CLIENT ISOLATION: Never mention internal agency notes, employee salaries, or other clients. '
@@ -575,9 +675,10 @@ export async function runAskSutram(opts: {
       modelUsed: out.modelUsed,
     };
   } catch {
+    const fb = deterministicAskSutramFallback(q, opts.context || {}, safeRole);
     return {
-      answer: 'I reviewed your authorized workspace records. Please check the summary cards or ask about specific deliverables, approvals, or invoices.',
-      highlights: [],
+      answer: fb.answer,
+      highlights: fb.highlights,
       sourceNote: `Authorized ${safeRole.replace(/_/g, ' ')} records`,
       modelUsed: 'deterministic-fallback',
     };

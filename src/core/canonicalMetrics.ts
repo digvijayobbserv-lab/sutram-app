@@ -58,10 +58,13 @@ export interface CanonicalFinanceMetrics {
   invoicedGstMinor: number;
   invoicedGrossMinor: number;
   expectedTdsMinor: number;
+  collectedBaseMinor: number;
   collectedCashMinor: number;
   collectedTdsMinor: number;
   collectedTotalMinor: number;
+  outstandingBaseMinor: number;
   outstandingMinor: number;
+  overdueBaseMinor: number;
   overdueMinor: number;
   unbilledMinor: number;
 }
@@ -358,9 +361,12 @@ export function computeCanonicalFinance(opts: {
   let invoicedGstMinor = 0;
   let invoicedGrossMinor = 0;
   let expectedTdsMinor = 0;
+  let collectedBaseMinor = 0;
   let collectedCashMinor = 0;
   let collectedTdsMinor = 0;
+  let outstandingBaseMinor = 0;
   let outstandingMinor = 0;
+  let overdueBaseMinor = 0;
   let overdueMinor = 0;
 
   for (const inv of invoices) {
@@ -390,10 +396,18 @@ export function computeCanonicalFinance(opts: {
       out = Math.max(0, gross - (recCash + recTds));
     }
 
+    const totalRec = recCash + recTds;
+    const paidRatio = gross > 0 ? Math.min(1, totalRec / gross) : 0;
+    const colBase = out === 0 ? base : Math.round(base * paidRatio);
+    const outBase = Math.max(0, base - colBase);
+
+    collectedBaseMinor += colBase;
     collectedCashMinor += recCash;
     collectedTdsMinor += recTds;
+    outstandingBaseMinor += outBase;
     outstandingMinor += out;
     if (out > 0 && inv.due_on && String(inv.due_on).slice(0, 10) < today) {
+      overdueBaseMinor += outBase;
       overdueMinor += out;
     }
   }
@@ -407,10 +421,13 @@ export function computeCanonicalFinance(opts: {
     invoicedGstMinor,
     invoicedGrossMinor,
     expectedTdsMinor,
+    collectedBaseMinor,
     collectedCashMinor,
     collectedTdsMinor,
     collectedTotalMinor: collectedCashMinor + collectedTdsMinor,
+    outstandingBaseMinor,
     outstandingMinor,
+    overdueBaseMinor,
     overdueMinor,
     unbilledMinor: Math.max(0, expectedBillingMinor - invoicedBaseMinor),
   };
