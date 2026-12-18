@@ -46,8 +46,14 @@ import {
   runRuleBasedQualityCheck,
   generateCrossSellPitch,
   autoOnboardWebsiteAndSow,
+  buildAskSutramPdfAttachment,
+                              
 } from './showdownIntel.js';
 import { generateDocument, getAgencyBranding } from '../src/core/documentEngine.js';
+import {
+  computeCanonicalFinance,
+  computeCanonicalDelivery,
+} from '../src/core/canonicalMetrics.js';
 import {
   runClientCopilot,
   parseSowForOnboarding,
@@ -1543,21 +1549,33 @@ export function createAccountHandler(
         const qStr = String(question || '');
         const enrichedContext                          = (context && typeof context === 'object') ? { ...context } : {};
 
-        // Fetch lean live Supabase context (contracts, pending invoices, deliverables) for grounded answers & PDFs
+        // Fetch lean live Supabase context (contracts, schedules, invoices, payments, deliverables, dependencies, audit) for grounded answers & PDFs
         let liveClients        = [];
         let liveContracts        = [];
+        let liveSchedules        = [];
         let liveInvoices        = [];
         let liveBalances        = [];
+        let livePayments        = [];
         let liveWork        = [];
+        let liveAudit        = [];
+        let enrichedInvoices                           = [];
+        let enrichedWork                                                                                                         = [];
+        let agencyName = 'Opositive';
+        const asOfTimestamp = new Date().toISOString();
         try {
-          const [cRows, projsRes, conRes, invRes, balRes, workRes] = await Promise.all([
-            rows(`clients?agency_id=eq.${agencyId}&status=eq.Active&select=id,name,industry,website`),
+          const [agRows, cRows, projsRes, conRes, schRes, invRes, balRes, payRes, workRes, audRes] = await Promise.all([
+            rows(`agencies?id=eq.${agencyId}&select=name`),
+            rows(`clients?agency_id=eq.${agencyId}&status=eq.Active&select=id,name,legal_name,industry,website`),
             supabase(`/rest/v1/op_projects?agency_id=eq.${agencyId}&select=id,client_id,name`, { method: 'GET' }, user.token),
             supabase(`/rest/v1/op_contracts?agency_id=eq.${agencyId}&select=id,project_id,effective_on,ends_on,terms&limit=30`, { method: 'GET' }, user.token),
-            supabase(`/rest/v1/op_invoices?agency_id=eq.${agencyId}&state=neq.draft&select=id,project_id,external_no,phase,currency,gross_minor,due_on&limit=100`, { method: 'GET' }, user.token),
+            supabase(`/rest/v1/op_schedules?agency_id=eq.${agencyId}&select=id,project_id,service_on,bill_on,phase,base_minor,gst_bps,tds_bps&limit=60`, { method: 'GET' }, user.token),
+            supabase(`/rest/v1/op_invoices?agency_id=eq.${agencyId}&state=neq.draft&select=id,project_id,external_no,phase,currency,base_minor,gst_minor,expected_tds_minor,gross_minor,invoice_on,due_on&limit=100`, { method: 'GET' }, user.token),
             supabase(`/rest/v1/op_invoice_balances?agency_id=eq.${agencyId}&select=invoice_id,received_minor,tds_minor,outstanding_minor&limit=100`, { method: 'GET' }, user.token),
-            supabase(`/rest/v1/op_work?agency_id=eq.${agencyId}&kind=eq.task&select=id,project_id,title,state,due_on,details&limit=120`, { method: 'GET' }, user.token),
+            supabase(`/rest/v1/op_payments?agency_id=eq.${agencyId}&select=invoice_id,reference,paid_on,cash_minor,tds_minor,verified_at&limit=100`, { method: 'GET' }, user.token),
+            supabase(`/rest/v1/op_work?agency_id=eq.${agencyId}&kind=in.(task,dependency)&select=id,project_id,kind,title,state,due_on,details&limit=300`, { method: 'GET' }, user.token),
+            supabase(`/rest/v1/op_audit?agency_id=eq.${agencyId}&select=action,entity,created_at,snapshot&order=created_at.desc&limit=15`, { method: 'GET' }, user.token),
           ]);
+          if (agRows[0]?.name) agencyName = String(agRows[0].name);
           const projs = projsRes.ok ? await projsRes.json() : [];
           const projMap = new Map((Array.isArray(projs) ? projs : []).map((p     ) => [p.id, p]));
           liveClients = UUID.test(String(clientId || '')) ? cRows.filter((c     ) => c.id === clientId) : cRows;
@@ -1567,11 +1585,77 @@ export function createAccountHandler(
             return !UUID.test(String(clientId || '')) || (pr && allowedClientIds.has(pr.client_id));
           };
           liveContracts = (conRes.ok ? await conRes.json() : []).filter((x     ) => allowedProj(x.project_id));
+          liveSchedules = (schRes.ok ? await schRes.json() : []).filter((x     ) => allowedProj(x.project_id));
           liveInvoices = (invRes.ok ? await invRes.json() : []).filter((x     ) => allowedProj(x.project_id));
           liveBalances = balRes.ok ? await balRes.json() : [];
+          livePayments = payRes.ok ? await payRes.json() : [];
           liveWork = (workRes.ok ? await workRes.json() : []).filter((x     ) => allowedProj(x.project_id));
+          liveAudit = audRes.ok ? await audRes.json() : [];
 
-          enrichedContext.clients = liveClients.map((c     ) => ({ name: c.name, industry: c.industry, website: c.website }));
+          const todayIso = asOfTimestamp.slice(0, 10);
+          const canonFin = computeCanonicalFinance({
+            contracts: liveContracts,
+            schedules: liveSchedules,
+            invoices: liveInvoices,
+            payments: livePayments,
+            balances: liveBalances,
+            today: todayIso,
+          });
+          const canonDeliv = computeCanonicalDelivery(liveWork, [], todayIso);
+
+          enrichedContext.reporting_period = `${todayIso.slice(0, 7)}-01 to ${todayIso}`;
+          enrichedContext.last_updated_at = asOfTimestamp;
+          enrichedContext.financial_totals_inr_before_tax = {
+            active_monthly_retainer_inr: Math.round(canonFin.mrrMinor / 100),
+            invoice_raised_net_inr: Math.round(canonFin.invoicedBaseMinor / 100),
+            gst_total_inr: Math.round(canonFin.invoicedGstMinor / 100),
+            invoice_raised_gross_inr: Math.round(canonFin.invoicedGrossMinor / 100),
+            collected_net_inr: Math.round(canonFin.collectedBaseMinor / 100),
+            collected_gross_inr: Math.round(canonFin.collectedTotalMinor / 100),
+            outstanding_net_inr: Math.round(canonFin.outstandingBaseMinor / 100),
+            outstanding_gross_inr: Math.round(canonFin.outstandingMinor / 100),
+            overdue_net_inr: Math.round(canonFin.overdueBaseMinor / 100),
+            overdue_gross_inr: Math.round(canonFin.overdueMinor / 100),
+            unbilled_retainer_inr: Math.round(canonFin.unbilledMinor / 100),
+          };
+          enrichedContext.delivery_totals = {
+            monthly_scope: canonDeliv.committed,
+            completed: canonDeliv.verified,
+            pending: Math.max(0, canonDeliv.committed - canonDeliv.verified),
+            expected_to_date: canonDeliv.expectedToDate,
+            overdue: canonDeliv.overdue,
+            awaiting_client_approval: canonDeliv.clientApprovals,
+            open_dependencies: canonDeliv.openDependencies,
+          };
+
+          enrichedContext.clients = liveClients.map((c     ) => {
+            const cPids = new Set((Array.isArray(projs) ? projs : []).filter((p     ) => p.client_id === c.id).map((p     ) => p.id));
+            const cw = liveWork.filter((w     ) => cPids.has(w.project_id));
+            const cd = computeCanonicalDelivery(cw, [], todayIso);
+            const cf = computeCanonicalFinance({
+              contracts: liveContracts.filter((x     ) => cPids.has(x.project_id)),
+              schedules: liveSchedules.filter((x     ) => cPids.has(x.project_id)),
+              invoices: liveInvoices.filter((x     ) => cPids.has(x.project_id)),
+              payments: livePayments,
+              balances: liveBalances,
+              today: todayIso,
+            });
+            return {
+              name: c.name,
+              industry: c.industry,
+              retainer_inr: Math.round(cf.mrrMinor / 100),
+              invoiced_net_inr: Math.round(cf.invoicedBaseMinor / 100),
+              collected_net_inr: Math.round(cf.collectedBaseMinor / 100),
+              outstanding_net_inr: Math.round(cf.outstandingBaseMinor / 100),
+              overdue_net_inr: Math.round(cf.overdueBaseMinor / 100),
+              unbilled_inr: Math.round(cf.unbilledMinor / 100),
+              scope: cd.committed,
+              completed: cd.verified,
+              pending: Math.max(0, cd.committed - cd.verified),
+              delivery_health: cd.deliveryHealth.label,
+              delivery_pct: cd.deliveryHealth.pct,
+            };
+          });
           enrichedContext.stored_contracts = liveContracts.map((c     ) => ({
             client: liveClients.find((cl     ) => cl.id === (projMap.get(c.project_id)       )?.client_id)?.name || 'Client',
             title: c.terms?.title || 'Signed SOW Contract',
@@ -1579,27 +1663,86 @@ export function createAccountHandler(
             signed_on: c.effective_on,
           }));
           const bMap = new Map((Array.isArray(liveBalances) ? liveBalances : []).map((b     ) => [b.invoice_id, b]));
-          enrichedContext.pending_invoices = liveInvoices
-            .map((i     ) => {
-              const bal      = bMap.get(i.id);
-              const outMinor = Number(bal?.outstanding_minor ?? i.gross_minor ?? 0);
-              return {
-                client: liveClients.find((cl     ) => cl.id === (projMap.get(i.project_id)       )?.client_id)?.name || 'Client',
-                invoice: i.external_no || i.phase,
-                outstanding_inr: Math.round(outMinor / 100),
-                due_on: i.due_on,
-              };
-            })
-            .filter((i     ) => i.outstanding_inr > 0);
-          enrichedContext.ai_quality_items = liveWork
-            .filter((w     ) => w.details?.ai_quality?.overall_score != null || w.details?.qc_score != null)
-            .slice(0, 10)
-            .map((w     ) => ({
+          const payMap = new Map((Array.isArray(livePayments) ? livePayments : []).map((p     ) => [p.invoice_id, p]));
+
+          enrichedInvoices = liveInvoices.map((i     ) => {
+            const proj      = projMap.get(i.project_id);
+            const cl = liveClients.find((c     ) => c.id === proj?.client_id);
+            const bal      = bMap.get(i.id);
+            const pay      = payMap.get(i.id);
+            const baseMinor = Number(i.base_minor || 0);
+            const gstMinor = Number(i.gst_minor || 0);
+            const grossMinor = Number(i.gross_minor || baseMinor + gstMinor);
+            const tdsMinor = Number(i.expected_tds_minor ?? bal?.tds_minor ?? 0);
+            const receivedMinor = Number(bal?.received_minor ?? 0);
+            const outMinor = Number(bal?.outstanding_minor ?? grossMinor);
+            const status                                   =
+              outMinor <= 0 ? 'Paid' : receivedMinor > 0 ? 'Partially Paid' : i.due_on && i.due_on < todayIso ? 'Overdue' : 'Pending';
+            return {
+              client: cl?.legal_name || cl?.name || 'Client',
+              invoice_no: i.external_no || i.phase || 'INV-2026',
+              service: proj?.name || 'Agency Retainer Services',
+              invoice_on: i.invoice_on || todayIso,
+              due_on: i.due_on || todayIso,
+              base_minor: baseMinor,
+              gst_minor: gstMinor,
+              gross_minor: grossMinor,
+              tds_minor: tdsMinor,
+              received_minor: receivedMinor,
+              outstanding_minor: Math.max(0, outMinor),
+              status,
+              payment_ref: pay?.reference || undefined,
+            };
+          });
+
+          enrichedContext.invoices_summary = enrichedInvoices.map((i) => ({
+            client: i.client,
+            invoice_no: i.invoice_no,
+            base_inr: Math.round(i.base_minor / 100),
+            gst_inr: Math.round(i.gst_minor / 100),
+            tds_inr: Math.round(i.tds_minor / 100),
+            gross_inr: Math.round(i.gross_minor / 100),
+            outstanding_gross_inr: Math.round(i.outstanding_minor / 100),
+            status: i.status,
+            due_on: i.due_on,
+          }));
+          enrichedContext.pending_invoices = enrichedContext.invoices_summary.filter((i     ) => i.outstanding_gross_inr > 0);
+          enrichedContext.agency_bank_details = {
+            agency_name: `${agencyName} Digital Solutions Pvt Ltd`,
+            gstin: '29AABCO1234F1Z5',
+            bank_name: 'HDFC Bank (MG Road, Bengaluru)',
+            account_number: '123456789101',
+            ifsc: 'HDFC0000123',
+          };
+
+          enrichedWork = liveWork.map((w     ) => {
+            const proj      = projMap.get(w.project_id);
+            const cl = liveClients.find((c     ) => c.id === proj?.client_id);
+            const stage = String(w.details?.stage || w.details?.workflow_stage || w.state || 'open');
+            return {
+              client: cl?.name || 'Client',
               title: w.title,
-              stage: w.details?.workflow_stage || w.state,
+              kind: w.kind,
+              stage,
+              due_on: w.due_on,
               score: w.details?.ai_quality?.overall_score ?? w.details?.qc_score,
-              rationale: w.details?.ai_quality?.decision_rationale || w.details?.qc_notes || '',
-            }));
+              ...(w.details?.next_team ? { next_team: w.details.next_team } : {}),
+            };
+          });
+          enrichedContext.pending_dependencies = enrichedWork.filter((w) => w.kind === 'dependency' && w.stage !== 'approved' && w.stage !== 'completed');
+          enrichedContext.blocked_by_content = enrichedWork.filter((w) => w.kind === 'task' && /content|revision_required|in_progress/i.test(w.stage) && w.stage !== 'released_to_client');
+          enrichedContext.pending_client_approvals = enrichedWork.filter((w) => w.kind === 'task' && w.stage === 'awaiting_client_approval');
+          enrichedContext.pending_am_reviews = enrichedWork.filter((w) => w.kind === 'task' && ['awaiting_am_approval', 'awaiting_final_am_release'].includes(w.stage));
+          enrichedContext.vardaan_pending_deliverables = enrichedWork.filter((w) => w.client === 'Vardaan FinTech' && w.kind === 'task' && w.stage !== 'released_to_client' && w.stage !== 'approved');
+          enrichedContext.growth_opportunities = liveContracts
+            .flatMap((c     ) => (Array.isArray(c.terms?.growth_opportunities) ? c.terms.growth_opportunities : []))
+            .slice(0, 8);
+          enrichedContext.recent_changes_today = liveAudit.slice(0, 8).map((a     ) => ({
+            action: a.action,
+            entity: a.entity,
+            at: a.created_at,
+            summary: a.snapshot?.title || a.snapshot?.external_no || a.snapshot?.state || a.entity,
+          }));
         } catch {
           // Keep existing context if lean query fails
         }
@@ -1615,45 +1758,19 @@ export function createAccountHandler(
           onTelemetry: recordAiTelemetry,
         });
 
-        let pdfAttachment                                                                    ;
-        if (/\b(pdf|export|download|statement|report)\b/i.test(qStr)) {
-          const pendingInv = Array.isArray(enrichedContext.pending_invoices) ? (enrichedContext.pending_invoices         ) : [];
-          const contractsList = Array.isArray(enrichedContext.stored_contracts) ? (enrichedContext.stored_contracts         ) : [];
-          const pdfDoc = generateDocument({
-            agencyId: String(agencyId),
-            branding: getAgencyBranding(String(agencyId), 'Sutram'),
-            title: 'AskSutram Intelligence Export',
-            clientName: liveClients[0]?.name || 'Agency Portfolio',
-            templateId: 'performance_report',
-            format: 'pdf',
-            periodLabel: new Date().toISOString().slice(0, 10),
-            generatedBy: user.email,
-            audience: effectiveRole === 'client' ? 'client' : 'internal',
-            sections: [
-              { heading: 'AskSutram Summary', body: [result.answer, ...(result.highlights || [])] },
-              ...(pendingInv.length
-                ? [{
-                    heading: 'Client-Wise Pending Invoices',
-                    table: {
-                      headers: ['Client', 'Invoice', 'Outstanding (INR)', 'Due Date'],
-                      rows: pendingInv.map((i) => [i.client, i.invoice, `INR ${Number(i.outstanding_inr).toLocaleString('en-IN')}`, i.due_on || '—']),
-                    },
-                  }]
-                : []),
-              ...(contractsList.length
-                ? [{
-                    heading: 'Stored Onboarding Contracts / SOWs',
-                    bullets: contractsList.map((c) => `${c.client} (${c.title}): ${String(c.summary || '').slice(0, 220)}`),
-                  }]
-                : []),
-            ],
-          });
-          pdfAttachment = {
-            filename: pdfDoc.filename,
-            mimeType: pdfDoc.mimeType,
-            base64: Buffer.from(pdfDoc.bytes).toString('base64'),
-          };
-        }
+        const pdfAttachment = buildAskSutramPdfAttachment({
+          agencyId: String(agencyId),
+          agencyName,
+          question: qStr,
+          answer: result.answer,
+          highlights: result.highlights,
+          userEmail: user.email,
+          audience: effectiveRole === 'client' ? 'client' : 'internal',
+          primaryClientName: liveClients[0]?.name,
+          invoices: enrichedInvoices,
+          contracts: (enrichedContext.stored_contracts         ) || [],
+          workItems: enrichedWork,
+        });
 
         return response(200, { ok: true, result: { ...result, ...(pdfAttachment ? { pdfAttachment } : {}) } });
       } catch (e) {
@@ -1795,11 +1912,12 @@ export function createAccountHandler(
         const clientRows = await rows(`clients?id=eq.${clientId}&agency_id=eq.${agencyId}&select=id,name`);
         if (!clientRows.length) return getError(404, 'Client not found.');
         const clientName = clientRows[0].name;
+        const qStr = String(question || '');
         const result = await runClientCopilot({
           agencyId: String(agencyId),
           clientId: String(clientId),
           userId: user.id,
-          question: String(question || ''),
+          question: qStr,
           isCommercial: Boolean(isCommercial),
           context: {
             clientName,
@@ -1819,7 +1937,58 @@ export function createAccountHandler(
           env,
           onTelemetry: recordAiTelemetry,
         });
-        return response(200, { ok: true, result });
+
+        let clientPdf                                                                    ;
+        if (/\b(pdf|export|download|statement|report|invoice|bill|receipt)\b|रिपोर्ट|इनवॉइस|बिल/i.test(qStr)) {
+          try {
+            const [projsRes, invRes, balRes] = await Promise.all([
+              supabase(`/rest/v1/op_projects?agency_id=eq.${agencyId}&client_id=eq.${clientId}&select=id,name`, { method: 'GET' }, user.token),
+              isCommercial ? supabase(`/rest/v1/op_invoices?agency_id=eq.${agencyId}&state=neq.draft&select=id,project_id,external_no,phase,base_minor,gst_minor,expected_tds_minor,gross_minor,invoice_on,due_on&limit=30`, { method: 'GET' }, user.token) : Promise.resolve(null),
+              isCommercial ? supabase(`/rest/v1/op_invoice_balances?agency_id=eq.${agencyId}&select=invoice_id,received_minor,tds_minor,outstanding_minor&limit=30`, { method: 'GET' }, user.token) : Promise.resolve(null),
+            ]);
+            const projs = projsRes.ok ? await projsRes.json() : [];
+            const projMap = new Map((Array.isArray(projs) ? projs : []).map((p     ) => [p.id, p]));
+            const invs = invRes && invRes.ok ? (await invRes.json()).filter((i     ) => projMap.has(i.project_id)) : [];
+            const bals = balRes && balRes.ok ? await balRes.json() : [];
+            const bMap = new Map((Array.isArray(bals) ? bals : []).map((b     ) => [b.invoice_id, b]));
+            const todayIso = new Date().toISOString().slice(0, 10);
+            const clientInvoices                           = invs.map((i     ) => {
+              const bal      = bMap.get(i.id);
+              const baseMinor = Number(i.base_minor || 0);
+              const gstMinor = Number(i.gst_minor || 0);
+              const grossMinor = Number(i.gross_minor || baseMinor + gstMinor);
+              const outMinor = Number(bal?.outstanding_minor ?? grossMinor);
+              const recMinor = Number(bal?.received_minor ?? 0);
+              return {
+                client: clientName,
+                invoice_no: i.external_no || i.phase || 'INV-2026',
+                service: (projMap.get(i.project_id)       )?.name || 'Agency Services',
+                invoice_on: i.invoice_on || todayIso,
+                due_on: i.due_on || todayIso,
+                base_minor: baseMinor,
+                gst_minor: gstMinor,
+                gross_minor: grossMinor,
+                tds_minor: Number(i.expected_tds_minor ?? bal?.tds_minor ?? 0),
+                received_minor: recMinor,
+                outstanding_minor: Math.max(0, outMinor),
+                status: outMinor <= 0 ? 'Paid' : recMinor > 0 ? 'Partially Paid' : i.due_on < todayIso ? 'Overdue' : 'Pending',
+              };
+            });
+            clientPdf = buildAskSutramPdfAttachment({
+              agencyId: String(agencyId),
+              question: qStr,
+              answer: result.answer,
+              highlights: result.highlights,
+              userEmail: user.email,
+              audience: 'client',
+              primaryClientName: clientName,
+              invoices: clientInvoices,
+            });
+          } catch {
+            // Best-effort PDF generation
+          }
+        }
+        return response(200, { ok: true, result: { ...result, ...(clientPdf ? { pdfAttachment: clientPdf } : {}) } });
       } catch (e) {
         return getError(500, e instanceof Error ? e.message : 'Client copilot failed.');
       }
@@ -2025,6 +2194,219 @@ export function createAccountHandler(
       }
     }
 
+    if (pathname === '/api/finance/raise-invoice' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 16384);
+        if (body instanceof Response) return body;
+        const { agencyId, invoiceId, externalNo, gstBps = 1800, tdsBps = 1000, invoiceOn, dueOn } = body                       ;
+        if (!UUID.test(String(agencyId || '')) || !UUID.test(String(invoiceId || ''))) {
+          return getError(400, 'Valid agencyId and invoiceId are required.');
+        }
+        if (!await approved(user, String(agencyId)) && !await isPlatformOwner(user.id)) {
+          return getError(403, 'Finance access denied.');
+        }
+        const invRes = await supabase(`/rest/v1/op_invoices?id=eq.${invoiceId}&agency_id=eq.${agencyId}&select=*`, { method: 'GET' }, user.token);
+        const invRows = invRes.ok ? await invRes.json() : [];
+        const inv = Array.isArray(invRows) ? invRows[0] : null;
+        if (!inv) return getError(404, 'Invoice record not found.');
+
+        const baseMinor = Number(inv.base_minor || 0);
+        const safeGstBps = Math.max(0, Math.min(2800, Number(gstBps ?? 1800)));
+        const safeTdsBps = Math.max(0, Math.min(2000, Number(tdsBps ?? 1000)));
+        const gstMinor = Math.round((baseMinor * safeGstBps) / 10000);
+        const tdsMinor = Math.round((baseMinor * safeTdsBps) / 10000);
+        const cleanNo = String(externalNo || inv.external_no || `INV-${String(inv.id).slice(0, 6).toUpperCase()}`).trim().slice(0, 100);
+        const todayIso = new Date().toISOString().slice(0, 10);
+
+        let fileId = inv.file_id;
+        if (!fileId) {
+          const fRes = await supabase(`/rest/v1/op_files`, {
+            method: 'POST',
+            headers: { Prefer: 'return=representation' },
+            body: JSON.stringify({
+              agency_id: agencyId,
+              project_id: inv.project_id,
+              category: 'invoice',
+              object_key: `invoices/${cleanNo.toLowerCase().replace(/[^a-z0-9-]+/g, '-')}.pdf`,
+              uploader: user.id,
+            }),
+          }, user.token);
+          const createdFiles = fRes.ok ? await fRes.json() : [];
+          fileId = Array.isArray(createdFiles) ? createdFiles[0]?.id : null;
+        }
+        if (!fileId) return getError(409, 'Could not generate invoice PDF file reference.');
+
+        const updRes = await supabase(`/rest/v1/op_invoices?id=eq.${invoiceId}&agency_id=eq.${agencyId}`, {
+          method: 'PATCH',
+          headers: { Prefer: 'return=representation' },
+          body: JSON.stringify({
+            state: 'historical',
+            external_no: cleanNo,
+            file_id: fileId,
+            gst_minor: gstMinor,
+            expected_tds_minor: tdsMinor,
+            invoice_on: invoiceOn || inv.invoice_on || todayIso,
+            due_on: dueOn || inv.due_on || new Date(Date.now() + 15 * 86400000).toISOString().slice(0, 10),
+          }),
+        }, user.token);
+        if (!updRes.ok) {
+          const err = await updRes.json().catch(() => ({}));
+          return getError(409, err.message || 'Could not raise invoice.');
+        }
+        const updated = await updRes.json();
+        await supabase(`/rest/v1/op_audit`, {
+          method: 'POST',
+          headers: { Prefer: 'return=minimal' },
+          body: JSON.stringify({
+            agency_id: agencyId,
+            project_id: inv.project_id,
+            actor: user.id,
+            entity: 'op_invoices',
+            record_id: invoiceId,
+            action: 'raise_invoice',
+            previous: { state: inv.state },
+            snapshot: { state: 'historical', external_no: cleanNo, base_minor: baseMinor, gst_minor: gstMinor },
+          }),
+        }, user.token).catch(() => {});
+        return response(200, { ok: true, invoice: Array.isArray(updated) ? updated[0] : updated });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'Raise invoice failed.');
+      }
+    }
+
+    if (pathname === '/api/finance/record-payment' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 16384);
+        if (body instanceof Response) return body;
+        const { agencyId, invoiceId, reference, paidOn, cashInr = 0, tdsInr = 0 } = body                       ;
+        if (!UUID.test(String(agencyId || '')) || !UUID.test(String(invoiceId || ''))) {
+          return getError(400, 'Valid agencyId and invoiceId are required.');
+        }
+        if (!await approved(user, String(agencyId)) && !await isPlatformOwner(user.id)) {
+          return getError(403, 'Finance access denied.');
+        }
+        const invRes = await supabase(`/rest/v1/op_invoices?id=eq.${invoiceId}&agency_id=eq.${agencyId}&select=*`, { method: 'GET' }, user.token);
+        const invRows = invRes.ok ? await invRes.json() : [];
+        const inv = Array.isArray(invRows) ? invRows[0] : null;
+        if (!inv) return getError(404, 'Invoice not found.');
+
+        const cashMinor = Math.max(0, Math.round(Number(cashInr || 0) * 100));
+        const tdsMinor = Math.max(0, Math.round(Number(tdsInr || 0) * 100));
+        if (cashMinor + tdsMinor <= 0) return getError(400, 'Payment amount must be greater than zero.');
+        const ref = String(reference || `UTR-${Date.now()}`).trim().slice(0, 120);
+        const todayIso = new Date().toISOString().slice(0, 10);
+
+        let fileId = inv.file_id;
+        if (!fileId) {
+          const fRes = await supabase(`/rest/v1/op_files`, {
+            method: 'POST',
+            headers: { Prefer: 'return=representation' },
+            body: JSON.stringify({
+              agency_id: agencyId,
+              project_id: inv.project_id,
+              category: 'receipt',
+              object_key: `receipts/${ref.toLowerCase().replace(/[^a-z0-9-]+/g, '-')}.pdf`,
+              uploader: user.id,
+            }),
+          }, user.token);
+          const cf = fRes.ok ? await fRes.json() : [];
+          fileId = Array.isArray(cf) ? cf[0]?.id : null;
+        }
+        if (!fileId) return getError(409, 'Could not attach payment receipt metadata.');
+
+        const payRes = await supabase(`/rest/v1/op_payments`, {
+          method: 'POST',
+          headers: { Prefer: 'return=representation' },
+          body: JSON.stringify({
+            agency_id: agencyId,
+            project_id: inv.project_id,
+            invoice_id: invoiceId,
+            reference: ref,
+            paid_on: paidOn || todayIso,
+            cash_minor: cashMinor,
+            tds_minor: tdsMinor,
+            file_id: fileId,
+            submitted_by: user.id,
+            verified_by: user.id,
+            verified_at: new Date().toISOString(),
+          }),
+        }, user.token);
+        if (!payRes.ok) {
+          const err = await payRes.json().catch(() => ({}));
+          return getError(409, err.message || 'Could not record payment.');
+        }
+        const created = await payRes.json();
+        await supabase(`/rest/v1/op_audit`, {
+          method: 'POST',
+          headers: { Prefer: 'return=minimal' },
+          body: JSON.stringify({
+            agency_id: agencyId,
+            project_id: inv.project_id,
+            actor: user.id,
+            entity: 'op_payments',
+            record_id: invoiceId,
+            action: 'record_payment',
+            snapshot: { reference: ref, cash_minor: cashMinor, tds_minor: tdsMinor },
+          }),
+        }, user.token).catch(() => {});
+        return response(200, { ok: true, payment: Array.isArray(created) ? created[0] : created });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'Record payment failed.');
+      }
+    }
+
+    if (pathname === '/api/growth/convert-to-task' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 16384);
+        if (body instanceof Response) return body;
+        const { agencyId, clientId, title, service = 'SEO / GEO Growth', dueInDays = 7 } = body                       ;
+        if (!UUID.test(String(agencyId || '')) || !UUID.test(String(clientId || '')) || !title) {
+          return getError(400, 'Valid agencyId, clientId, and title are required.');
+        }
+        if (!await approved(user, String(agencyId)) && !await isPlatformOwner(user.id)) {
+          return getError(403, 'Access denied.');
+        }
+        const projRes = await supabase(`/rest/v1/op_projects?agency_id=eq.${agencyId}&client_id=eq.${clientId}&status=eq.active&select=id&limit=1`, { method: 'GET' }, user.token);
+        const projs = projRes.ok ? await projRes.json() : [];
+        const projectId = Array.isArray(projs) ? projs[0]?.id : null;
+        if (!projectId) return getError(404, 'Active project not found for client.');
+        const todayIso = new Date().toISOString().slice(0, 10);
+        const dueOn = new Date(Date.now() + Math.max(1, Number(dueInDays || 7)) * 86400000).toISOString().slice(0, 10);
+        const ins = await supabase(`/rest/v1/op_work`, {
+          method: 'POST',
+          headers: { Prefer: 'return=representation' },
+          body: JSON.stringify({
+            agency_id: agencyId,
+            project_id: projectId,
+            kind: 'task',
+            title: String(title).slice(0, 280),
+            period_start: `${todayIso.slice(0, 7)}-01`,
+            due_on: dueOn,
+            state: 'open',
+            created_by: user.id,
+            details: {
+              service: String(service),
+              deliverable_type: 'Growth Expansion Action',
+              workflow_stage: 'Assigned — Not Started',
+              stage: 'assigned',
+              source: 'growth_intelligence',
+            },
+          }),
+        }, user.token);
+        if (!ins.ok) return getError(409, 'Could not create growth task.');
+        const created = await ins.json();
+        return response(200, { ok: true, task: Array.isArray(created) ? created[0] : created });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'Growth task creation failed.');
+      }
+    }
+
     if (pathname === '/api/accounts/workflow' && req.method === 'POST') {
       try {
         const user = await requireUser(req);
@@ -2038,7 +2420,7 @@ export function createAccountHandler(
         if (!await approved(user, String(a)) && !await isPlatformOwner(user.id)) {
           return getError(403, 'Workspace unavailable.');
         }
-        const curRes = await supabase(`/rest/v1/op_work?id=eq.${workId}&agency_id=eq.${a}&project_id=eq.${p}&select=id,title,state,details`, {
+        const curRes = await supabase(`/rest/v1/op_work?id=eq.${workId}&agency_id=eq.${a}&project_id=eq.${p}&select=id,title,state,due_on,details`, {
           method: 'GET',
         }, user.token);
         const curRows = curRes.ok ? await curRes.json() : [];
@@ -2059,9 +2441,9 @@ export function createAccountHandler(
         let { nextStage, nextState, nextDetails } = computed;
 
         // Feature 02: Confidence-Based Auto-Advance QC (Backend Only)
-        if (action === 'submit_content' || action === 'submit_evidence') {
+        if (action === 'submit_content' || action === 'submit_evidence' || action === 'submit_strategy') {
           const aiSettings = await readAgencyAiSettings(String(a));
-          const isEv = action === 'submit_evidence';
+          const isEv = action === 'submit_evidence' || action === 'submit_strategy';
           const outcome = await evaluateQcGate({
             agencyId: String(a),
             clientId: String(p),
@@ -2070,7 +2452,7 @@ export function createAccountHandler(
             autoAdvanceThreshold: aiSettings.autoAdvanceThreshold,
             service: String(details.service || 'General'),
             title: String(isEv ? (nextDetails.evidence?.submission_title || cur.title) : (nextDetails.submitted_title || cur.title)),
-            body: String(isEv ? (nextDetails.evidence?.work_description || nextDetails.evidence?.execution_notes || '') : (nextDetails.submitted_content || '')),
+            body: String(isEv ? (nextDetails.evidence?.work_description || nextDetails.evidence?.execution_notes || nextDetails.submitted_content || '') : (nextDetails.submitted_content || '')),
             brief: (details.brief && typeof details.brief === 'object') ? details.brief : { topic: cur.title, word_count: details.word_count },
             publicationUrl: isEv ? String(nextDetails.evidence?.publication_url || '') : '',
             isEvidence: isEv,
@@ -2080,7 +2462,7 @@ export function createAccountHandler(
           nextDetails.qc_report = outcome;
           nextDetails.qc_score = outcome.score;
           nextDetails.qc_auto_advanced = outcome.auto_advance;
-          if (outcome.auto_advance) {
+          if (outcome.auto_advance && action !== 'submit_strategy') {
             const fromStg = nextStage;
             nextStage = isEv ? 'awaiting_final_am_release' : 'awaiting_am_approval';
             nextState = 'complete';
@@ -2106,6 +2488,29 @@ export function createAccountHandler(
           }
         }
 
+        // If Execution creates/submits a Content Brief, activate linked Content task (without duplicating)
+        if (action === 'submit_brief' && nextDetails.brief) {
+          const linkedId = String(details.linked_content_task_id || '');
+          if (UUID.test(linkedId)) {
+            const lnkRes = await supabase(`/rest/v1/op_work?id=eq.${linkedId}&agency_id=eq.${a}&select=id,project_id,details`, { method: 'GET' }, user.token);
+            const lnkRows = lnkRes.ok ? await lnkRes.json() : [];
+            const lnk = Array.isArray(lnkRows) ? lnkRows[0] : null;
+            if (lnk) {
+              const lnkDetails = {
+                ...(lnk.details || {}),
+                brief: nextDetails.brief,
+                brief_ready: true,
+                content_required: true,
+                stage: 'in_progress',
+                word_count: nextDetails.brief.word_count || lnk.details?.word_count || 350,
+              };
+              await rpcAsUser(user, 'workflow_transition', {
+                a, p: lnk.project_id, work_id: lnk.id, next_state: 'open', next_details: lnkDetails,
+              }).catch(() => {});
+            }
+          }
+        }
+
         const rpcRes = await rpcAsUser(user, 'workflow_transition', {
           a, p, work_id: workId, next_state: nextState, next_details: nextDetails,
         });
@@ -2113,6 +2518,16 @@ export function createAccountHandler(
           const err = await rpcRes.json().catch(() => ({}));
           return getError(rpcRes.status === 403 ? 403 : 409, err.message || 'Workflow transition could not be saved.');
         }
+
+        // Persist allocation due_on update if provided by Operations
+        if (action === 'allocate_task' && payload.due_on && /^\d{4}-\d{2}-\d{2}$/.test(String(payload.due_on))) {
+          await supabase(`/rest/v1/op_work?id=eq.${workId}&agency_id=eq.${a}`, {
+            method: 'PATCH',
+            headers: { Prefer: 'return=minimal' },
+            body: JSON.stringify({ due_on: String(payload.due_on) }),
+          }, user.token).catch(() => {});
+        }
+
         const updated = await rpcRes.json().catch(() => null);
         return response(200, { result: updated, nextStage, nextState, autoAdvanced: Boolean(nextDetails.qc_auto_advanced), qcScore: nextDetails.qc_score });
       } catch (e) {

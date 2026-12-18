@@ -9,3 +9,6 @@ supabase/.temp/
 
 # Private staging test files (personal test inboxes). Never commit.
 supabase/tests/private/
+credentials.json
+client_secret*.json
+token.json
