@@ -3,9 +3,11 @@ import type { Raw } from '../ui/html.ts';
 import { card, empty, badge, progress, alertBox } from '../ui/components.ts';
 import { operationalRepository } from '../data/operations.ts';
 import { accountApi } from '../data/authClient.ts';
+import { fetchWorkspaceBundle, type WorkspaceBundle } from '../data/workspaceBundle.ts';
 import { viewState, rerender } from '../app/core.ts';
 import { askWorkspace } from '../core/operationalAnswers.ts';
 import { renderWorkspaceAskSutram } from '../components/askSutramHelper.ts';
+import { DashboardHeader, dashboardSkeleton, formatStandardDate, getResolvedWorkspaceRange } from '../components/DashboardHeader.ts';
 import type { Collection, OperationRow } from '../core/operations.ts';
 
 type Row = Record<string, any>;
@@ -62,44 +64,69 @@ function healthFromPace(verified: number, expected: number, thresholds = { onTra
 }
 
 async function loadOperationsWorkspace(agencyId: string) {
-  const repo = operationalRepository(agencyId);
-  async function read(table: Collection, kind?: string) {
-    const out: OperationRow[] = [];
-    for (let offset = 0; ; offset += 500) {
-      const batch = await repo.list(table, { offset, limit: 500, kind });
-      if (batch.some((r) => r.agency_id !== agencyId)) throw Error('Tenant mismatch');
-      out.push(...batch);
-      if (batch.length < 500) return out;
+  try {
+    const [bundle, invitesRes] = await Promise.all([
+      fetchWorkspaceBundle(agencyId, { role: 'operations' }),
+      accountApi<{ invitations: Row[] }>(`/invitations?agencyId=${agencyId}`).catch(() => ({ invitations: [] })),
+    ]);
+    const activeProjects = (bundle.projects || []).filter((p) => p.status === 'active');
+    const activePids = new Set(activeProjects.map((p) => p.id));
+    const employees = (bundle.employees || []).map((e: Row) => ({ ...e, name: e.full_name || e.name }));
+    return {
+      projects: activeProjects,
+      clients: bundle.clients || [],
+      employees,
+      invitations: (invitesRes.invitations || []).filter((i) => i.invite_type === 'client'),
+      tasks: bundle.tasks.filter((t) => activePids.has(t.project_id)),
+      evidence: bundle.evidence.filter((e) => activePids.has(e.project_id)),
+      qaDecisions: bundle.qaDecisions.filter((q) => activePids.has(q.project_id)),
+      schedules: bundle.schedules,
+      invoices: bundle.invoices,
+      payments: bundle.payments,
+      reports: bundle.reports,
+      bundle: bundle as WorkspaceBundle | null,
+    };
+  } catch {
+    const repo = operationalRepository(agencyId);
+    async function read(table: Collection, kind?: string) {
+      const out: OperationRow[] = [];
+      for (let offset = 0; ; offset += 500) {
+        const batch = await repo.list(table, { offset, limit: 500, kind });
+        if (batch.some((r) => r.agency_id !== agencyId)) throw Error('Tenant mismatch');
+        out.push(...batch);
+        if (batch.length < 500) return out;
+      }
     }
+    const [projects, clientsRes, employeesRes, invitesRes, tasks, evidence, qaDecisions, schedules, invoices, payments, reports] = await Promise.all([
+      read('projects').catch(() => []),
+      accountApi<{ clients: Row[] }>(`/clients?agencyId=${agencyId}`).catch(() => ({ clients: [] })),
+      accountApi<{ employees: Row[] }>(`/employees?agencyId=${agencyId}`).catch(() => ({ employees: [] })),
+      accountApi<{ invitations: Row[] }>(`/invitations?agencyId=${agencyId}`).catch(() => ({ invitations: [] })),
+      read('work', 'task').catch(() => []),
+      read('work', 'evidence').catch(() => []),
+      read('work', 'qa').catch(() => []),
+      read('schedules').catch(() => []),
+      read('invoices').catch(() => []),
+      read('payments').catch(() => []),
+      read('reports').catch(() => []),
+    ]);
+    const activeProjects = projects.filter((p) => p.status === 'active');
+    const activePids = new Set(activeProjects.map((p) => p.id));
+    return {
+      projects: activeProjects,
+      clients: clientsRes.clients || [],
+      employees: employeesRes.employees || [],
+      invitations: (invitesRes.invitations || []).filter((i) => i.invite_type === 'client'),
+      tasks: tasks.filter((t) => activePids.has(t.project_id)),
+      evidence: evidence.filter((e) => activePids.has(e.project_id)),
+      qaDecisions: qaDecisions.filter((q) => activePids.has(q.project_id)),
+      schedules,
+      invoices,
+      payments,
+      reports,
+      bundle: null as WorkspaceBundle | null,
+    };
   }
-  const [projects, clientsRes, employeesRes, invitesRes, tasks, evidence, qaDecisions, schedules, invoices, payments, reports] = await Promise.all([
-    read('projects').catch(() => []),
-    accountApi<{ clients: Row[] }>(`/clients?agencyId=${agencyId}`).catch(() => ({ clients: [] })),
-    accountApi<{ employees: Row[] }>(`/employees?agencyId=${agencyId}`).catch(() => ({ employees: [] })),
-    accountApi<{ invitations: Row[] }>(`/invitations?agencyId=${agencyId}`).catch(() => ({ invitations: [] })),
-    read('work', 'task').catch(() => []),
-    read('work', 'evidence').catch(() => []),
-    read('work', 'qa').catch(() => []),
-    read('schedules').catch(() => []),
-    read('invoices').catch(() => []),
-    read('payments').catch(() => []),
-    read('reports').catch(() => []),
-  ]);
-  const activeProjects = projects.filter((p) => p.status === 'active');
-  const activePids = new Set(activeProjects.map((p) => p.id));
-  return {
-    projects: activeProjects,
-    clients: clientsRes.clients || [],
-    employees: employeesRes.employees || [],
-    invitations: (invitesRes.invitations || []).filter((i) => i.invite_type === 'client'),
-    tasks: tasks.filter((t) => activePids.has(t.project_id)),
-    evidence: evidence.filter((e) => activePids.has(e.project_id)),
-    qaDecisions: qaDecisions.filter((q) => activePids.has(q.project_id)),
-    schedules,
-    invoices,
-    payments,
-    reports,
-  };
 }
 
 export function exportOperationsReport(agencyId: string, format: 'csv' | 'excel') {
@@ -155,12 +182,14 @@ export function operationsWorkspacePage(opts: {
   if (res.status === 'loading' || !res.data) {
     return {
       title: `${agencyName} · Operations Workspace`,
-      page: html`<div class="page">${card('Operations Workspace', res.error ? alertBox('error', 'Unable to load operations governance data.') : html`<p class="muted" role="status">Aggregating agency commitments, delivery pace, QA, reporting, and billing governance…</p>`)}</div>`,
+      page: res.error ? html`<div class="page">${card('Operations Workspace', alertBox('error', 'Unable to load operations governance data.'))}</div>` : dashboardSkeleton('Operations Command Centre'),
     };
   }
 
-  const { projects, clients, employees, invitations, tasks, evidence, qaDecisions, schedules, invoices, payments, reports } = res.data as Awaited<ReturnType<typeof loadOperationsWorkspace>>;
-  const today = new Date().toISOString().slice(0, 10);
+  const { projects, clients, employees, invitations, tasks, evidence, qaDecisions, schedules, invoices, payments, reports, bundle } = res.data as Awaited<ReturnType<typeof loadOperationsWorkspace>>;
+  const today = bundle?.today || new Date().toISOString().slice(0, 10);
+  const opsWsKey = `ops:${agencyId}`;
+  const { range } = getResolvedWorkspaceRange(opsWsKey, 'this_month', bundle?.timeZone || 'Asia/Kolkata');
 
   const clientName = (id?: string) => clients.find((c) => c.id === id)?.name || projects.find((p) => p.client_id === id)?.title || 'Unassigned Client';
   const empName = (id?: string) => employees.find((e) => e.id === id || e.user_id === id)?.name || 'Unassigned';
@@ -268,10 +297,20 @@ export function operationsWorkspacePage(opts: {
   </form>`;
 
   const headerBlock = (heading: string, desc: string, extra?: Raw) => html`
-    <div style="display:flex;justify-content:space-between;align-items:flex-end;gap:16px;flex-wrap:wrap;margin-bottom:14px">
-      <div><h1 style="margin:0;font-size:28px;letter-spacing:-0.02em">${heading}</h1><p class="muted" style="margin:4px 0 0">${desc}</p></div>
-      ${extra || ''}
-    </div>
+    ${DashboardHeader({
+      workspaceKey: opsWsKey,
+      agencyId,
+      role: 'operations',
+      title: heading,
+      subtitle: `${desc} · ${formatStandardDate(range.from)} – ${formatStandardDate(range.to)}`,
+      askHref: `${base}/ask`,
+      bundle,
+      defaultPreset: 'this_month',
+      showDateFilter: tab !== 'settings' && tab !== 'ask' && tab !== 'onboarding',
+      showComparison: tab === 'dashboard' || tab === 'reports' || tab === 'departments',
+      extraActions: extra,
+      onRefreshTrigger: () => { res.data = undefined; },
+    })}
     ${tab !== 'settings' && tab !== 'ask' ? filterBar : ''}`;
 
   // ---------------- PAGE: CLIENT ONBOARDING & ACCESS MANAGEMENT ----------------
@@ -1020,6 +1059,7 @@ export function operationsWorkspacePage(opts: {
           clientsCount: clients.length,
           projectsCount: projects.length,
           openTasksCount: tasks.filter((t) => t.state !== 'approved').length,
+          reportingPeriod: range,
         },
         fallbackFn: (q) => askWorkspace(q, { projects, tasks, schedules, invoices, payments, clients, employees })?.summary || '',
         navFn: (q) => {

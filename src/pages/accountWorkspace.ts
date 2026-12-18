@@ -3,9 +3,13 @@ import type { Raw } from '../ui/html.ts';
 import { card, empty, badge, progress, alertBox } from '../ui/components.ts';
 import { operationalRepository } from '../data/operations.ts';
 import { accountApi } from '../data/authClient.ts';
+import { fetchWorkspaceBundle, type WorkspaceBundle } from '../data/workspaceBundle.ts';
 import { viewState, rerender } from '../app/core.ts';
 import { askWorkspace } from '../core/operationalAnswers.ts';
 import { renderWorkspaceAskSutram } from '../components/askSutramHelper.ts';
+import { DashboardHeader, dashboardSkeleton, formatStandardDate, formatStandardInr, getResolvedWorkspaceRange } from '../components/DashboardHeader.ts';
+import { ClientOverviewDirectory, type ClientOverviewCardData } from '../components/ClientOverviewCards.ts';
+import { computeCanonicalDelivery, computeCanonicalFinance, resolvePurchasedServices } from '../core/canonicalMetrics.ts';
 import { growthStages } from '../core/showGrowth.ts';
 import type { Collection, OperationRow } from '../core/operations.ts';
 import { resolveStage, stageLabel, stageTone } from '../core/workflowEngine.ts';
@@ -68,41 +72,45 @@ const accountHealth = (dhScore: number | null, overdueCnt: number, depCnt: numbe
 };
 
 async function loadAccountWorkspace(agencyId: string) {
-  const repo = operationalRepository(agencyId);
-  async function read(table: Collection, kind?: string) {
-    const out: OperationRow[] = [];
-    for (let offset = 0; ; offset += 500) {
-      const batch = await repo.list(table, { offset, limit: 500, kind });
-      if (batch.some((r) => r.agency_id !== agencyId)) throw Error('Tenant mismatch');
-      out.push(...batch);
-      if (batch.length < 500) return out;
+  try {
+    const bundle = await fetchWorkspaceBundle(agencyId, { role: 'account_manager' });
+    const activeProjects = bundle.projects.filter((x) => x.status === 'active');
+    const assignedClientIds = new Set(activeProjects.map((p) => p.client_id).filter(Boolean));
+    const clients = (bundle.clients || []).filter((c) => !['Archived', 'Inactive'].includes(String(c.status || '')) && assignedClientIds.has(c.id));
+    return {
+      projects: activeProjects,
+      clients,
+      tasks: bundle.tasks.filter((t) => t.kind === 'task' || t.kind === 'dependency'),
+      views: bundle.views,
+      reports: bundle.reports,
+      invoices: bundle.invoices,
+      balances: bundle.balances,
+      bundle: bundle as WorkspaceBundle | null,
+    };
+  } catch {
+    const repo = operationalRepository(agencyId);
+    async function read(table: Collection, kind?: string) {
+      const out: OperationRow[] = [];
+      for (let offset = 0; ; offset += 500) {
+        const batch = await repo.list(table, { offset, limit: 500, kind });
+        if (batch.some((r) => r.agency_id !== agencyId)) throw Error('Tenant mismatch');
+        out.push(...batch);
+        if (batch.length < 500) return out;
+      }
     }
+    const [projects, clientsRes, tasks, reports, invoices, balances] = await Promise.all([
+      read('projects').catch(() => []),
+      accountApi<{ clients: Row[] }>(`/clients?agencyId=${agencyId}`).catch(() => ({ clients: [] })),
+      read('work', 'task').catch(() => []),
+      read('work', 'report').catch(() => []),
+      read('invoices').catch(() => []),
+      read('balances').catch(() => []),
+    ]);
+    const activeProjects = projects.filter((x) => x.status === 'active');
+    const assignedClientIds = new Set(activeProjects.map((p) => p.client_id).filter(Boolean));
+    const clients = (clientsRes.clients || []).filter((c) => !['Archived', 'Inactive'].includes(String(c.status || '')) && assignedClientIds.has(c.id));
+    return { projects: activeProjects, clients, tasks, views: [] as Row[], reports, invoices, balances, bundle: null as WorkspaceBundle | null };
   }
-  const projectsPromise = read('projects').catch(() => []);
-  const viewsPromise = Promise.race([
-    projectsPromise.then((projs) =>
-      Promise.all(projs.filter((x) => x.status === 'active').map(async (p) => {
-        try {
-          const res = await accountApi<any>('/workspace', { method: 'POST', body: { a: agencyId, p: p.id, cmd: 'view', d: {} }, signal: AbortSignal.timeout(1200) });
-          return res.result ? { project: p, view: res.result } : null;
-        } catch { return null; }
-      })).then((arr) => arr.filter((x): x is Row => Boolean(x))),
-    ).catch(() => []),
-    new Promise<Row[]>((resolve) => setTimeout(() => resolve([]), 1300)),
-  ]);
-  const [projects, clientsRes, tasks, reports, invoices, balances, views] = await Promise.all([
-    projectsPromise.catch(() => []),
-    accountApi<{ clients: Row[] }>(`/clients?agencyId=${agencyId}`).catch(() => ({ clients: [] })),
-    read('work', 'task').catch(() => []),
-    read('work', 'report').catch(() => []),
-    read('invoices').catch(() => []),
-    read('balances').catch(() => []),
-    viewsPromise,
-  ]);
-  const activeProjects = projects.filter((x) => x.status === 'active');
-  const assignedClientIds = new Set(activeProjects.map((p) => p.client_id).filter(Boolean));
-  const clients = (clientsRes.clients || []).filter((c) => !['Archived', 'Inactive'].includes(String(c.status || '')) && assignedClientIds.has(c.id));
-  return { projects: activeProjects, clients, tasks, views, reports, invoices, balances };
 }
 
 export function accountWorkspacePage(opts: {
@@ -125,16 +133,32 @@ export function accountWorkspacePage(opts: {
   if (res.status === 'loading' || !res.data) {
     return {
       title: `${agencyName} · Account Workspace`,
-      page: html`<div class="page">${card('Account Workspace', res.error ? alertBox('error', 'Unable to load assigned client portfolio.') : html`<p class="muted" role="status">Loading your assigned clients…</p>`)}</div>`,
+      page: res.error ? html`<div class="page">${card('Account Workspace', alertBox('error', 'Unable to load assigned client portfolio.'))}</div>` : dashboardSkeleton('Account Manager Workspace'),
     };
   }
 
-  const { projects, clients, tasks = [], views, reports, invoices, balances } = res.data as Awaited<ReturnType<typeof loadAccountWorkspace>>;
+  const { projects, clients, tasks = [], views, reports, invoices, balances, bundle } = res.data as Awaited<ReturnType<typeof loadAccountWorkspace>>;
   const selectedClient = clients.find((c) => c.id === state.clientId);
   const scopedViews = selectedClient ? views.filter((x) => x.project.client_id === selectedClient.id) : views;
   const scopedProjects = selectedClient ? projects.filter((p) => p.client_id === selectedClient.id) : projects;
   const scopedPids = new Set(scopedProjects.map((p) => p.id));
-  const today = scopedViews[0]?.view.today || new Date().toISOString().slice(0, 10);
+  const today = bundle?.today || scopedViews[0]?.view.today || new Date().toISOString().slice(0, 10);
+  const tz = bundle?.timeZone || 'Asia/Kolkata';
+  const amWsKey = `am:${agencyId}`;
+  const { range } = getResolvedWorkspaceRange(amWsKey, 'this_month', tz);
+  const amHeader = (hTitle: string, hSub: string, showComp = false) => DashboardHeader({
+    workspaceKey: amWsKey,
+    agencyId,
+    role: 'account_manager',
+    title: hTitle,
+    subtitle: `${hSub} · ${formatStandardDate(range.from)} – ${formatStandardDate(range.to)}`,
+    askHref: `${base}/ask`,
+    bundle,
+    defaultPreset: 'this_month',
+    showDateFilter: tab !== 'settings' && tab !== 'scope',
+    showComparison: showComp,
+    onRefreshTrigger: () => { res.data = undefined; },
+  });
 
   const allDelivery: Row[] = scopedViews.flatMap((x) => (Array.isArray(x.view?.delivery) ? x.view.delivery : []).map((d: Row) => ({ ...d, projectName: x.project.name, projectId: x.project.id, clientId: x.project.client_id, clientName: clients.find((c) => c.id === x.project.client_id)?.name || 'Client', currency: x.view.currency })));
   const allWork: Row[] = scopedViews.flatMap((x) => (Array.isArray(x.view?.work) ? x.view.work : []).map((w: Row) => ({ ...w, projectName: x.project.name, projectId: x.project.id, clientId: x.project.client_id, clientName: clients.find((c) => c.id === x.project.client_id)?.name || 'Client' })));
@@ -226,7 +250,7 @@ export function accountWorkspacePage(opts: {
     return {
       title: `${agencyName} · Account Dashboard`,
       page: html`<div class="page">
-        <div class="page-head"><div><h1 style="margin:0">Your client portfolio at a glance.</h1><p class="muted">Own the relationship. Drive the impact. · ${userName}</p></div></div>
+        ${amHeader('Account Manager Dashboard', `Portfolio health & approvals · ${userName}`, true)}
         ${clientBar}
         <div class="kpi-strip">
           <div class="kpi-strip-item"><small>Assigned Clients</small><strong>${clients.length}</strong><span>Active portfolio</span></div>
@@ -258,25 +282,66 @@ export function accountWorkspacePage(opts: {
   // 2. MY CLIENTS (Directory + Client 360)
   if (tab === 'clients') {
     const c360 = selectedClient;
+    const amCards: ClientOverviewCardData[] = clients.map((c) => {
+      const cProjs = projects.filter((p) => p.client_id === c.id);
+      const cPids = new Set(cProjs.map((p) => p.id));
+      const cWork = (bundle?.tasks || tasks).filter((t: Row) => cPids.has(t.project_id));
+      const cd = computeCanonicalDelivery(cWork, [], today);
+      const cf = bundle ? computeCanonicalFinance({
+        contracts: (bundle.contracts || []).filter((x: Row) => cPids.has(x.project_id)),
+        schedules: (bundle.schedules || []).filter((x: Row) => cPids.has(x.project_id)),
+        invoices: (bundle.invoices || []).filter((x: Row) => cPids.has(x.project_id)),
+        payments: (bundle.payments || []).filter((x: Row) => cPids.has(x.project_id)),
+        balances: bundle.balances || [],
+        today,
+      }) : null;
+      const svcs = resolvePurchasedServices(cProjs, (bundle?.contracts || []).filter((x: Row) => cPids.has(x.project_id)));
+      const hasScope = cProjs.length > 0 && (cd.expectedToDate > 0 || cd.committed > 0);
+      const hl = !hasScope ? 'Insufficient Data' : cd.overdue > 0 ? 'At Risk' : cd.clientApprovals > 0 ? 'Needs Attention' : 'On Track';
+      const urgent = cWork.filter((t: Row) => t.kind === 'task' && t.state !== 'approved').sort((a: Row, b: Row) => (a.due_on || '9999').localeCompare(b.due_on || '9999'))[0];
+      return {
+        id: c.id,
+        name: c.name,
+        website: c.website,
+        industry: c.industry,
+        engagementStatus: c.status || 'Active',
+        accountManager: userName,
+        services: svcs,
+        healthLabel: hl as ClientOverviewCardData['healthLabel'],
+        healthTone: hl === 'On Track' ? 'green' : hl === 'Needs Attention' ? 'amber' : hl === 'At Risk' ? 'red' : 'gray',
+        verifiedUnits: cd.verified,
+        expectedUnits: cd.committed || cd.expectedToDate,
+        achievementPct: cd.committed ? Math.round((cd.verified / cd.committed) * 100) : null,
+        activeProjectsCount: cProjs.length,
+        overdueCount: cd.overdue,
+        pendingApprovalsCount: cd.clientApprovals,
+        blockedCount: cd.blocked + cd.openDependencies,
+        monthlyRetainerMinor: cf && cf.mrrMinor > 0 ? cf.mrrMinor : null,
+        outstandingMinor: cf ? cf.outstandingBaseMinor : null,
+        overdueMinor: cf ? cf.overdueBaseMinor : null,
+        priorityAction: urgent ? { title: urgent.title, owner: urgent.details?.assigned_owner_name || userName, dueOn: urgent.due_on } : null,
+        viewClientHref: `#/agency/${agencyId}/clients/${c.id}`,
+        manageAccessHref: `#/portal/${agencyId}/${c.id}/dashboard`,
+        scopeHref: `${base}/scope`,
+        billingHref: `${base}/billing`,
+      };
+    });
     return {
       title: `${agencyName} · My Clients`,
       page: html`<div class="page">
-        <div class="page-head"><div><h1 style="margin:0">${c360 ? `${c360.name} · Client 360` : 'My Clients'}</h1><p class="muted">Manage your assigned accounts and understand every engagement in one place.</p></div></div>
+        ${amHeader(c360 ? `${c360.name} · Client 360` : 'My Clients', 'Assigned client health, delivery achievement and priorities')}
         ${clientBar}
         ${c360 ? html`
           <div class="kpi-strip">
             <div class="kpi-strip-item"><small>Industry</small><strong>${c360.industry || '—'}</strong><span>${c360.website || 'No website'}</span></div>
             <div class="kpi-strip-item"><small>Delivery Health</small><strong>${dh.score != null ? `${dh.score}%` : dh.label}</strong><span>${verifiedToDate} / ${dueToDate} to date</span></div>
             <div class="kpi-strip-item"><small>Pending Approvals</small><strong>${pendingApprovals.length}</strong><span>Client review</span></div>
-            <div class="kpi-strip-item"><small>Outstanding</small><strong>${fmtMoney(currency, totalOutstanding)}</strong><span>${fmtMoney(currency, totalInvoiced)} invoiced</span></div>
+            <div class="kpi-strip-item"><small>Outstanding</small><strong>${formatStandardInr(totalOutstanding)}</strong><span>${formatStandardInr(totalInvoiced)} invoiced</span></div>
           </div>
           ${card('Active Engagements & Scope', scopedProjects.length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Project</th><th>Status</th><th>Deliverables</th><th>Quick Link</th></tr></thead><tbody>
             ${scopedProjects.map((p) => html`<tr><td class="strong">${p.name}</td><td>${badge(p.status, p.status === 'active' ? 'green' : 'gray')}</td><td>${allDelivery.filter((d) => d.projectId === p.id).length}</td><td><a class="btn btn-sm" href="${base}/deliverables">Deliverables →</a></td></tr>`)}
           </tbody></table></div>` : empty('No projects for this client'))}
-        ` : card('Assigned Client Portfolio', clients.length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Client</th><th>Website / Industry</th><th>Status</th><th>Action</th></tr></thead><tbody>
-          ${clients.map((c) => html`<tr><td class="strong">${c.name}</td><td class="small">${c.website || '—'} · ${c.industry || '—'}</td><td>${badge(c.status, c.status === 'Active' ? 'green' : 'gray')}</td>
-            <td><button class="btn btn-sm btn-primary" data-act="am.pickClient" data-agency="${agencyId}" data-client="${c.id}">Open Client 360 →</button></td></tr>`)}
-        </tbody></table></div>` : empty('No assigned clients'))}
+        ` : ClientOverviewDirectory({ workspaceKey: amWsKey, agencyId, clients: amCards, canViewFinance: true })}
       </div>`,
     };
   }
@@ -643,6 +708,7 @@ export function accountWorkspacePage(opts: {
             delayedCount: delayedDeliv.length,
             verifiedUnits,
             committedUnits,
+            reportingPeriod: range,
           },
           fallbackFn: (q) => (v ? askWorkspace(v, q) : ''),
           navFn: (q) => {

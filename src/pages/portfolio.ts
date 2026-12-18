@@ -5,14 +5,34 @@ import {icon} from '../ui/icons.ts';
 import {actions,viewState,rerender} from '../app/core.ts';
 import {accountApi} from '../data/authClient.ts';
 import {operationalRepository} from '../data/operations.ts';
+import {fetchWorkspaceBundle, type WorkspaceBundle} from '../data/workspaceBundle.ts';
 import {businessSummary} from '../ui/research.ts';
 import {deliveryPulse,pulseCsv} from '../core/pulse.ts';
 import {summarize} from '../core/portfolioMetrics.ts';
-import {classifyCanonicalDeliveryHealth,isTaskAwaitingClientApproval,isTaskVerified} from '../core/canonicalMetrics.ts';
+import {
+  classifyCanonicalDeliveryHealth,
+  computeCanonicalDelivery,
+  computeCanonicalFinance,
+  isTaskAwaitingClientApproval,
+  isTaskVerified,
+  resolvePurchasedServices,
+} from '../core/canonicalMetrics.ts';
+import {
+  DashboardHeader,
+  dashboardSkeleton,
+  formatStandardDate,
+  formatStandardInr,
+  getResolvedWorkspaceRange,
+} from '../components/DashboardHeader.ts';
+import {
+  ClientOverviewDirectory,
+  type ClientOverviewCardData,
+} from '../components/ClientOverviewCards.ts';
+import { computePeriodDelta } from '../core/dateRange.ts';
 
 type Row=Record<string,any>;
 const root=(a:string)=>'agency:'+a+':operations:portfolio';
-const filters=(a:string)=>viewState(root(a)+':filter',{period:'90d',from:'',to:'',search:'',status:'',client:'',employee:'',department:'',wfView:'board'});
+const filters=(a:string)=>viewState(root(a)+':filter',{period:'this_month',from:'',to:'',search:'',status:'',client:'',employee:'',department:'',wfView:'board'});
 actions({
  'portfolio.export':el=>{
    const rows=Array.from(el.closest('[data-pulse]')!.querySelectorAll('tr'),tr=>Array.from(tr.cells,c=>c.textContent));
@@ -46,21 +66,29 @@ actions({
 }});
 
 async function load(a:string){
- const repo=operationalRepository(a);
- const [clients,team]=await Promise.all([accountApi<any>('/clients?agencyId='+a),accountApi<any>('/employees?agencyId='+a)]);
- const projects:Row[]=[];
- for(let offset=0;;offset+=100){
-   const batch=await repo.list('projects',{offset});
-   if(batch.some(p=>p.agency_id!==a))throw Error('Agency mismatch');
-   projects.push(...batch);
-   if(batch.length<100)break;
+ try{
+   const bundle=await fetchWorkspaceBundle(a,{role:'agency_admin'});
+   const viewMap=new Map(bundle.views.map(x=>[x.project.id,x.view]));
+   const projects=bundle.projects.map(p=>({...p,view:viewMap.get(p.id)}));
+   const team=(bundle.employees||[]).map((e:Row)=>({...e,name:e.full_name||e.name}));
+   return {clients:bundle.clients,projects,team,bundle};
+ }catch{
+   const repo=operationalRepository(a);
+   const [clients,team]=await Promise.all([accountApi<any>('/clients?agencyId='+a),accountApi<any>('/employees?agencyId='+a)]);
+   const projects:Row[]=[];
+   for(let offset=0;;offset+=100){
+     const batch=await repo.list('projects',{offset});
+     if(batch.some(p=>p.agency_id!==a))throw Error('Agency mismatch');
+     projects.push(...batch);
+     if(batch.length<100)break;
+   }
+   for(let n=0;n<projects.length;n+=4)await Promise.all(projects.slice(n,n+4).map(async p=>{
+     if(p.status!=='active')return;
+     p.view=(await accountApi<any>('/workspace',{method:'POST',body:{a,p:p.id,cmd:'view',d:{}}})).result;
+     if(p.view?.role!=='super_admin')throw Error('Administrator view unavailable');
+   }));
+   return {clients:clients.clients,projects,team:team.employees,bundle:null as WorkspaceBundle|null};
  }
- for(let n=0;n<projects.length;n+=4)await Promise.all(projects.slice(n,n+4).map(async p=>{
-   if(p.status!=='active')return;
-   p.view=(await accountApi<any>('/workspace',{method:'POST',body:{a,p:p.id,cmd:'view',d:{}}})).result;
-   if(p.view?.role!=='super_admin')throw Error('Administrator view unavailable');
- }));
- return {clients:clients.clients,projects,team:team.employees};
 }
 const metrics=(rows:any[][])=>html`<div class="cx-metrics">${rows.map(([label,value])=>html`<div><small>${label}</small><strong>${value}</strong></div>`)}</div>`;
 const ownerLabel=(t:Row,staff:Row[],team:Row[])=>{
@@ -99,29 +127,41 @@ const taskTable=(rows:Row[],staff:Row[],team:Row[],delivery:Row[],today:string,w
  </tbody></table></div>`:empty('No tasks in this view','Tasks appear here once a project scope is approved and scheduled.');
 export function portfolio(a:string,resource:any,tab:string,clientId='',part='Overview'){
  const res=resource(root(a),()=>load(a));
- if(!res.data)return res.error?alertBox('error','The authorized portfolio could not be loaded.'):html`<p role="status">Loading portfolio…</p>`;
- const {clients,projects,team}=res.data as {clients:Row[];projects:Row[];team:Row[]};
- const today=projects.find(p=>p.view)?.view.today||new Date().toISOString().slice(0,10);
- const f=filters(a),month=today.slice(0,8)+'01';
- const from=f.period==='custom'?f.from:f.period==='90d'?new Date(Date.parse(today)-89*86400000).toISOString().slice(0,10):f.period==='week'?new Date(Date.parse(today)-6*86400000).toISOString().slice(0,10):month;
- const to=f.period==='custom'?f.to:f.period==='month'?new Date(Date.UTC(+today.slice(0,4),+today.slice(5,7),0)).toISOString().slice(0,10):today;
+ if(!res.data)return res.error?alertBox('error','The authorized portfolio could not be loaded.'):dashboardSkeleton('Loading Agency Workspace…');
+ const {clients,projects,team,bundle}=res.data as {clients:Row[];projects:Row[];team:Row[];bundle:WorkspaceBundle|null};
+ const today=bundle?.today||projects.find(p=>p.view)?.view.today||new Date().toISOString().slice(0,10);
+ const tz=bundle?.timeZone||'Asia/Kolkata';
+ const wsKey=`admin:${a}`;
+ const {state:dState,range,comparisonRange}=getResolvedWorkspaceRange(wsKey,'this_month',tz);
+ const f=filters(a);
+ const from=range.from;
+ const to=range.to;
  const base='#/agency/'+a+'/clients';
  const selectedId=clientId||f.client;
  const selectedClient=clients.find(c=>c.id===selectedId);
- const filter=html`<section class="card" style="margin-bottom:16px"><div class="card-body" style="padding:12px 16px">
+ const dashHeader=DashboardHeader({
+   workspaceKey:wsKey,
+   agencyId:a,
+   role:'agency_admin',
+   title:tab==='overview'?'Agency Overview & Command Centre':tab==='clients'?'Client Portfolio':tab==='workflows'?'Workflows & Dependencies':tab==='qa-centre'?'Quality Centre':tab==='reports'?'Executive & Delivery Reports':tab==='growth'?'Growth Intelligence':'Agency Workspace',
+   subtitle:selectedClient?`Filtered to ${selectedClient.name} · ${range.label} (${formatStandardDate(from)} – ${formatStandardDate(to)})`:`${clients.filter(c=>c.status==='Active').length} active client(s) · Reporting period: ${formatStandardDate(from)} – ${formatStandardDate(to)}`,
+   askHref:`#/agency/${a}/ask`,
+   bundle,
+   defaultPreset:'this_month',
+   showDateFilter:!(clientId&&part==='Contract and Scope')&&tab!=='calendar',
+   showComparison:tab==='overview'||tab==='reports'||tab==='growth',
+   onRefreshTrigger:()=>{res.data=undefined;},
+ });
+ const filter=html`${dashHeader}<section class="card" style="margin-bottom:16px"><div class="card-body" style="padding:10px 14px">
  <form class="cx-filter" data-agency="${a}" data-submit="portfolio.filter" data-change="portfolio.select" style="margin:0;align-items:flex-end">
- ${!clientId?select({name:'client',label:'Client',value:f.client,options:[['','All clients ('+clients.length+')'],...clients.map(c=>[c.id,c.name])]}):''}
- ${select({name:'period',label:'Period',value:f.period,options:[['90d','Last 90 days'],['current','Month to date'],['week','Last 7 days'],['month','Calendar month'],['custom','Custom dates']]})}
- ${f.period==='custom'?html`${field({name:'from',label:'Custom start',type:'date',value:f.from})}${field({name:'to',label:'Custom end',type:'date',value:f.to})}`:''}
- ${tab==='clients'&&!clientId?html`${field({name:'search',label:'Search clients',value:f.search})}${select({name:'status',label:'Status',value:f.status,options:[['','All'],['Active','Active'],['Inactive','Inactive']]})}`:''}
+ ${!clientId?select({name:'client',label:'Client Scope',value:f.client,options:[['','All clients ('+clients.length+')'],...clients.map(c=>[c.id,c.name])]}):''}
+ ${tab==='clients'&&!clientId?html`${field({name:'search',label:'Search clients',value:f.search})}`:''}
  ${tab==='reports'?html`
  ${select({name:'department',label:'Delivery department',value:f.department,options:[['','All departments'],...Array.from(new Set(team.map(t=>t.department).filter(Boolean)),d=>[d,d])]})}
  ${select({name:'employee',label:'Delivery employee',value:f.employee,options:[['','All employees'],...team.filter(t=>t.user_id).map(t=>[t.user_id,t.name])]})}`:''}
  <div class="page-actions" style="margin:0">
-   ${f.period==='custom'?html`<button class="btn btn-primary">Apply</button>`:''}
-   <button type="button" class="btn" data-act="acct.refresh" data-prefix="agency:${a}:">${icon('refresh',14)} Refresh</button>
-   ${!clientId&&selectedClient?html`<a class="btn btn-primary" href="${base}/${selectedClient.id}">Open Client 360</a>
-   <button type="button" class="btn" data-act="portfolio.pickClient" data-agency="${a}" data-client="">All clients</button>`:''}
+   ${!clientId&&selectedClient?html`<a class="btn btn-primary btn-sm" href="${base}/${selectedClient.id}">Open Client 360</a>
+   <button type="button" class="btn btn-sm" data-act="portfolio.pickClient" data-agency="${a}" data-client="">All clients</button>`:''}
  </div></form>
  ${!clientId&&selectedClient?html`<div style="margin-top:8px;display:flex;align-items:center;gap:8px"><span class="muted small">Showing data for:</span>${badge(selectedClient.name,'blue')}<span class="muted small">${selectedClient.industry||selectedClient.website||''}</span></div>`:''}
  </div></section>`;
@@ -359,10 +399,38 @@ export function portfolio(a:string,resource:any,tab:string,clientId='',part='Ove
      const tone=health==='On Track'?'green':health==='Needs Attention'?'amber':health==='At Risk'?'red':'gray';
      return html`<tr><td class="strong">${c.name}</td><td class="small">${cm.services.join(', ')||'—'}</td><td style="text-align:right">${cm.period.contracted}</td><td style="text-align:right">${cm.period.verified}${dh.pct==null?'':' ('+pct+'%)'}</td><td>${badge(health,tone)}</td><td style="text-align:right">${cm.pendingApprovalsCount}</td><td><a class="btn btn-sm" href="${base}/${c.id}">Client 360 →</a></td></tr>`;
    })}</tbody></table></div>`:empty('No clients yet','Onboard your first client to track delivery.'),{actions:html`<a class="btn btn-sm btn-primary" href="${base}">All Clients</a>`});
-   const finCard=m.totals.length?card('Business Performance',html`<div class="kpi-strip">${m.totals.map(([k,v])=>html`<div class="kpi-strip-item"><small>${k}</small><strong>${v}</strong></div>`)}</div>`):'';
-   return html`${filter}${overview}${intelPanel}${portfolioTable}${charts3}${charts2}
+   const scopedProjIds=new Set(scoped.map(p=>p.id));
+   const canonFin=bundle?computeCanonicalFinance({
+     contracts:(bundle.contracts||[]).filter(c=>scopedProjIds.has(c.project_id)),
+     schedules:(bundle.schedules||[]).filter(s=>scopedProjIds.has(s.project_id)),
+     invoices:(bundle.invoices||[]).filter(i=>scopedProjIds.has(i.project_id)),
+     payments:(bundle.payments||[]).filter(pay=>scopedProjIds.has(pay.project_id)),
+     balances:bundle.balances||[],
+     today,
+   }):null;
+   const periodInvs=(bundle?.invoices||[]).filter(i=>scopedProjIds.has(i.project_id)&&i.state!=='draft'&&(!i.invoice_on||(i.invoice_on>=from&&i.invoice_on<=to)));
+   const periodInvMinor=periodInvs.reduce((s:number,i:Row)=>s+Number(i.base_minor||0),0);
+   const periodPays=(bundle?.payments||[]).filter(pay=>scopedProjIds.has(pay.project_id)&&pay.paid_on>=from&&pay.paid_on<=to);
+   const periodColMinor=periodPays.reduce((s:number,p:Row)=>s+Number(p.cash_minor||0)+Number(p.tds_minor||0),0);
+   let compNote='';
+   if(comparisonRange&&bundle){
+     const prevInvs=(bundle.invoices||[]).filter(i=>scopedProjIds.has(i.project_id)&&i.state!=='draft'&&i.invoice_on>=comparisonRange.from&&i.invoice_on<=comparisonRange.to);
+     const prevDelivs=allWork.filter(t=>t.due&&t.due>=comparisonRange.from&&t.due<=comparisonRange.to);
+     const hasHist=prevInvs.length>0||prevDelivs.length>0;
+     const prevInvMinor=prevInvs.reduce((s:number,i:Row)=>s+Number(i.base_minor||0),0);
+     const delta=computePeriodDelta(periodInvMinor,hasHist&&prevInvs.length?prevInvMinor:null,hasHist&&prevInvs.length>0,comparisonRange.label);
+     compNote=delta.label;
+   }
+   const finCard=canonFin?card('Financial Overview (Before Tax · Point-in-Time vs Period)',html`<div class="kpi-strip">
+     <div class="kpi-strip-item"><small>Monthly Retainer</small><strong>${canonFin.mrrMinor>0?formatStandardInr(canonFin.mrrMinor):'Unavailable'}</strong><span>Point-in-time active</span></div>
+     <div class="kpi-strip-item"><small>Invoice Raised (${range.label})</small><strong>${formatStandardInr(periodInvMinor)}</strong><span>${compNote||'Based on invoice issue date'}</span></div>
+     <div class="kpi-strip-item"><small>Amount Collected (${range.label})</small><strong>${formatStandardInr(periodColMinor)}</strong><span>Based on payment date</span></div>
+     <div class="kpi-strip-item"><small>Outstanding (All Open)</small><strong>${formatStandardInr(canonFin.outstandingBaseMinor)}</strong><span>Point-in-time net balance</span></div>
+     <div class="kpi-strip-item"><small>Overdue Exposure</small><strong style="color:${canonFin.overdueBaseMinor>0?'var(--red)':'inherit'}">${formatStandardInr(canonFin.overdueBaseMinor)}</strong><span>Past contractual due date</span></div>
+     <div class="kpi-strip-item"><small>Unbilled Retainer</small><strong>${formatStandardInr(canonFin.unbilledMinor)}</strong><span>Yet to be invoiced</span></div>
+   </div>`):(m.totals.length?card('Financial Overview',html`<div class="kpi-strip">${m.totals.map(([k,v])=>html`<div class="kpi-strip-item"><small>${k}</small><strong>${v}</strong></div>`)}</div>`):'');
+   return html`${filter}${overview}${intelPanel}${finCard}${portfolioTable}${charts3}${charts2}
    <div class="grid-2" style="margin-bottom:16px">${card('Project health & delivery',projectList)}${deadlinesCard}</div>
-   ${finCard}
    ${card('Team & Bandwidth',teamTable)}`;
  }
  if(client){
@@ -387,22 +455,54 @@ export function portfolio(a:string,resource:any,tab:string,clientId='',part='Ove
           <details><summary>Contract sources</summary><pre class="cx-source">${JSON.stringify(d.analysis?.evidence||{},null,2)}</pre></details>`}</div>`:'';
      })}`:projectList}`)}`;
  }
- const visible=clients.filter(c=>(!f.status||c.status===f.status)&&(c.name+' '+c.website).toLowerCase().includes(f.search.toLowerCase()));
- return html`${filter}<div class="cx-portfolio">${visible.length?visible.map(c=>{
-   const x=summarize(projects.filter(p=>p.client_id===c.id),from,to,today);
-   const pct=x.period.contracted?Math.round((x.period.verified/x.period.contracted)*100):0;
-   const fin=x.totals.filter(([k])=>/fee|Outstanding/i.test(String(k)));
-   return card(c.name,html`<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px"><span class="muted small">${c.website||c.industry||'—'}</span>${badge(c.status,c.status==='Active'?'green':'gray')}</div>
-   <div style="margin-bottom:10px">${x.services.length?x.services.map(s=>badge(s,'blue')).reduce((a,b)=>html`${a} ${b}`):badge('No purchased services','gray')}</div>
-   <div style="margin-bottom:10px">${progress(pct,{tone:pct>=85?'green':pct>=50?'blue':'amber',size:'sm'})}<span class="muted small">${x.period.verified}/${x.period.contracted} verified (${pct}%)</span></div>
-   <div class="cx-metrics" style="margin-bottom:10px">
-     <div><small>Projects</small><strong>${x.active.length}</strong></div>
-     <div><small>Overdue</small><strong>${x.late.length}</strong></div>
-     <div><small>Approvals</small><strong>${x.approvals.length}</strong></div>
-     ${fin.map(([k,v])=>html`<div><small>${k}</small><strong>${v}</strong></div>`)}
-   </div>
-   ${x.tasks.filter(t=>t.due>=today).sort((a,b)=>a.due.localeCompare(b.due)).slice(0,2).map(t=>html`<p class="small muted" style="margin:2px 0">${t.due} · ${t.title}</p>`)}
-   <div class="page-actions" style="margin-top:12px"><a class="btn btn-primary" href="${base}/${c.id}">Open workspace</a> ${invite(a,c)}</div>`);
- }):empty('No matching clients','Add a client or adjust the filters.')}</div>`;
+ const visible=clients.filter(c=>(!f.status||c.status===f.status)&&(c.name+' '+(c.website||'')).toLowerCase().includes(f.search.toLowerCase()));
+ const defaultAm=team.find(e=>/account/i.test(String(e.designation||e.role||'')))?.name||'Account Manager';
+ const cardItems:ClientOverviewCardData[]=visible.map(c=>{
+   const cProjs=projects.filter(p=>p.client_id===c.id);
+   const cProjIds=new Set(cProjs.map(p=>p.id));
+   const cWork=(bundle?.tasks||cProjs.flatMap(p=>p.view?.work||[])).filter((t:Row)=>cProjIds.has(t.project_id));
+   const cd=computeCanonicalDelivery(cWork,[],today);
+   const cf=bundle?computeCanonicalFinance({
+     contracts:(bundle.contracts||[]).filter(x=>cProjIds.has(x.project_id)),
+     schedules:(bundle.schedules||[]).filter(x=>cProjIds.has(x.project_id)),
+     invoices:(bundle.invoices||[]).filter(x=>cProjIds.has(x.project_id)),
+     payments:(bundle.payments||[]).filter(x=>cProjIds.has(x.project_id)),
+     balances:bundle.balances||[],
+     today,
+   }):null;
+   const svcs=resolvePurchasedServices(cProjs,(bundle?.contracts||[]).filter(x=>cProjIds.has(x.project_id)));
+   const hasScope=cProjs.some(p=>p.status==='active')&&(cd.expectedToDate>0||cd.committed>0);
+   const dh=hasScope?classifyCanonicalDeliveryHealth(cd.verifiedToDate,cd.expectedToDate):{label:'Insufficient Data' as const,tone:'gray' as const,pct:null};
+   const hLabel=!hasScope?'Insufficient Data':cd.overdue>0&&dh.label==='At Risk'?'At Risk':cd.overdue>0||dh.label==='Needs Attention'||cd.clientApprovals>0?'Needs Attention':dh.label==='On Schedule'?'On Track':dh.label;
+   const hTone=hLabel==='On Track'?'green':hLabel==='Needs Attention'?'amber':hLabel==='At Risk'?'red':'gray';
+   const urgent=cWork.filter((t:Row)=>t.kind==='task'&&!isTaskVerified(t)).sort((x:Row,y:Row)=>(x.due_on||x.due||'9999').localeCompare(y.due_on||y.due||'9999'))[0];
+   return {
+     id:c.id,
+     name:c.name,
+     website:c.website,
+     industry:c.industry,
+     engagementStatus:c.status||'Active',
+     accountManager:urgent?.details?.assigned_owner_name||defaultAm,
+     services:svcs,
+     healthLabel:hLabel as ClientOverviewCardData['healthLabel'],
+     healthTone:hTone,
+     verifiedUnits:cd.verified,
+     expectedUnits:cd.committed||cd.expectedToDate,
+     achievementPct:cd.committed?Math.round((cd.verified/cd.committed)*100):dh.pct,
+     activeProjectsCount:cProjs.filter(p=>p.status==='active').length,
+     overdueCount:cd.overdue,
+     pendingApprovalsCount:cd.clientApprovals,
+     blockedCount:cd.blocked+cd.openDependencies,
+     monthlyRetainerMinor:cf&&cf.mrrMinor>0?cf.mrrMinor:null,
+     outstandingMinor:cf?cf.outstandingBaseMinor:null,
+     overdueMinor:cf?cf.overdueBaseMinor:null,
+     priorityAction:urgent?{title:urgent.title,owner:urgent.details?.assigned_owner_name||defaultAm,dueOn:urgent.due_on||urgent.due}:null,
+     viewClientHref:`${base}/${c.id}`,
+     manageAccessHref:`${base}/${c.id}/Client-Users`,
+     scopeHref:`${base}/${c.id}/Contract-and-Scope`,
+     billingHref:`${base}/${c.id}/Finance`,
+   };
+ });
+ return html`${filter}${ClientOverviewDirectory({workspaceKey:wsKey,agencyId:a,clients:cardItems,canViewFinance:true})}`;
 }
 function invite(a:string,c:Row){return html`<button class="btn" data-act="acct.inviteClient" data-agency="${a}" data-id="${c.id}" data-name="${c.name}">Invite client user</button>`;}

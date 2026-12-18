@@ -24,7 +24,10 @@ import {
   emitNotification,listNotifications,markNotificationRead,recordAudit,searchWorkspaceRecords,
   type PreviewWorkspaceKey,
 } from '../core/integrationBus.ts';
-import {renderWorkspaceAskSutram,sutramActions,sutramSubmits} from '../components/askSutramHelper.ts';
+import { renderWorkspaceAskSutram, sutramActions, sutramSubmits } from '../components/askSutramHelper.ts';
+import { dashHeaderActions, getResolvedWorkspaceRange } from '../components/DashboardHeader.ts';
+import { clientDirActions } from '../components/ClientOverviewCards.ts';
+import { invalidateClientBundle, cancelWorkspaceBundleRequests } from '../data/workspaceBundle.ts';
 import {sutramVoice} from '../voice/sutramVoiceController.ts';
 import { adminSections as commonSections } from '../core/trial.ts';
 import {
@@ -157,6 +160,7 @@ function invalidate(prefix = ''): void {
 
 function invalidateAgencyResources(agencyId: string): void {
   if (!agencyId) return;
+  invalidateClientBundle(agencyId);
   for (const prefix of [`agency:${agencyId}`, `ops:${agencyId}`, `content:${agencyId}`, `fin:${agencyId}`, `am:${agencyId}`, `exec:${agencyId}`, `client:${agencyId}`]) {
     invalidate(prefix);
   }
@@ -167,6 +171,7 @@ export function resetAccountResources(): void {
   delete ui.view['acct-register'];
   stopWorkspacePreview('signout');
   clearPilot();clearClients();
+  invalidateClientBundle();
   invalidate();
 }
 
@@ -700,7 +705,7 @@ function agencyAdminPage(me: AccountMe, agency: AgencyAccess, tab: string, clien
         'What is our current MRR?',
         'Show me overdue payments.',
       ],
-      context:{agencyId:a,agencyName:agency.agencyName,role:'agency_admin'},
+      context:{agencyId:a,agencyName:agency.agencyName,role:'agency_admin',reportingPeriod:getResolvedWorkspaceRange(`admin:${a}`,'this_month','Asia/Kolkata').range},
       navFn:(q)=>{
         const ql=q.toLowerCase();
         const links:{label:string;href:string}[]=[];
@@ -1738,7 +1743,8 @@ actions({
     const isAdmin=Boolean(me?.agencies.some(a=>a.agencyId===agencyId&&a.role==='super_admin'&&a.status==='active'&&a.agencyStatus==='Active'));
     if(!isAdmin||!me)return;
     viewState('acct:shell:ui',{switcherOpen:false,notifOpen:false,notifCat:'all',searchQ:''}).switcherOpen=false;
-    for(const pfx of [`agency:${agencyId}`,`ops:${agencyId}`,`exec:${agencyId}`,`content:${agencyId}`,`am:${agencyId}`,`fin:${agencyId}`,`portal:${agencyId}`])invalidate(pfx);
+    sutramVoice.stopAll();
+    cancelWorkspaceBundleRequests(agencyId);
     if(ws==='overview'){
       stopWorkspacePreview(me.user.id);
       navigate(`#/agency/${agencyId}/overview`);
@@ -1746,6 +1752,7 @@ actions({
     }
     const cid=el.dataset.client||'';
     const cname=el.dataset.cname||'';
+    if(ws==='portal')invalidate(`portal:${agencyId}`);
     startWorkspacePreview({isSuperAdmin:true,initiatorUserId:me.user.id,agencyId,agencyName:el.dataset.name||'Agency',targetWorkspace:ws,clientId:cid,clientName:cname});
     if(ws==='portal'&&cid)navigate(`#/portal/${agencyId}/${cid}/dashboard`);
     else if(ws==='portal')navigate(`#/agency/${agencyId}/clients`);
@@ -1754,9 +1761,10 @@ actions({
   'acct.exitPreview':el=>{
     const me=(resources.get('me') as Resource<AccountMe>|undefined)?.data;
     const agencyId=el.dataset.agency||getWorkspacePreview()?.agencyId||'';
+    sutramVoice.stopAll();
     stopWorkspacePreview(me?.user.id||'admin');
     if(agencyId){
-      for(const pfx of [`agency:${agencyId}`,`ops:${agencyId}`,`exec:${agencyId}`,`content:${agencyId}`,`am:${agencyId}`,`fin:${agencyId}`,`portal:${agencyId}`])invalidate(pfx);
+      invalidate(`portal:${agencyId}`);
       navigate(`#/agency/${agencyId}/overview`);
     }else rerender();
   },
@@ -1769,7 +1777,8 @@ actions({
     if(!me||!agencyId||!cid)return;
     const isAdmin=Boolean(me.agencies.some(a=>a.agencyId===agencyId&&a.role==='super_admin'&&a.status==='active'&&a.agencyStatus==='Active'));
     if(!isAdmin)return;
-    for(const pfx of [`portal:${agencyId}`,`agency:${agencyId}`])invalidate(pfx);
+    sutramVoice.stopAll();
+    invalidate(`portal:${agencyId}`);
     startWorkspacePreview({isSuperAdmin:true,initiatorUserId:me.user.id,agencyId,agencyName:el.dataset.name||'Agency',targetWorkspace:'portal',clientId:cid,clientName:cname});
     navigate(`#/portal/${agencyId}/${cid}/dashboard`);
   },
@@ -2663,6 +2672,8 @@ actions({
     });
   },
   ...sutramActions,
+  ...dashHeaderActions,
+  ...clientDirActions,
   'acct.signout': async () => {
     sutramVoice.stopAll();
     await signOut();
@@ -2671,6 +2682,7 @@ actions({
     navigate('#/login');
   },
   'acct.refresh': (el) => {
+    invalidateClientBundle();
     invalidate(el.dataset.prefix || '');
     rerender();
   },

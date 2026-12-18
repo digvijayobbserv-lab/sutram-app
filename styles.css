@@ -1139,3 +1139,67 @@ input:disabled, select:disabled, textarea:disabled { background: var(--gray-50);
   .sutram-av-wrap { width: 112px; }
   .ask-sutram-msg { max-width: 96%; }
 }
+
+/* ---------------- Global Dashboard Header, Freshness, Skeletons & Client Cards Pro ---------------- */
+.dh-bar { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 16px; padding-bottom: 16px; margin-bottom: 18px; border-bottom: 1px solid var(--border); }
+.dh-left { flex: 1; min-width: 260px; }
+.dh-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.dh-title-row h1 { margin: 0; font-size: 1.45rem; font-weight: 700; letter-spacing: -0.02em; }
+.dh-sub { margin: 5px 0 0; font-size: 0.85rem; color: var(--muted, #667085); }
+
+.dh-freshness-wrap { position: relative; display: inline-block; }
+.dh-freshness-pill { display: inline-flex; align-items: center; gap: 7px; padding: 4px 10px; border-radius: 999px; background: var(--surface, #fff); border: 1px solid var(--border); font-size: 0.74rem; color: var(--text, #171717); cursor: pointer; transition: border-color 0.15s ease; }
+.dh-freshness-pill:hover { border-color: #E60000; }
+.dh-dot { width: 7px; height: 7px; border-radius: 50%; background: #16a34a; flex-shrink: 0; }
+.dh-dot.is-updating { background: #2563eb; animation: sutram-pulse 0.9s infinite; }
+.dh-dot.is-stale, .dh-dot.is-sync { background: #d97706; }
+.dh-dot.is-error { background: #dc2626; }
+.dh-state-tag { font-weight: 600; color: var(--muted, #64748b); border-left: 1px solid var(--border); padding-left: 7px; }
+.dh-popover { position: absolute; left: 0; top: calc(100% + 6px); width: 320px; max-width: 92vw; z-index: 60; background: var(--surface, #fff); border: 1px solid var(--border); border-radius: 10px; padding: 12px; box-shadow: 0 12px 28px rgba(0, 0, 0, 0.14); }
+.dh-pop-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px solid var(--border); font-size: 0.82rem; }
+.dh-pop-list { display: grid; gap: 8px; }
+.dh-pop-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+
+.dh-right { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
+.dh-filter-group { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+.dh-select-wrap { display: flex; flex-direction: column; gap: 3px; }
+.dh-lbl { font-size: 0.68rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted, #64748b); }
+.dh-select-wrap select, .dh-custom-range input { height: 32px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface, #fff); color: var(--text, #171717); font-size: 0.8rem; }
+.dh-custom-range { display: inline-flex; align-items: center; gap: 6px; }
+.dh-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+
+/* Lightweight Skeletons */
+.skel-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.skel-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+.skel-box, .skel-card { border-radius: 10px; border: 1px solid var(--border); background: linear-gradient(90deg, var(--bg, #f3f4f6) 25%, var(--surface, #fff) 50%, var(--bg, #f3f4f6) 75%); background-size: 200% 100%; animation: sutram-shimmer 1.3s ease-in-out infinite; }
+.skel-box { height: 74px; }
+.skel-card { height: 220px; }
+@keyframes sutram-shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+
+/* Redesigned Client Overview Cards */
+.client-pro-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 16px; margin: 14px 0; }
+.client-pro-card { border: 1px solid var(--border); border-radius: 12px; background: var(--surface, #fff); padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; transition: border-color 0.15s ease, box-shadow 0.15s ease; }
+.client-pro-card:hover { border-color: #cbd5e1; box-shadow: 0 6px 20px rgba(16, 16, 16, 0.05); }
+.client-pro-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.client-pro-id { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.client-monogram { width: 38px; height: 38px; border-radius: 10px; background: #101010; color: #fff; font-weight: 700; font-size: 0.85rem; display: flex; align-items: center; justify-content: center; flex-shrink: 0; border-bottom: 2px solid #E60000; }
+.client-pro-badges { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.client-pro-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; padding: 8px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.client-pro-metrics div small { display: block; font-size: 0.7rem; color: var(--muted, #64748b); }
+.client-pro-metrics div strong { font-size: 0.92rem; }
+.client-pro-fin { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; font-size: 0.78rem; }
+.client-pro-fin div small { display: block; font-size: 0.7rem; color: var(--muted, #64748b); }
+.client-pro-priority { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: 8px; background: var(--bg, #F7F7F8); font-size: 0.78rem; }
+.client-pro-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; padding-top: 4px; }
+.client-pro-menu { position: relative; }
+.client-pro-menu summary { list-style: none; cursor: pointer; }
+.client-pro-menu[open] .client-pro-dropdown { display: grid; }
+.client-pro-dropdown { display: none; position: absolute; right: 0; bottom: calc(100% + 4px); min-width: 170px; z-index: 30; background: var(--surface, #fff); border: 1px solid var(--border); border-radius: 8px; padding: 6px; gap: 4px; box-shadow: 0 8px 20px rgba(0, 0, 0, 0.12); }
+
+:root[data-theme="dark"] .dh-freshness-pill,
+:root[data-theme="dark"] .dh-popover,
+:root[data-theme="dark"] .dh-select-wrap select,
+:root[data-theme="dark"] .dh-custom-range input,
+:root[data-theme="dark"] .client-pro-card,
+:root[data-theme="dark"] .client-pro-dropdown { background: #111827; border-color: #273244; color: #f1f5f9; }
+:root[data-theme="dark"] .client-pro-priority { background: #0d1320; }

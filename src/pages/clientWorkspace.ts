@@ -8,6 +8,8 @@ import { askWorkspace, compareDelivery, money } from '../core/operationalAnswers
 import { renderWorkspaceAskSutram } from '../components/askSutramHelper.ts';
 import type { Collection, OperationRow } from '../core/operations.ts';
 import { resolveStage } from '../core/workflowEngine.ts';
+import { fetchWorkspaceBundle, synthesizeProjectViews, type WorkspaceBundle } from '../data/workspaceBundle.ts';
+import { DashboardHeader, dashboardSkeleton, getResolvedWorkspaceRange } from '../components/DashboardHeader.ts';
 
 type Row = Record<string, any>;
 
@@ -55,6 +57,25 @@ const healthOf = (expected: number, verified: number) => {
 };
 
 async function loadClientWorkspace(agencyId: string, clientId: string, userId: string) {
+  let bundle: WorkspaceBundle | null = null;
+  try {
+    bundle = await fetchWorkspaceBundle(agencyId, { role: 'client', clientId });
+    const projects = (bundle.projects || []).filter((p: any) => p.client_id === clientId);
+    const pids = new Set(projects.map((p: any) => p.id));
+    const allTasks = (bundle.tasks || []) as OperationRow[];
+    const tasks = allTasks.filter((w) => pids.has(w.project_id) && (w.kind === 'task' || !w.kind));
+    const dependencies = allTasks.filter((w) => pids.has(w.project_id) && w.kind === 'dependency');
+    const reports = ((bundle.reports?.length ? bundle.reports : allTasks) as OperationRow[]).filter(
+      (r) => pids.has(r.project_id) && r.state === 'published',
+    );
+    const contracts = (bundle.contracts || []).filter((c: any) => pids.has(c.project_id));
+    const invoices = (bundle.invoices || []).filter((i: any) => pids.has(i.project_id) && i.state !== 'draft');
+    const balances = (bundle.balances || []).filter((b: any) => pids.has(b.project_id) && invoices.some((i: any) => i.id === b.id));
+    const views = synthesizeProjectViews(bundle, clientId) as Row[];
+    return { projects, tasks, dependencies, contracts, views, reports, invoices, balances, userId, bundle };
+  } catch {
+    bundle = null;
+  }
   const repo = operationalRepository(agencyId);
   async function read(table: Collection, kind?: string) {
     const out: OperationRow[] = [];
@@ -95,7 +116,7 @@ async function loadClientWorkspace(agencyId: string, clientId: string, userId: s
   const reports = allReports.filter((r) => pids.has(r.project_id) && r.state === 'published');
   const invoices = allInvoices.filter((i) => pids.has(i.project_id) && i.state !== 'draft');
   const balances = allBalances.filter((b) => pids.has(b.project_id) && invoices.some((i) => i.id === b.id));
-  return { projects, tasks, dependencies, contracts, views, reports, invoices, balances, userId };
+  return { projects, tasks, dependencies, contracts, views, reports, invoices, balances, userId, bundle };
 }
 
 export function clientWorkspacePage(opts: {
@@ -121,11 +142,12 @@ export function clientWorkspacePage(opts: {
   if (res.status === 'loading' || !res.data) {
     return {
       title: `${clientName} · Client Workspace`,
-      page: html`<div class="page">${card(clientName, res.error ? alertBox('error', 'Unable to load authorized client records.') : html`<p class="muted" role="status">Loading your workspace…</p>`)}</div>`,
+      page: html`<div class="page">${res.error ? card(clientName, alertBox('error', 'Unable to load authorized client records.')) : dashboardSkeleton(clientName)}</div>`,
     };
   }
 
-  const { projects, tasks, dependencies = [], contracts, views, reports, invoices, balances } = res.data as Awaited<ReturnType<typeof loadClientWorkspace>>;
+  const { projects, tasks, dependencies = [], contracts, views, reports, invoices, balances, bundle } = res.data as Awaited<ReturnType<typeof loadClientWorkspace>>;
+  const { range: activeRange } = getResolvedWorkspaceRange(key, 'this_month', bundle?.timeZone || 'Asia/Kolkata');
   const projectOf = (pid?: string) => projects.find((p) => p.id === pid)?.name || clientName;
   const primary = views[0];
   const v = primary?.view;
@@ -220,8 +242,20 @@ export function clientWorkspacePage(opts: {
     return {
       title: `${clientName} · Dashboard`,
       page: html`<div class="page">
-        <div class="page-head"><div><h1 style="margin:0">Your engagement at a glance</h1><p class="muted">Welcome, ${userName.split(' ')[0]} · ${clientName} with ${agencyName}</p></div>
-        <div class="page-actions"><button class="btn btn-sm" data-act="acct.refresh" data-prefix="${key}">Refresh</button></div></div>
+        ${DashboardHeader({
+          workspaceKey: key,
+          agencyId,
+          role: 'client',
+          clientId,
+          title: 'Your engagement at a glance',
+          subtitle: `Welcome, ${userName.split(' ')[0]} · ${clientName} with ${agencyName}`,
+          askHref: `${base}/ask`,
+          bundle,
+          defaultPreset: 'this_month',
+          showDateFilter: true,
+          showComparison: false,
+          onRefreshTrigger: key,
+        })}
         ${kpiStrip}
         <div class="grid-2" style="margin-bottom:16px">${perfCard}${delivCard}</div>
         <div class="grid-2" style="margin-bottom:16px">${attentionCard}${card('Recent Updates', reports.length || allDelivery.some((d) => d.verified) ? html`<div class="list">
@@ -521,7 +555,7 @@ export function clientWorkspacePage(opts: {
           userName: userName || clientName,
           greetingSummary: `${verifiedUnits} of ${committedUnits} deliverables verified · ${pendingApprovals.length} approval(s) pending · ${pendingActions.length} client action(s) pending.`,
           suggestedPrompts: prompts,
-          context: { isCommercial, copilotContext },
+          context: { isCommercial, copilotContext, reportingPeriod: activeRange },
           fallbackFn: answerClientQuestion,
           cardsFn: (q) => {
             const ql = q.toLowerCase();

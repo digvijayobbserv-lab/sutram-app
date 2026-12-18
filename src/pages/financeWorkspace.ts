@@ -4,9 +4,11 @@ import { card, empty, badge, progress, alertBox } from '../ui/components.ts';
 import { loadLedger } from './liveFinance.ts';
 import { operationalRepository } from '../data/operations.ts';
 import { accountApi } from '../data/authClient.ts';
+import { fetchWorkspaceBundle, type WorkspaceBundle } from '../data/workspaceBundle.ts';
 import { viewState, rerender } from '../app/core.ts';
 import { askWorkspace } from '../core/operationalAnswers.ts';
 import { renderWorkspaceAskSutram } from '../components/askSutramHelper.ts';
+import { DashboardHeader, dashboardSkeleton, formatStandardDate, formatStandardInr, getResolvedWorkspaceRange } from '../components/DashboardHeader.ts';
 import { pulseCsv } from '../core/pulse.ts';
 import { computeCanonicalFinance } from '../core/canonicalMetrics.ts';
 
@@ -56,26 +58,51 @@ const fmtMoney = (currency: string | undefined, minor: unknown) => {
 
 const sumBig = (rows: Row[], field: string) => rows.reduce((acc, r) => acc + (toBigInt(r[field]) ?? 0n), 0n);
 
-async function loadFinanceWorkspace(agencyId: string) {
-  const repo = operationalRepository(agencyId);
-  const ledgerPromise = loadLedger(agencyId, repo);
-  const viewsPromise = Promise.race([
-    ledgerPromise.then((l) =>
-      Promise.all(l.projects.filter((x) => x.status === 'active').map(async (p) => {
-        try {
-          const res = await accountApi<any>('/workspace', { method: 'POST', body: { a: agencyId, p: p.id, cmd: 'view', d: {} }, signal: AbortSignal.timeout(1200) });
-          return res.result ? { project: p, view: res.result } : null;
-        } catch { return null; }
-      })).then((arr) => arr.filter((x): x is Row => Boolean(x))),
-    ).catch(() => []),
-    new Promise<Row[]>((resolve) => setTimeout(() => resolve([]), 1300)),
-  ]);
-  const [ledger, clientsRes, views] = await Promise.all([
-    ledgerPromise,
-    accountApi<{ clients: Row[] }>(`/clients?agencyId=${agencyId}`).catch(() => ({ clients: [] })),
-    viewsPromise,
-  ]);
-  return { ledger, clients: clientsRes.clients || [], views };
+async function loadFinanceWorkspace(agencyId: string, role = 'finance') {
+  try {
+    const bundle = await fetchWorkspaceBundle(agencyId, { role });
+    const balMap = new Map((bundle.balances || []).map((b: Row) => [b.invoice_id, b]));
+    const balances = (bundle.invoices || []).map((inv: Row) => {
+      const b = balMap.get(inv.id);
+      const gross = Number(inv.gross_minor || Number(inv.base_minor || 0) + Number(inv.gst_minor || 0));
+      const rec = Number(b?.received_minor ?? 0);
+      const tds = Number(b?.tds_minor ?? 0);
+      const out = Number(b?.outstanding_minor ?? Math.max(0, gross - rec - tds));
+      return {
+        id: inv.id,
+        agency_id: agencyId,
+        project_id: inv.project_id,
+        currency: inv.currency || bundle.currency || 'INR',
+        base_minor: inv.base_minor || 0,
+        gst_minor: inv.gst_minor || 0,
+        gross_minor: gross,
+        expected_tds_minor: inv.expected_tds_minor || 0,
+        received_minor: rec,
+        tds_minor: tds,
+        outstanding_minor: out,
+      };
+    });
+    return {
+      ledger: {
+        projects: bundle.projects || [],
+        contracts: bundle.contracts || [],
+        schedules: bundle.schedules || [],
+        invoices: bundle.invoices || [],
+        payments: bundle.payments || [],
+        balances,
+      },
+      clients: bundle.clients || [],
+      views: bundle.views,
+      bundle: bundle as WorkspaceBundle | null,
+    };
+  } catch {
+    const repo = operationalRepository(agencyId);
+    const [ledger, clientsRes] = await Promise.all([
+      loadLedger(agencyId, repo),
+      accountApi<{ clients: Row[] }>(`/clients?agencyId=${agencyId}`).catch(() => ({ clients: [] })),
+    ]);
+    return { ledger, clients: clientsRes.clients || [], views: [] as Row[], bundle: null as WorkspaceBundle | null };
+  }
 }
 
 export function financeWorkspacePage(opts: {
@@ -99,16 +126,32 @@ export function financeWorkspacePage(opts: {
   if (res.status === 'loading' || !res.data) {
     return {
       title: `${agencyName} · Finance Workspace`,
-      page: html`<div class="page">${card('Finance Workspace', res.error ? html`${alertBox('error', 'Unable to load authorized ledger records.')}<div style="margin-top:10px"><button class="btn btn-sm btn-primary" data-act="acct.refresh" data-prefix="${key}">Retry Loading Ledger</button></div>` : html`<p class="muted" role="status">Loading financial command centre…</p>`)}</div>`,
+      page: res.error ? html`<div class="page">${card('Finance Workspace', html`${alertBox('error', 'Unable to load authorized ledger records.')}<div style="margin-top:10px"><button class="btn btn-sm btn-primary" data-act="acct.refresh" data-prefix="${key}">Retry Loading Ledger</button></div>`)}</div>` : dashboardSkeleton('Finance & Billing Command Centre'),
     };
   }
 
-  const { ledger, clients, views } = res.data as Awaited<ReturnType<typeof loadFinanceWorkspace>>;
+  const { ledger, clients, views, bundle } = res.data as Awaited<ReturnType<typeof loadFinanceWorkspace>>;
   const selectedClient = clients.find((c) => c.id === state.clientId);
   const scopedProjects = selectedClient ? ledger.projects.filter((p) => p.client_id === selectedClient.id) : ledger.projects;
   const pids = new Set(scopedProjects.map((p) => p.id));
   const scopedViews = views.filter((x) => pids.has(x.project.id));
-  const today = scopedViews[0]?.view.today || new Date().toISOString().slice(0, 10);
+  const today = bundle?.today || scopedViews[0]?.view.today || new Date().toISOString().slice(0, 10);
+  const tz = bundle?.timeZone || 'Asia/Kolkata';
+  const finWsKey = `fin:${agencyId}`;
+  const { range } = getResolvedWorkspaceRange(finWsKey, 'this_month', tz);
+  const finHeader = (hTitle: string, hSub: string, showComp = false) => DashboardHeader({
+    workspaceKey: finWsKey,
+    agencyId,
+    role: 'finance',
+    title: hTitle,
+    subtitle: `${hSub} · ${formatStandardDate(range.from)} – ${formatStandardDate(range.to)}`,
+    askHref: `${base}/ask`,
+    bundle,
+    defaultPreset: 'this_month',
+    showDateFilter: tab !== 'settings',
+    showComparison: showComp,
+    onRefreshTrigger: () => { res.data = undefined; },
+  });
 
   const schedules = ledger.schedules.filter((s) => pids.has(s.project_id));
   const invoices = ledger.invoices.filter((i) => pids.has(i.project_id));
@@ -240,7 +283,7 @@ export function financeWorkspacePage(opts: {
     return {
       title: `${agencyName} · Financial Command Centre`,
       page: html`<div class="page">
-        <div class="page-head"><div><h1 style="margin:0">Your financial command centre.</h1><p class="muted">Financial clarity. Revenue accountability. Predictable growth. · ${userName}</p></div></div>
+        ${finHeader('Financial Command Centre', `Financial clarity & collections · ${userName}`, true)}
         ${filterBar}
         <div class="kpi-strip">
           <div class="kpi-strip-item"><small>Active Retainer (MRR)</small><strong>${fmtMoney(currency, mrr)}</strong><span>Before applicable taxes</span></div>
@@ -522,6 +565,7 @@ export function financeWorkspacePage(opts: {
             totalCollectedFormatted: fmtMoney(currency, totalCollected),
             totalOutstandingFormatted: fmtMoney(currency, totalOutstanding),
             draftInvoicesCount: draftInvoices.length,
+            reportingPeriod: range,
           },
           fallbackFn: (q) => (v ? askWorkspace(v, q) : ''),
           cardsFn: () => [{

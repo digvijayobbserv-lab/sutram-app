@@ -3,9 +3,11 @@ import type { Raw } from '../ui/html.ts';
 import { card, empty, badge, alertBox } from '../ui/components.ts';
 import { operationalRepository } from '../data/operations.ts';
 import { accountApi } from '../data/authClient.ts';
+import { fetchWorkspaceBundle, type WorkspaceBundle } from '../data/workspaceBundle.ts';
 import { viewState, rerender } from '../app/core.ts';
 import { askWorkspace } from '../core/operationalAnswers.ts';
 import { renderWorkspaceAskSutram } from '../components/askSutramHelper.ts';
+import { DashboardHeader, dashboardSkeleton, formatStandardDate, getResolvedWorkspaceRange } from '../components/DashboardHeader.ts';
 import type { Collection, OperationRow } from '../core/operations.ts';
 import { resolveStage, stageLabel, stageTone } from '../core/workflowEngine.ts';
 import type { QcFinding, ContentVersion } from '../core/workflowEngine.ts';
@@ -42,41 +44,44 @@ const isContentLead = (role: string) => ['content_tl', 'content_lead'].includes(
 const isContentReviewer = (role: string) => isContentLead(role) || role === 'qa_exec';
 
 async function loadContentWorkspace(agencyId: string, role: string) {
-  const repo = operationalRepository(agencyId);
-  const review = isContentReviewer(role);
-  async function read(table: Collection, kind?: string, mine = false) {
-    const out: OperationRow[] = [];
-    for (let offset = 0; ; offset += 500) {
-      const batch = await repo.list(table, { offset, limit: 500, kind, mine });
-      if (batch.some((r) => r.agency_id !== agencyId)) throw Error('Tenant mismatch');
-      out.push(...batch);
-      if (batch.length < 500) return out;
+  try {
+    const bundle = await fetchWorkspaceBundle(agencyId, { role: 'content' });
+    const activeProjects = (bundle.projects || []).filter((x) => x.status === 'active');
+    const assignedClientIds = new Set(activeProjects.map((p) => p.client_id).filter(Boolean));
+    const clients = (bundle.clients || []).filter((c) => !['Archived', 'Inactive'].includes(String(c.status || '')) && assignedClientIds.has(c.id));
+    return {
+      projects: activeProjects,
+      clients,
+      views: bundle.views,
+      tasks: bundle.tasks.filter((t) => t.kind === 'task'),
+      evidence: bundle.evidence,
+      qaDecisions: bundle.qaDecisions,
+      bundle: bundle as WorkspaceBundle | null,
+    };
+  } catch {
+    const repo = operationalRepository(agencyId);
+    const review = isContentReviewer(role);
+    async function read(table: Collection, kind?: string, mine = false) {
+      const out: OperationRow[] = [];
+      for (let offset = 0; ; offset += 500) {
+        const batch = await repo.list(table, { offset, limit: 500, kind, mine });
+        if (batch.some((r) => r.agency_id !== agencyId)) throw Error('Tenant mismatch');
+        out.push(...batch);
+        if (batch.length < 500) return out;
+      }
     }
+    const [projects, clientsRes, tasks, evidence, qaDecisions] = await Promise.all([
+      read('projects').catch(() => []),
+      accountApi<{ clients: Row[] }>(`/clients?agencyId=${agencyId}`).catch(() => ({ clients: [] })),
+      read('work', 'task', !review).catch(() => []),
+      read('work', 'evidence', false).catch(() => []),
+      read('work', 'qa', false).catch(() => []),
+    ]);
+    const activeProjects = projects.filter((x) => x.status === 'active');
+    const assignedClientIds = new Set(activeProjects.map((p) => p.client_id).filter(Boolean));
+    const clients = (clientsRes.clients || []).filter((c) => !['Archived', 'Inactive'].includes(String(c.status || '')) && assignedClientIds.has(c.id));
+    return { projects: activeProjects, clients, views: [] as Row[], tasks, evidence, qaDecisions, bundle: null as WorkspaceBundle | null };
   }
-  const projectsPromise = read('projects').catch(() => []);
-  const viewsPromise = Promise.race([
-    projectsPromise.then((projs) =>
-      Promise.all(projs.filter((x) => x.status === 'active').map(async (p) => {
-        try {
-          const res = await accountApi<any>('/workspace', { method: 'POST', body: { a: agencyId, p: p.id, cmd: 'view', d: {} }, signal: AbortSignal.timeout(1200) });
-          return res.result ? { project: p, view: res.result } : null;
-        } catch { return null; }
-      })).then((arr) => arr.filter((x): x is Row => Boolean(x))),
-    ).catch(() => []),
-    new Promise<Row[]>((resolve) => setTimeout(() => resolve([]), 1300)),
-  ]);
-  const [projects, clientsRes, tasks, evidence, qaDecisions, views] = await Promise.all([
-    projectsPromise,
-    accountApi<{ clients: Row[] }>(`/clients?agencyId=${agencyId}`).catch(() => ({ clients: [] })),
-    read('work', 'task', !review).catch(() => []),
-    read('work', 'evidence', false).catch(() => []),
-    read('work', 'qa', false).catch(() => []),
-    viewsPromise,
-  ]);
-  const activeProjects = projects.filter((x) => x.status === 'active');
-  const assignedClientIds = new Set(activeProjects.map((p) => p.client_id).filter(Boolean));
-  const clients = (clientsRes.clients || []).filter((c) => !['Archived', 'Inactive'].includes(String(c.status || '')) && assignedClientIds.has(c.id));
-  return { projects: activeProjects, clients, views, tasks, evidence, qaDecisions };
 }
 
 export function contentWorkspacePage(opts: {
@@ -106,16 +111,31 @@ export function contentWorkspacePage(opts: {
   if (res.status === 'loading' || !res.data) {
     return {
       title: `${agencyName} · Content Workspace`,
-      page: html`<div class="page">${card('Content Workspace', res.error ? alertBox('error', 'Unable to load content workspace.') : html`<p class="muted" role="status">Loading your creative command centre…</p>`)}</div>`,
+      page: res.error ? html`<div class="page">${card('Content Workspace', alertBox('error', 'Unable to load content workspace.'))}</div>` : dashboardSkeleton('Content Production Workspace'),
     };
   }
 
-  const { projects, clients, views, tasks, evidence, qaDecisions } = res.data as Awaited<ReturnType<typeof loadContentWorkspace>>;
+  const { projects, clients, views, tasks, evidence, qaDecisions, bundle } = res.data as Awaited<ReturnType<typeof loadContentWorkspace>>;
   const selectedClient = clients.find((c) => c.id === state.clientId);
   const scopedProjects = selectedClient ? projects.filter((p) => p.client_id === selectedClient.id) : projects;
   const scopedPids = new Set(scopedProjects.map((p) => p.id));
   const scopedViews = views.filter((x) => scopedPids.has(x.project.id));
-  const today = scopedViews[0]?.view.today || new Date().toISOString().slice(0, 10);
+  const today = bundle?.today || scopedViews[0]?.view.today || new Date().toISOString().slice(0, 10);
+  const tz = bundle?.timeZone || 'Asia/Kolkata';
+  const contentWsKey = `content:${agencyId}`;
+  const { range } = getResolvedWorkspaceRange(contentWsKey, 'this_month', tz);
+  const contentHeader = (hTitle: string, hSub: string) => DashboardHeader({
+    workspaceKey: contentWsKey,
+    agencyId,
+    role: 'content',
+    title: hTitle,
+    subtitle: `${hSub} · ${formatStandardDate(range.from)} – ${formatStandardDate(range.to)}`,
+    askHref: `${base}/ask`,
+    bundle,
+    defaultPreset: 'this_month',
+    showDateFilter: tab !== 'settings',
+    onRefreshTrigger: () => { res.data = undefined; },
+  });
 
   const clientOf = (pid: string) => {
     const p = projects.find((x) => x.id === pid);
@@ -170,7 +190,7 @@ export function contentWorkspacePage(opts: {
     return {
       title: `${agencyName} · Content Dashboard`,
       page: html`<div class="page">
-        <div class="page-head"><div><h1 style="margin:0">Your creative command centre.</h1><p class="muted">Manage briefs, create content and deliver with confidence. · ${userName}</p></div></div>
+        ${contentHeader('Content Production Hub', `Assigned briefs, editorial drafts & QA · ${userName}`)}
         ${clientBar}
         <div class="kpi-strip">
           <div class="kpi-strip-item"><small>Assigned Pieces</small><strong>${myAssignments.length}</strong><span>Active scope</span></div>
@@ -468,6 +488,7 @@ export function contentWorkspacePage(opts: {
           context: {
             clients: clients.map((c) => c.name),
             contentTasksCount: allTasks.length,
+            reportingPeriod: range,
           },
           fallbackFn: (q) => (v ? askWorkspace(v, q) : ''),
           navFn: (q) => {

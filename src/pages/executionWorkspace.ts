@@ -4,9 +4,11 @@ import { card, empty, badge, progress, alertBox } from '../ui/components.ts';
 import { operationalRepository } from '../data/operations.ts';
 import { computeCanonicalDelivery, isTaskVerified } from '../core/canonicalMetrics.ts';
 import { accountApi } from '../data/authClient.ts';
+import { fetchWorkspaceBundle, type WorkspaceBundle } from '../data/workspaceBundle.ts';
 import { viewState, rerender } from '../app/core.ts';
 import { askWorkspace } from '../core/operationalAnswers.ts';
 import { renderWorkspaceAskSutram } from '../components/askSutramHelper.ts';
+import { DashboardHeader, dashboardSkeleton, formatStandardDate, getResolvedWorkspaceRange } from '../components/DashboardHeader.ts';
 import type { Collection, OperationRow } from '../core/operations.ts';
 import { resolveStage, stageLabel, stageTone } from '../core/workflowEngine.ts';
 import type { QcFinding } from '../core/workflowEngine.ts';
@@ -51,43 +53,48 @@ const isLeadRole = (role: string) => ['cod', 'project_manager', 'seo_tl', 'conte
 const isReviewerRole = (role: string) => isLeadRole(role) || role === 'qa_exec';
 
 async function loadExecutionWorkspace(agencyId: string, role: string) {
-  const repo = operationalRepository(agencyId);
-  const review = isReviewerRole(role);
-  async function read(table: Collection, kind?: string, mine = false) {
-    const out: OperationRow[] = [];
-    for (let offset = 0; ; offset += 500) {
-      const batch = await repo.list(table, { offset, limit: 500, kind, mine });
-      if (batch.some((r) => r.agency_id !== agencyId)) throw Error('Tenant mismatch');
-      out.push(...batch);
-      if (batch.length < 500) return out;
+  try {
+    const bundle = await fetchWorkspaceBundle(agencyId, { role: 'execution' });
+    const activeProjects = (bundle.projects || []).filter((x) => x.status === 'active');
+    const assignedClientIds = new Set(activeProjects.map((p) => p.client_id).filter(Boolean));
+    const clients = (bundle.clients || []).filter((c) => !['Archived', 'Inactive'].includes(String(c.status || '')) && assignedClientIds.has(c.id));
+    return {
+      projects: activeProjects,
+      clients,
+      views: bundle.views,
+      tasks: bundle.tasks.filter((t) => t.kind === 'task'),
+      dependencies: bundle.tasks.filter((t) => t.kind === 'dependency'),
+      evidence: bundle.evidence,
+      qaDecisions: bundle.qaDecisions,
+      reports: bundle.reports,
+      bundle: bundle as WorkspaceBundle | null,
+    };
+  } catch {
+    const repo = operationalRepository(agencyId);
+    const review = isReviewerRole(role);
+    async function read(table: Collection, kind?: string, mine = false) {
+      const out: OperationRow[] = [];
+      for (let offset = 0; ; offset += 500) {
+        const batch = await repo.list(table, { offset, limit: 500, kind, mine });
+        if (batch.some((r) => r.agency_id !== agencyId)) throw Error('Tenant mismatch');
+        out.push(...batch);
+        if (batch.length < 500) return out;
+      }
     }
+    const [projects, clientsRes, tasks, dependencies, evidence, qaDecisions, reports] = await Promise.all([
+      read('projects').catch(() => []),
+      accountApi<{ clients: Row[] }>(`/clients?agencyId=${agencyId}`).catch(() => ({ clients: [] })),
+      read('work', 'task', !review).catch(() => []),
+      read('work', 'dependency', false).catch(() => []),
+      read('work', 'evidence', false).catch(() => []),
+      read('work', 'qa', false).catch(() => []),
+      read('work', 'report', false).catch(() => []),
+    ]);
+    const activeProjects = projects.filter((x) => x.status === 'active');
+    const assignedClientIds = new Set(activeProjects.map((p) => p.client_id).filter(Boolean));
+    const clients = (clientsRes.clients || []).filter((c) => !['Archived', 'Inactive'].includes(String(c.status || '')) && assignedClientIds.has(c.id));
+    return { projects: activeProjects, clients, views: [] as Row[], tasks, dependencies, evidence, qaDecisions, reports, bundle: null as WorkspaceBundle | null };
   }
-  const projectsPromise = read('projects').catch(() => []);
-  const viewsPromise = Promise.race([
-    projectsPromise.then((projs) =>
-      Promise.all(projs.filter((x) => x.status === 'active').map(async (p) => {
-        try {
-          const res = await accountApi<any>('/workspace', { method: 'POST', body: { a: agencyId, p: p.id, cmd: 'view', d: {} }, signal: AbortSignal.timeout(1200) });
-          return res.result ? { project: p, view: res.result } : null;
-        } catch { return null; }
-      })).then((arr) => arr.filter((x): x is Row => Boolean(x))),
-    ).catch(() => []),
-    new Promise<Row[]>((resolve) => setTimeout(() => resolve([]), 1300)),
-  ]);
-  const [projects, clientsRes, tasks, dependencies, evidence, qaDecisions, reports, views] = await Promise.all([
-    projectsPromise,
-    accountApi<{ clients: Row[] }>(`/clients?agencyId=${agencyId}`).catch(() => ({ clients: [] })),
-    read('work', 'task', !review).catch(() => []),
-    read('work', 'dependency', false).catch(() => []),
-    read('work', 'evidence', false).catch(() => []),
-    read('work', 'qa', false).catch(() => []),
-    read('work', 'report', false).catch(() => []),
-    viewsPromise,
-  ]);
-  const activeProjects = projects.filter((x) => x.status === 'active');
-  const assignedClientIds = new Set(activeProjects.map((p) => p.client_id).filter(Boolean));
-  const clients = (clientsRes.clients || []).filter((c) => !['Archived', 'Inactive'].includes(String(c.status || '')) && assignedClientIds.has(c.id));
-  return { projects: activeProjects, clients, views, tasks, dependencies, evidence, qaDecisions, reports };
 }
 
 export function executionWorkspacePage(opts: {
@@ -113,16 +120,31 @@ export function executionWorkspacePage(opts: {
   if (res.status === 'loading' || !res.data) {
     return {
       title: `${agencyName} · Execution Workspace`,
-      page: html`<div class="page">${card('Execution Workspace', res.error ? alertBox('error', 'Unable to load assigned execution workspace.') : html`<p class="muted" role="status">Loading your execution plan…</p>`)}</div>`,
+      page: res.error ? html`<div class="page">${card('Execution Workspace', alertBox('error', 'Unable to load assigned execution workspace.'))}</div>` : dashboardSkeleton('Execution Workspace'),
     };
   }
 
-  const { projects, clients, views, tasks, dependencies = [], evidence, qaDecisions, reports } = res.data as Awaited<ReturnType<typeof loadExecutionWorkspace>>;
+  const { projects, clients, views, tasks, dependencies = [], evidence, qaDecisions, reports, bundle } = res.data as Awaited<ReturnType<typeof loadExecutionWorkspace>>;
   const selectedClient = clients.find((c) => c.id === state.clientId);
   const scopedProjects = selectedClient ? projects.filter((p) => p.client_id === selectedClient.id) : projects;
   const scopedPids = new Set(scopedProjects.map((p) => p.id));
   const scopedViews = views.filter((x) => scopedPids.has(x.project.id));
-  const today = scopedViews[0]?.view.today || new Date().toISOString().slice(0, 10);
+  const today = bundle?.today || scopedViews[0]?.view.today || new Date().toISOString().slice(0, 10);
+  const tz = bundle?.timeZone || 'Asia/Kolkata';
+  const execWsKey = `exec:${agencyId}`;
+  const { range } = getResolvedWorkspaceRange(execWsKey, 'this_month', tz);
+  const execHeader = (hTitle: string, hSub: string) => DashboardHeader({
+    workspaceKey: execWsKey,
+    agencyId,
+    role: 'execution',
+    title: hTitle,
+    subtitle: `${hSub} · ${formatStandardDate(range.from)} – ${formatStandardDate(range.to)}`,
+    askHref: `${basePath}/ask`,
+    bundle,
+    defaultPreset: 'this_month',
+    showDateFilter: tab !== 'settings',
+    onRefreshTrigger: () => { res.data = undefined; },
+  });
 
   const rawTasks = tasks.filter((t) => scopedPids.has(t.project_id));
   const visibleTasks = state.scopeMode === 'mine' || !isLead ? rawTasks.filter((t) => t.assignee === userId || t.owner === userId) : rawTasks;
@@ -196,7 +218,7 @@ export function executionWorkspacePage(opts: {
     return {
       title: `${agencyName} · Execution Dashboard`,
       page: html`<div class="page">
-        <div class="page-head"><div><h1 style="margin:0">${isLead ? 'Department execution at a glance.' : 'Your execution plan at a glance.'}</h1><p class="muted">Execute with clarity. Deliver with confidence. · ${userName}</p></div></div>
+        ${execHeader(isLead ? 'Department Execution Overview' : 'Execution Workspace', `Daily priorities, strategy & proof of work · ${userName}`)}
         ${clientBar}
         <div class="kpi-strip">
           <div class="kpi-strip-item"><small>Assigned Clients</small><strong>${clients.length}</strong><span>${department || 'Execution'}</span></div>
@@ -534,6 +556,7 @@ export function executionWorkspacePage(opts: {
           context: {
             clients: clients.map((c) => c.name),
             pendingTasksCount: allTasks.filter((t) => t.state !== 'approved').length,
+            reportingPeriod: range,
           },
           fallbackFn: (q) => (v ? askWorkspace(v, q) : ''),
           navFn: (q) => {

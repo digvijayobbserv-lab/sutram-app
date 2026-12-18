@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {summarize} from '../src/core/portfolioMetrics.ts';
+import { summarize } from '../src/core/portfolioMetrics.ts';
 
 test('portfolio metrics count only active authorized project data for the selected period',()=>{
   const project={status:'active',view:{
@@ -28,7 +28,7 @@ test('portfolio metrics count only active authorized project data for the select
   assert.equal(result.pipeline.length,1);
   assert.deepEqual(result.services,['SEO','Content']);
   assert.deepEqual(result.totals.map(([label,value])=>[label,value]),[
-    ['Confirmed fee','INR 500.00'],
+    ['Monthly Retainer','INR 500.00'],
     ['Scheduled revenue','INR 750.00'],
     ['Invoiced','INR 100.00'],
     ['Collected on these invoices','INR 30.00'],

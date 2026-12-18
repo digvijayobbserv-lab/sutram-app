@@ -2,9 +2,9 @@
 // agency/client membership, then uses the service role for account administration.
 // Operational queries and commands always carry the caller's JWT. The service-role
 // key never leaves this module; the browser receives only the public URL and anon key.
-import {homepage,validateForRegistration} from './registrationResearch.ts';
-import {domainKey,factLabels,WebsiteError} from '../src/core/businessWebsite.ts';
-import {normalizeServices} from './businessProfile.ts';
+import { homepage, validateForRegistration } from './registrationResearch.ts';
+import { domainKey, factLabels, WebsiteError } from '../src/core/businessWebsite.ts';
+import { normalizeServices } from './businessProfile.ts';
 
 import { operations } from './operations.ts';
 import { computeNextTransition, resolveStage } from '../src/core/workflowEngine.ts';
@@ -66,7 +66,7 @@ import {
 
 type AccountEnv = Record<string, string | undefined>;
 type Fetcher = typeof fetch;
-type SessionUser = { verified:boolean; applicant:string; selectedPlan:string; id: string; email: string; token: string };
+type SessionUser = { verified: boolean; applicant: string; selectedPlan: string; id: string; email: string; token: string };
 
 export const employeeRoles = new Set([
   'super_admin', 'cod', 'finance_lead', 'account_manager', 'project_manager', 'seo_tl', 'content_tl', 'tech_tl', 'outreach_tl',
@@ -75,7 +75,7 @@ export const employeeRoles = new Set([
 ]);
 export const clientRoles = new Set(['client_admin']);
 // Legacy read-only memberships must remain restricted to their own client.
-const scopedClientRoles = new Set([...clientRoles,'client_viewer']);
+const scopedClientRoles = new Set([...clientRoles, 'client_viewer']);
 const jsonHeaders = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -159,7 +159,7 @@ class DbError extends Error {
 export function createAccountHandler(
   env: AccountEnv = process.env,
   requestFetch: Fetcher = fetch,
-  assess: (site:URL,manual:boolean)=>Promise<{manualReviewRequired:boolean;business:unknown}> = validateForRegistration,
+  assess: (site: URL, manual: boolean) => Promise<{ manualReviewRequired: boolean; business: unknown }> = validateForRegistration,
 ) {
   const recent = new Map<string, number[]>();
   const baseUrl = (env.SUPABASE_URL || env.NEXT_PUBLIC_SUPABASE_URL || '').replace(/\/+$/, '');
@@ -212,7 +212,7 @@ export function createAccountHandler(
     const res = await supabase('/auth/v1/user', { method: 'GET' }, token);
     if (!res.ok) return null;
     const user = await jsonFrom(res);
-    return user?.id && user?.email ? { verified:!!user.email_confirmed_at,applicant:text(user.user_metadata?.trial_admin,160),selectedPlan:['Starter','Growth','Scale','Enterprise'].includes(user.user_metadata?.selected_plan)?user.user_metadata.selected_plan:'Trial',id: String(user.id), email: String(user.email).toLowerCase(), token } : null;
+    return user?.id && user?.email ? { verified: !!user.email_confirmed_at, applicant: text(user.user_metadata?.trial_admin, 160), selectedPlan: ['Starter', 'Growth', 'Scale', 'Enterprise'].includes(user.user_metadata?.selected_plan) ? user.user_metadata.selected_plan : 'Trial', id: String(user.id), email: String(user.email).toLowerCase(), token } : null;
   }
 
   async function rows(path: string): Promise<any[]> {
@@ -238,7 +238,7 @@ export function createAccountHandler(
     const res = await supabase(`/rest/v1/rpc/${fn}`, { method: 'POST', body: JSON.stringify(args) }, user.token);
     const data = await jsonFrom(res);
     if (res.ok) return response(200, { result: data });
-    if(fn==='team_leave'&&data?.code==='PGRST202')return getError(503,'Leave recording requires the Team Calendar database update.');
+    if (fn === 'team_leave' && data?.code === 'PGRST202') return getError(503, 'Leave recording requires the Team Calendar database update.');
     // Messages raised by Sutram's own functions (P0001/P0002/28000) are written for users.
     if (['P0001', 'P0002', '28000'].includes(data?.code) && typeof data?.message === 'string') {
       return getError(data.code === 'P0002' ? 404 : data.code === '28000' ? 401 : 409, data.message);
@@ -294,7 +294,7 @@ export function createAccountHandler(
   async function requireAgencyAdmin(req: Request, agencyId: string): Promise<SessionUser | Response> {
     const user = await requireUser(req);
     if (user instanceof Response) return user;
-    if(!await profileActive(user.id))return getError(403,'Account disabled.');
+    if (!await profileActive(user.id)) return getError(403, 'Account disabled.');
     if (await isPlatformOwner(user.id)) return user;
     const role = await agencyRole(user.id, agencyId);
     if (role !== 'super_admin') return getError(403, 'An active Super Admin membership for this agency is required.');
@@ -305,12 +305,12 @@ export function createAccountHandler(
     if (!String(req.headers.get('content-type') || '').toLowerCase().startsWith('application/json')) {
       return response(415, { error: 'Send JSON.' });
     }
-    const bytes=await boundedBytes(req,maxBytes);
-    if(bytes instanceof Response)return bytes;
+    const bytes = await boundedBytes(req, maxBytes);
+    if (bytes instanceof Response) return bytes;
     try { return objectValue(JSON.parse(new TextDecoder().decode(bytes))); } catch { return getError(400, 'Send a valid JSON object.'); }
   }
 
-  async function boundedBytes(req:Request,maxBytes:number){
+  async function boundedBytes(req: Request, maxBytes: number) {
     const reader = req.body?.getReader();
     if (!reader) return getError(400, 'Could not read the request.');
     const chunks: Uint8Array[] = [];
@@ -359,8 +359,8 @@ export function createAccountHandler(
       rows(`client_memberships?user_id=eq.${id}&select=agency_id,client_id,role,status`),
       rows(`account_invitations?email=eq.${encodeURIComponent(user.email)}&status=eq.sent&expires_at=gt.${encodeURIComponent(new Date().toISOString())}&select=id,agency_id,client_id,invite_type,role,expires_at`),
     ]);
-    const rights=await workspaces(user);
-    const enabled=enrolledMode?(owner||Object.keys(rights).length>0):pilot(user.id);
+    const rights = await workspaces(user);
+    const enabled = enrolledMode ? (owner || Object.keys(rights).length > 0) : pilot(user.id);
     const agencyIds = [...new Set([...agencyRows, ...clientRows, ...invitations].map((row) => String(row.agency_id)))];
     const clientIds = [...new Set([...clientRows, ...invitations].map((row) => row.client_id).filter(Boolean).map(String))];
     const agencies = agencyIds.length ? await rows(`agencies?id=${inList(agencyIds)}&select=id,name,status,logo_url`) : [];
@@ -368,11 +368,11 @@ export function createAccountHandler(
     const agency = (agencyId: string) => agencies.find((row) => row.id === agencyId);
     const client = (clientId: string) => clients.find((row) => row.id === clientId);
     return response(200, {
-      user: { id: user.id, email: user.email, ...(user.verified&&user.applicant&&!agencyRows.length&&!clientRows.length&&!owner?{trialAdmin:user.applicant,selectedPlan:user.selectedPlan}:{}) },
+      user: { id: user.id, email: user.email, ...(user.verified && user.applicant && !agencyRows.length && !clientRows.length && !owner ? { trialAdmin: user.applicant, selectedPlan: user.selectedPlan } : {}) },
       profile: profiles[0] ? { name: profiles[0].name, phone: profiles[0].phone, active: profiles[0].active !== false } : null,
-      platformOwner: owner && profiles[0]?.active!==false, ...(enabled?{pilot:true}:{}),
-      ...(enrolledMode?{rights,subscriptionControls:owner}:{}),
-      ...(enabled&&env.SUTRAM_TASK_ASSIGNMENT==='enabled'?{taskAssignment:true}:{}),
+      platformOwner: owner && profiles[0]?.active !== false, ...(enabled ? { pilot: true } : {}),
+      ...(enrolledMode ? { rights, subscriptionControls: owner } : {}),
+      ...(enabled && env.SUTRAM_TASK_ASSIGNMENT === 'enabled' ? { taskAssignment: true } : {}),
       agencies: agencyRows.map((row) => ({
         agencyId: row.agency_id, agencyName: agency(row.agency_id)?.name || '', agencyStatus: agency(row.agency_id)?.status || '',
         logoUrl: agency(row.agency_id)?.logo_url || '', role: row.role, department: row.department, status: row.status,
@@ -389,62 +389,62 @@ export function createAccountHandler(
     });
   }
 
-  async function createRegistration(req: Request,applicant?:SessionUser): Promise<Response> {
+  async function createRegistration(req: Request, applicant?: SessionUser): Promise<Response> {
     if (rateLimited('registration', req, 5)) return getError(429, 'Too many registration requests. Wait and try again.');
     const body = await readBody(req);
     if (body instanceof Response) return body;
     const name = text(body.name, 160);
     const legalName = text(body.legalName, 200);
-    let site:URL;
-    try{site=homepage(body.website);}
-    catch(e){return getError(400,e instanceof WebsiteError?e.message:'Check your website.');}
-    const host=domainKey(site.hostname);
-    const website='https://'+host;
-    if(body.reviewedWebsite && body.reviewedWebsite!==site.href)return getError(400,'Website changed. Check the new domain first.');
+    let site: URL;
+    try { site = homepage(body.website); }
+    catch (e) { return getError(400, e instanceof WebsiteError ? e.message : 'Check your website.'); }
+    const host = domainKey(site.hostname);
+    const website = 'https://' + host;
+    if (body.reviewedWebsite && body.reviewedWebsite !== site.href) return getError(400, 'Website changed. Check the new domain first.');
     const country = text(body.country, 100);
     const timeZone = text(body.timeZone, 80);
     const currency = text(body.currency, 3).toUpperCase();
     const administratorName = text(body.administratorName, 160);
-    const administratorEmail = applicant?.email||text(body.administratorEmail, 254).toLowerCase();
+    const administratorEmail = applicant?.email || text(body.administratorEmail, 254).toLowerCase();
     const administratorPhone = text(body.administratorPhone, 40);
-    if (!name || (!applicant&&!legalName) || !validWebsite(website) || !country || !timeZone ||
-        !/^[A-Z]{3}$/.test(currency) || !administratorName || !EMAIL.test(administratorEmail)) {
+    if (!name || (!applicant && !legalName) || !validWebsite(website) || !country || !timeZone ||
+      !/^[A-Z]{3}$/.test(currency) || !administratorName || !EMAIL.test(administratorEmail)) {
       return getError(400, 'Provide a valid agency website, company details, administrator work email, country, time zone and currency.');
     }
     const services = Array.isArray(body.services)
       ? body.services.filter((item): item is string => typeof item === 'string').map((item) => item.trim().slice(0, 100)).filter(Boolean).slice(0, 30)
       : [];
     try {
-      const evidence=await assess(site,body.manual===true).catch(e=>getError(422,e instanceof WebsiteError?e.message:'Website validation failed. Please retry.'));
-      if(evidence instanceof Response)return evidence;
-      if(evidence.manualReviewRequired&&body.manual!==true)return getError(422,'Automated access is restricted. Restart using manual entry for domain review.');
-      const supplied=objectValue(body.profile);
-      const confirmed=Object.fromEntries(Object.keys(factLabels).map(key=>[key,text(supplied[key],800)]).filter(([,v])=>v));
-      Object.assign(confirmed,{brandName:name,legalName,country,industry:text(body.industry,120),services:normalizeServices(services).join(', ')});
+      const evidence = await assess(site, body.manual === true).catch(e => getError(422, e instanceof WebsiteError ? e.message : 'Website validation failed. Please retry.'));
+      if (evidence instanceof Response) return evidence;
+      if (evidence.manualReviewRequired && body.manual !== true) return getError(422, 'Automated access is restricted. Restart using manual entry for domain review.');
+      const supplied = objectValue(body.profile);
+      const confirmed = Object.fromEntries(Object.keys(factLabels).map(key => [key, text(supplied[key], 800)]).filter(([, v]) => v));
+      Object.assign(confirmed, { brandName: name, legalName, country, industry: text(body.industry, 120), services: normalizeServices(services).join(', ') });
       // Release unverified requests that have expired, so they no longer reserve a website or email.
-      if (!(env.SUTRAM_ENVIRONMENT==='staging' && env.SUTRAM_SYNTHETIC_RUN==='1')) await write(
+      if (!(env.SUTRAM_ENVIRONMENT === 'staging' && env.SUTRAM_SYNTHETIC_RUN === '1')) await write(
         `agency_registration_requests?status=eq.awaiting_email&expires_at=lt.${encodeURIComponent(new Date().toISOString())}`,
         'PATCH', { status: 'expired', updated_at: new Date().toISOString() }, 'return=minimal',
       );
-      const domains=inList([website,website+'/', 'https://www.'+host,'https://www.'+host+'/']);
-      const existing=await rows(`agencies?website=${domains}&select=id&limit=1`);
-      const pending=existing.length?[]:await rows(`agency_registration_requests?website=${domains}&status=in.(awaiting_email,email_verified)&select=id&limit=1`);
-      if(existing.length||pending.length)return getError(409,'An agency or registration already uses these details.');
+      const domains = inList([website, website + '/', 'https://www.' + host, 'https://www.' + host + '/']);
+      const existing = await rows(`agencies?website=${domains}&select=id&limit=1`);
+      const pending = existing.length ? [] : await rows(`agency_registration_requests?website=${domains}&status=in.(awaiting_email,email_verified)&select=id&limit=1`);
+      if (existing.length || pending.length) return getError(409, 'An agency or registration already uses these details.');
       const payload = {
-        name, legal_name: legalName, website, industry: text(body.industry, 120), services:normalizeServices(services),
+        name, legal_name: legalName, website, industry: text(body.industry, 120), services: normalizeServices(services),
         public_contact: confirmed, country, time_zone: timeZone, currency,
         logo_url: text(body.logoUrl, 1000), administrator_name: administratorName,
         administrator_email: administratorEmail, administrator_phone: administratorPhone,
-        research_evidence: {...evidence,sourceUrl:site.href,checkedAt:new Date().toISOString(),applicant:{status:'User confirmed',values:confirmed}}, status: 'awaiting_email',
+        research_evidence: { ...evidence, sourceUrl: site.href, checkedAt: new Date().toISOString(), applicant: { status: 'User confirmed', values: confirmed } }, status: 'awaiting_email',
         expires_at: new Date(Date.now() + REGISTRATION_TTL_MS).toISOString(),
       };
-      if(applicant){
-        if(!payload.industry||!payload.services.length)return getError(400,'Select an industry and at least one service.');
-        const activation=await supabase('/rest/v1/rpc/complete_trial',{method:'POST',body:JSON.stringify({principal:applicant.id,payload})});
-        if(!activation.ok)return activation.status===409?getError(409,'A trial already exists for this account or domain.'):getError(503,'Automatic activation is unavailable. Your existing access is unchanged.');
-        return response(201,await activation.json());
+      if (applicant) {
+        if (!payload.industry || !payload.services.length) return getError(400, 'Select an industry and at least one service.');
+        const activation = await supabase('/rest/v1/rpc/complete_trial', { method: 'POST', body: JSON.stringify({ principal: applicant.id, payload }) });
+        if (!activation.ok) return activation.status === 409 ? getError(409, 'A trial already exists for this account or domain.') : getError(503, 'Automatic activation is unavailable. Your existing access is unchanged.');
+        return response(201, await activation.json());
       }
-      const created=await write('agency_registration_requests','POST',payload);
+      const created = await write('agency_registration_requests', 'POST', payload);
       if (!created[0]?.id) return getError(503, 'Registration could not be saved.');
       await audit(null, null, 'registration.requested', 'registration', String(created[0].id), { website });
       return response(201, { registrationId: created[0].id, email: administratorEmail });
@@ -478,10 +478,10 @@ export function createAccountHandler(
       const clientId = inviteType === 'client' ? text(input.clientId, 50) : null;
       const employeeId = inviteType === 'employee' ? text(input.employeeId, 50) || null : null;
       if (!inviteType || !name || !EMAIL.test(email) ||
-          (inviteType === 'employee' && !employeeRoles.has(role)) ||
-          (inviteType === 'client' && (!clientRoles.has(role) || !UUID.test(clientId || ''))) ||
-          (employeeId && !UUID.test(employeeId)) ||
-          normalizedEmails.has(email)) {
+        (inviteType === 'employee' && !employeeRoles.has(role)) ||
+        (inviteType === 'client' && (!clientRoles.has(role) || !UUID.test(clientId || ''))) ||
+        (employeeId && !UUID.test(employeeId)) ||
+        normalizedEmails.has(email)) {
         return getError(400, 'Each invitation needs a valid name, unique email and an allowed role.');
       }
       normalizedEmails.add(email);
@@ -595,26 +595,40 @@ export function createAccountHandler(
     }
   }
 
-  const enrolledMode=mode==='production'&&env.SUTRAM_ENVIRONMENT==='staging'&&
-    env.SUTRAM_OPERATIONS==='enabled'&&env.SUTRAM_WORKSPACE_ACCESS==='approved';
+  const enrolledMode = mode === 'production' && env.SUTRAM_ENVIRONMENT === 'staging' &&
+    env.SUTRAM_OPERATIONS === 'enabled' && env.SUTRAM_WORKSPACE_ACCESS === 'approved';
 
-  async function workspaces(user:SessionUser):Promise<Record<string,{modules:string[],designation:string|null}>>{
-    if(!enrolledMode)return {};
-    const res=await supabase('/rest/v1/rpc/my_workspaces',{method:'POST',body:'{}'},user.token);
-    if(!res.ok)throw Error('Workspace access unavailable');
+  async function workspaces(user: SessionUser): Promise<Record<string, { modules: string[], designation: string | null }>> {
+    if (!enrolledMode) return {};
+    const res = await supabase('/rest/v1/rpc/my_workspaces', { method: 'POST', body: '{}' }, user.token);
+    if (!res.ok) throw Error('Workspace access unavailable');
     return await res.json();
   }
-  async function approved(user:SessionUser,a:string){
-    if(!enrolledMode)return pilot(user.id);
-    return UUID.test(a)&&Object.hasOwn(await workspaces(user),a);
+  async function approved(user: SessionUser, a: string) {
+    if (!enrolledMode) return pilot(user.id);
+    return UUID.test(a) && Object.hasOwn(await workspaces(user), a);
   }
-  function pilot(id:string) {
-    return mode==='production' && env.SUTRAM_ENVIRONMENT==='staging' && env.SUTRAM_OPERATIONS==='enabled'
-      && !!env.SUTRAM_PILOT_USERS?.split(',').map(v=>v.trim()).includes(id);
+  function pilot(id: string) {
+    return mode === 'production' && env.SUTRAM_ENVIRONMENT === 'staging' && env.SUTRAM_OPERATIONS === 'enabled'
+      && !!env.SUTRAM_PILOT_USERS?.split(',').map(v => v.trim()).includes(id);
   }
 
-  function taskAssignment(id:string) {
-    return pilot(id) && env.SUTRAM_TASK_ASSIGNMENT==='enabled';
+  function taskAssignment(id: string) {
+    return pilot(id) && env.SUTRAM_TASK_ASSIGNMENT === 'enabled';
+  }
+
+  const BUNDLE_CACHE_TTL_MS = 10_000;
+  const workspaceBundleCache = new Map<string, { at: number; payload: Record<string, unknown> }>();
+
+  function invalidateWorkspaceBundleCache(agencyId?: string): void {
+    if (!agencyId) {
+      workspaceBundleCache.clear();
+      return;
+    }
+    const prefix = `${agencyId}:`;
+    for (const k of workspaceBundleCache.keys()) {
+      if (k.startsWith(prefix)) workspaceBundleCache.delete(k);
+    }
   }
 
   async function handle(req: Request): Promise<Response> {
@@ -624,17 +638,243 @@ export function createAccountHandler(
     if (pathname === '/api/accounts/config' && req.method === 'GET') {
       if (mode === 'local') return response(200, { mode });
       if (!configured()) return getError(503, 'Production Supabase account services are not completely configured.');
-      return response(200, { mode, supabaseUrl: baseUrl, anonKey, environment,
-        ...(env.SUTRAM_OPERATIONS === 'enabled' ? { operations: true } : {}) });
+      return response(200, {
+        mode, supabaseUrl: baseUrl, anonKey, environment,
+        ...(env.SUTRAM_OPERATIONS === 'enabled' ? { operations: true } : {})
+      });
     }
     if (!configured()) return getError(503, 'Supabase account services are not configured on this server.');
 
-    if(pathname==='/api/accounts/remember'&&mode==='production'){
+    if (pathname === '/api/accounts/workspace-bundle' && req.method === 'GET') {
+      const startedAt = Date.now();
+      const agencyId = text(url.searchParams.get('agencyId'), 60);
+      if (!UUID.test(agencyId)) return getError(400, 'A valid agency ID is required.');
+      const user = await requireUser(req);
+      if (user instanceof Response) return user;
+
+      const requestedRole = text(url.searchParams.get('role'), 40) || 'agency_admin';
+      const requestedClientId = text(url.searchParams.get('clientId'), 60);
+      const forceFresh = url.searchParams.get('fresh') === '1';
+
+      const uidEnc = encodeURIComponent(user.id);
+      const aidEnc = encodeURIComponent(agencyId);
+      const [owner, profList, agencyList, agMembers, clientMemberships] = await Promise.all([
+        isPlatformOwner(user.id),
+        rows(`account_profiles?user_id=eq.${uidEnc}&select=active&limit=1`).catch(() => []),
+        rows(`agencies?id=eq.${aidEnc}&select=id,name,status&limit=1`).catch(() => []),
+        rows(`agency_memberships?user_id=eq.${uidEnc}&agency_id=eq.${aidEnc}&status=eq.active&select=role&limit=1`).catch(() => []),
+        rows(`client_memberships?agency_id=eq.${aidEnc}&user_id=eq.${uidEnc}&status=eq.active&select=client_id,role`).catch(() => []),
+      ]);
+
+      const profileOk = !profList[0] || profList[0].active !== false;
+      const agencyActive = agencyList[0]?.status === 'Active';
+      const memberRole = profileOk && agencyActive
+        ? (agMembers[0]?.role ? String(agMembers[0].role) : (clientMemberships[0]?.role ? String(clientMemberships[0].role) : null))
+        : null;
+      const isClientOnly = (!agMembers[0] && clientMemberships.length > 0 && profileOk && agencyActive) || Boolean(memberRole && scopedClientRoles.has(memberRole));
+      if (!owner && !memberRole) {
+        return getError(403, 'An active agency or client membership is required.');
+      }
+
+      if (isClientOnly && clientMemberships.length === 0) {
+        return getError(403, 'No active client workspace membership found.');
+      }
+
+      const effectiveRole = isClientOnly ? 'client' : requestedRole;
+      const authorizedClientIds = isClientOnly
+        ? clientMemberships.map((m) => String(m.client_id)).filter((id) => UUID.test(id))
+        : (requestedClientId && UUID.test(requestedClientId) ? [requestedClientId] : []);
+
+      if (isClientOnly && requestedClientId && !authorizedClientIds.includes(requestedClientId)) {
+        return getError(403, 'Access denied for the requested client workspace.');
+      }
+
+      const clientCommercial = clientMemberships.some((m) => m.role === 'client_admin');
+      const roleLow = String(effectiveRole).toLowerCase();
+      const memberLow = String(memberRole || '').toLowerCase();
+      const privilegedFinMember = owner || ['super_admin', 'cod', 'finance_lead', 'account_manager', 'project_manager', 'finance_exec'].includes(memberLow);
+      const allowFinance = isClientOnly
+        ? clientCommercial
+        : privilegedFinMember && !['execution', 'content'].includes(roleLow);
+
+      const scopedClientKey = authorizedClientIds.length ? authorizedClientIds.slice().sort().join(',') : 'all';
+      const cacheKey = `${agencyId}:${effectiveRole}:${allowFinance ? 'fin' : 'nofin'}:${scopedClientKey}`;
+
+      if (!forceFresh) {
+        const hit = workspaceBundleCache.get(cacheKey);
+        if (hit && Date.now() - hit.at < BUNDLE_CACHE_TTL_MS) {
+          return response(200, {
+            ...hit.payload,
+            cacheHit: true,
+            queryMs: Date.now() - startedAt,
+          });
+        }
+      }
+
       try {
-        if(rateLimited('remember',req,60))return getError(429,'Please try again later.');
-        const {remember}=await import('./remember.ts');
-        return await remember(req,baseUrl,anonKey,requestFetch);
-      }catch{return getError(503,'Session unavailable.');}
+        const clientFilter = authorizedClientIds.length ? `&id=${inList(authorizedClientIds)}` : '';
+        const projClientFilter = authorizedClientIds.length ? `&client_id=${inList(authorizedClientIds)}` : '';
+
+        const [
+          clientsList,
+          projectsList,
+          contractsList,
+          schedulesList,
+          invoicesList,
+          paymentsList,
+          workList,
+          employeesList,
+        ] = await Promise.all([
+          rows(`clients?agency_id=eq.${aidEnc}${clientFilter}&select=id,agency_id,name,legal_name,website,industry,country,status,created_at&order=name.asc`).catch(() => []),
+          rows(`op_projects?agency_id=eq.${aidEnc}${projClientFilter}&select=id,agency_id,client_id,name,status,slot,created_at&order=name.asc`).catch(() => []),
+          rows(`op_contracts?agency_id=eq.${aidEnc}&select=*`).catch(() => []),
+          allowFinance ? rows(`op_schedules?agency_id=eq.${aidEnc}&select=*`).catch(() => []) : Promise.resolve([]),
+          allowFinance ? rows(`op_invoices?agency_id=eq.${aidEnc}&select=*&order=due_on.asc`).catch(() => []) : Promise.resolve([]),
+          allowFinance ? rows(`op_payments?agency_id=eq.${aidEnc}&select=*&order=paid_on.desc`).catch(() => []) : Promise.resolve([]),
+          rows(`op_work?agency_id=eq.${aidEnc}&select=*&order=due_on.asc`).catch(() => []),
+          effectiveRole !== 'client'
+            ? rows(`employees?agency_id=eq.${aidEnc}&active=eq.true&select=id,user_id,full_name,role,department,active&order=full_name.asc`).catch(() => [])
+            : Promise.resolve([]),
+        ]);
+
+        const authClientSet = authorizedClientIds.length ? new Set(authorizedClientIds) : null;
+        const scopedClients = authClientSet
+          ? clientsList.filter((c: any) => authClientSet.has(String(c.id)))
+          : clientsList;
+        const scopedProjects = authClientSet
+          ? projectsList.filter((p: any) => authClientSet.has(String(p.client_id)))
+          : projectsList;
+
+        const projIds = new Set(scopedProjects.map((p: any) => String(p.id)));
+        const scopedContracts = authorizedClientIds.length
+          ? contractsList.filter((c: any) => projIds.has(String(c.project_id)))
+          : contractsList;
+        const scopedSchedules = authorizedClientIds.length
+          ? schedulesList.filter((s: any) => projIds.has(String(s.project_id)))
+          : schedulesList;
+        const scopedInvoicesRaw = authorizedClientIds.length
+          ? invoicesList.filter((i: any) => projIds.has(String(i.project_id)))
+          : invoicesList;
+        const scopedInvoices = effectiveRole === 'client'
+          ? scopedInvoicesRaw.filter((i: any) => i.state !== 'draft')
+          : scopedInvoicesRaw;
+        const scopedPayments = authorizedClientIds.length
+          ? paymentsList.filter((pay: any) => projIds.has(String(pay.project_id)))
+          : paymentsList;
+        const scopedWork = authorizedClientIds.length
+          ? workList.filter((w: any) => projIds.has(String(w.project_id)))
+          : workList;
+
+        const paidByInvoice = new Map<string, { received: number; withheld: number }>();
+        for (const p of scopedPayments) {
+          const invId = String(p.invoice_id || '');
+          if (!invId) continue;
+          const cur = paidByInvoice.get(invId) || { received: 0, withheld: 0 };
+          if (p.verified_at != null || p.state === 'verified') {
+            cur.received += Number(p.cash_minor || 0);
+            cur.withheld += Number(p.tds_minor || 0);
+          }
+          paidByInvoice.set(invId, cur);
+        }
+
+        const balances = scopedInvoices
+          .filter((i: any) => i.state !== 'draft')
+          .map((i: any) => {
+            const paid = paidByInvoice.get(String(i.id)) || { received: 0, withheld: 0 };
+            const gross = Number(i.gross_minor ?? (Number(i.base_minor || 0) + Number(i.gst_minor || 0)));
+            const outstanding = Math.max(0, gross - (paid.received + paid.withheld));
+            return {
+              id: i.id,
+              invoice_id: i.id,
+              agency_id: i.agency_id,
+              project_id: i.project_id,
+              external_no: i.external_no,
+              currency: i.currency || 'INR',
+              due_on: i.due_on,
+              gross_minor: gross,
+              received_minor: paid.received,
+              withheld_minor: paid.withheld,
+              outstanding_minor: outstanding,
+            };
+          });
+
+        const reports = scopedWork.filter((w: any) => w.kind === 'report');
+        const evidence = scopedWork.filter((w: any) => w.kind === 'evidence' || w.details?.evidence_url);
+        const qaDecisions = scopedWork.filter((w: any) => w.details?.qc_score != null || w.details?.qc_decision);
+
+        const nowIso = new Date().toISOString();
+        const todayIst = new Intl.DateTimeFormat('en-CA', {
+          timeZone: 'Asia/Kolkata',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+        }).format(new Date());
+
+        let integrationSyncs = [
+          { source: 'Sutram Live Database', status: 'connected' as const, syncedAt: nowIso },
+        ];
+        try {
+          const st = getIntegrationStatus(env);
+          integrationSyncs = [
+            { source: 'Sutram Live Database', status: 'connected' as const, syncedAt: nowIso },
+            {
+              source: 'Microsoft Teams',
+              status: st?.teams?.configured ? 'connected' as const : 'not_configured' as const,
+              syncedAt: st?.teams?.configured ? nowIso : null,
+            },
+            {
+              source: 'GA4 & Search Console',
+              status: isAgencyGoogleConnected(agencyId) ? 'connected' as const : (st?.google?.configured ? 'sync_required' as const : 'not_configured' as const),
+              syncedAt: isAgencyGoogleConnected(agencyId) ? nowIso : null,
+            },
+            {
+              source: 'Resend Email Dispatch',
+              status: st?.email?.configured ? 'connected' as const : 'not_configured' as const,
+              syncedAt: st?.email?.configured ? nowIso : null,
+            },
+          ];
+        } catch { /* non-blocking status read */ }
+
+        const payload = {
+          ok: true,
+          agencyId,
+          agencyName: String(agencyList[0]?.name || 'Sutram Agency'),
+          currency: 'INR',
+          timeZone: 'Asia/Kolkata',
+          fetchedAt: nowIso,
+          today: todayIst,
+          clients: scopedClients,
+          projects: scopedProjects,
+          contracts: scopedContracts,
+          schedules: scopedSchedules,
+          invoices: scopedInvoices,
+          balances,
+          payments: scopedPayments,
+          tasks: scopedWork,
+          evidence,
+          qaDecisions,
+          reports,
+          employees: employeesList,
+          integrationSyncs,
+        };
+
+        workspaceBundleCache.set(cacheKey, { at: Date.now(), payload });
+        return response(200, {
+          ...payload,
+          cacheHit: false,
+          queryMs: Date.now() - startedAt,
+        });
+      } catch {
+        return getError(503, 'Workspace bundle could not be loaded.');
+      }
+    }
+
+    if (pathname === '/api/accounts/remember' && mode === 'production') {
+      try {
+        if (rateLimited('remember', req, 60)) return getError(429, 'Please try again later.');
+        const { remember } = await import('./remember.ts');
+        return await remember(req, baseUrl, anonKey, requestFetch);
+      } catch { return getError(503, 'Session unavailable.'); }
     }
 
     const recordAiTelemetry = async (rec: AiTelemetryRecord) => {
@@ -877,6 +1117,7 @@ export function createAccountHandler(
               next_state: cur.state || 'open',
               next_details: { ...details, link_verification: verification, audit_trail: trail.slice(-40) },
             });
+            invalidateWorkspaceBundleCache(String(agencyId));
           }
         }
         return response(200, { result: verification });
@@ -1615,13 +1856,13 @@ export function createAccountHandler(
           const todayIso = asOfTimestamp.slice(0, 10);
           const canonFin = canViewFinance
             ? computeCanonicalFinance({
-                contracts: liveContracts,
-                schedules: liveSchedules,
-                invoices: liveInvoices,
-                payments: livePayments,
-                balances: liveBalances,
-                today: todayIso,
-              })
+              contracts: liveContracts,
+              schedules: liveSchedules,
+              invoices: liveInvoices,
+              payments: livePayments,
+              balances: liveBalances,
+              today: todayIso,
+            })
             : null;
           const canonDeliv = computeCanonicalDelivery(liveWork, [], todayIso);
 
@@ -1669,13 +1910,13 @@ export function createAccountHandler(
             const cd = computeCanonicalDelivery(cw, [], todayIso);
             const cf = canViewFinance
               ? computeCanonicalFinance({
-                  contracts: liveContracts.filter((x: any) => cPids.has(x.project_id)),
-                  schedules: liveSchedules.filter((x: any) => cPids.has(x.project_id)),
-                  invoices: liveInvoices.filter((x: any) => cPids.has(x.project_id)),
-                  payments: livePayments,
-                  balances: liveBalances,
-                  today: todayIso,
-                })
+                contracts: liveContracts.filter((x: any) => cPids.has(x.project_id)),
+                schedules: liveSchedules.filter((x: any) => cPids.has(x.project_id)),
+                invoices: liveInvoices.filter((x: any) => cPids.has(x.project_id)),
+                payments: livePayments,
+                balances: liveBalances,
+                today: todayIso,
+              })
               : null;
             const teamNames = Array.from(
               new Set(cw.map((w: any) => empNameById.get(w.assigned_to)).filter(Boolean)),
@@ -1686,13 +1927,13 @@ export function createAccountHandler(
               ...(effectiveRole !== 'client' ? { account_manager: defaultAm, team_members: teamNames } : {}),
               ...(canViewFinance && cf
                 ? {
-                    retainer_inr: Math.round(cf.mrrMinor / 100),
-                    invoiced_net_inr: Math.round(cf.invoicedBaseMinor / 100),
-                    collected_net_inr: Math.round(cf.collectedBaseMinor / 100),
-                    outstanding_net_inr: Math.round(cf.outstandingBaseMinor / 100),
-                    overdue_net_inr: Math.round(cf.overdueBaseMinor / 100),
-                    unbilled_inr: Math.round(cf.unbilledMinor / 100),
-                  }
+                  retainer_inr: Math.round(cf.mrrMinor / 100),
+                  invoiced_net_inr: Math.round(cf.invoicedBaseMinor / 100),
+                  collected_net_inr: Math.round(cf.collectedBaseMinor / 100),
+                  outstanding_net_inr: Math.round(cf.outstandingBaseMinor / 100),
+                  overdue_net_inr: Math.round(cf.overdueBaseMinor / 100),
+                  unbilled_inr: Math.round(cf.unbilledMinor / 100),
+                }
                 : {}),
               scope: cd.committed,
               completed: cd.verified,
@@ -1826,8 +2067,8 @@ export function createAccountHandler(
           enrichedContext.growth_opportunities =
             effectiveRole !== 'client'
               ? liveContracts
-                  .flatMap((c: any) => (Array.isArray(c.terms?.growth_opportunities) ? c.terms.growth_opportunities : []))
-                  .slice(0, 8)
+                .flatMap((c: any) => (Array.isArray(c.terms?.growth_opportunities) ? c.terms.growth_opportunities : []))
+                .slice(0, 8)
               : [];
           enrichedContext.recent_changes_today = liveAudit.slice(0, 8).map((a: any) => ({
             action: a.action,
@@ -1853,18 +2094,18 @@ export function createAccountHandler(
 
         const pdfAttachment = canViewFinance
           ? buildAskSutramPdfAttachment({
-              agencyId: String(agencyId),
-              agencyName,
-              question: qStr,
-              answer: result.answer,
-              highlights: result.highlights,
-              userEmail: user.email,
-              audience: effectiveRole === 'client' ? 'client' : 'internal',
-              primaryClientName: liveClients[0]?.name,
-              invoices: enrichedInvoices,
-              contracts: (enrichedContext.stored_contracts as any[]) || [],
-              workItems: enrichedWork,
-            })
+            agencyId: String(agencyId),
+            agencyName,
+            question: qStr,
+            answer: result.answer,
+            highlights: result.highlights,
+            userEmail: user.email,
+            audience: effectiveRole === 'client' ? 'client' : 'internal',
+            primaryClientName: liveClients[0]?.name,
+            invoices: enrichedInvoices,
+            contracts: (enrichedContext.stored_contracts as any[]) || [],
+            workItems: enrichedWork,
+          })
           : undefined;
 
         return response(200, { ok: true, result: { ...result, ...(pdfAttachment ? { pdfAttachment } : {}) } });
@@ -1919,6 +2160,7 @@ export function createAccountHandler(
             }, user.token);
           }
         }
+        invalidateWorkspaceBundleCache(String(agencyId));
         return response(200, { ok: true, qc });
       } catch (e) {
         return getError(500, e instanceof Error ? e.message : 'Quality check failed.');
@@ -1982,6 +2224,7 @@ export function createAccountHandler(
           env,
           onTelemetry: recordAiTelemetry,
         });
+        invalidateWorkspaceBundleCache(String(agencyId));
         return response(200, { ok: true, ...out });
       } catch (e) {
         return getError(400, e instanceof Error ? e.message : 'Auto-onboarding failed.');
@@ -2134,6 +2377,7 @@ export function createAccountHandler(
           env,
           onTelemetry: recordAiTelemetry,
         });
+        invalidateWorkspaceBundleCache(String(agencyId));
         return response(200, { ok: true, ...out });
       } catch (e) {
         return getError(400, e instanceof Error ? e.message : 'SOW parsing failed.');
@@ -2172,6 +2416,7 @@ export function createAccountHandler(
           env,
           onTelemetry: recordAiTelemetry,
         });
+        invalidateWorkspaceBundleCache(String(agencyId));
         return response(200, { ok: true, ...out });
       } catch (e) {
         return getError(400, e instanceof Error ? e.message : 'Meeting action extraction failed.');
@@ -2228,6 +2473,7 @@ export function createAccountHandler(
             if (Array.isArray(insRows) && insRows[0]) created.push(insRows[0]);
           }
         }
+        invalidateWorkspaceBundleCache(String(agencyId));
         return response(200, { ok: true, createdCount: created.length, created });
       } catch (e) {
         return getError(500, e instanceof Error ? e.message : 'Could not create meeting tasks.');
@@ -2390,7 +2636,8 @@ export function createAccountHandler(
             previous: { state: inv.state },
             snapshot: { state: 'historical', external_no: cleanNo, base_minor: baseMinor, gst_minor: gstMinor },
           }),
-        }, user.token).catch(() => {});
+        }, user.token).catch(() => { });
+        invalidateWorkspaceBundleCache(String(agencyId));
         return response(200, { ok: true, invoice: Array.isArray(updated) ? updated[0] : updated });
       } catch (e) {
         return getError(500, e instanceof Error ? e.message : 'Raise invoice failed.');
@@ -2473,7 +2720,8 @@ export function createAccountHandler(
             action: 'record_payment',
             snapshot: { reference: ref, cash_minor: cashMinor, tds_minor: tdsMinor },
           }),
-        }, user.token).catch(() => {});
+        }, user.token).catch(() => { });
+        invalidateWorkspaceBundleCache(String(agencyId));
         return response(200, { ok: true, payment: Array.isArray(created) ? created[0] : created });
       } catch (e) {
         return getError(500, e instanceof Error ? e.message : 'Record payment failed.');
@@ -2522,6 +2770,7 @@ export function createAccountHandler(
         }, user.token);
         if (!ins.ok) return getError(409, 'Could not create growth task.');
         const created = await ins.json();
+        invalidateWorkspaceBundleCache(String(agencyId));
         return response(200, { ok: true, task: Array.isArray(created) ? created[0] : created });
       } catch (e) {
         return getError(500, e instanceof Error ? e.message : 'Growth task creation failed.');
@@ -2627,7 +2876,7 @@ export function createAccountHandler(
               };
               await rpcAsUser(user, 'workflow_transition', {
                 a, p: lnk.project_id, work_id: lnk.id, next_state: 'open', next_details: lnkDetails,
-              }).catch(() => {});
+              }).catch(() => { });
             }
           }
         }
@@ -2646,51 +2895,54 @@ export function createAccountHandler(
             method: 'PATCH',
             headers: { Prefer: 'return=minimal' },
             body: JSON.stringify({ due_on: String(payload.due_on) }),
-          }, user.token).catch(() => {});
+          }, user.token).catch(() => { });
         }
 
         const updated = await rpcRes.json().catch(() => null);
+        invalidateWorkspaceBundleCache(String(a));
         return response(200, { result: updated, nextStage, nextState, autoAdvanced: Boolean(nextDetails.qc_auto_advanced), qcScore: nextDetails.qc_score });
       } catch (e) {
         return getError(400, e instanceof Error ? e.message : 'Workflow transition failed.');
       }
     }
 
-    if(pathname==='/api/accounts/workspace'&&req.method==='POST'){
-      try{
-        const user=await requireUser(req);
-        if(user instanceof Response)return user;
-        const body=await readBody(req,26000);
-        if(body instanceof Response)return body;
-        const {a,p,cmd,d}=body;
-        if(!enrolledMode||typeof a!=='string'||typeof p!=='string'||!UUID.test(p)||!await approved(user,a))
-          return getError(403,'Workspace unavailable.');
-        if(cmd==='pitch'){
-          const view=await rpcAsUser(user,'workspace_command',{a,p,cmd:'view',d:{}});
-          const scope=(await view.json()).result;
-          const item=scope?.pipeline?.find((x:any)=>x.id===(d as any)?.id);
-          if(!scope?.growth||!item)return getError(403,'Opportunity unavailable.');
-          const cross=!scope.purchased?.includes(item.target_service);
-          const fallback='Could we review a limited '+(cross?'new service':'scope expansion')+' pilot together?';
-          try{
-            if(env.GEMINI_API_KEY){
-              const {getLlm}=await import('./aiProvider.ts');
-              const {client,provider}=await getLlm(env);
-              if(client&&provider==='gemini'){
-                const {data}=await client.json<{line:string}>('Write a short question proposing a pilot. No numbers, results, proper names or guarantees.',
-                 [],cross?'Additional service':'Existing service expansion',{type:'object',properties:{line:{type:'string'}},required:['line']},{fast:true});
-                if(typeof data.line==='string'&&/^[a-zA-Z ,'-]{8,160}\?$/.test(data.line))
-                  return response(200,{result:{line:data.line,method:'AI suggestion. Review before use.'}});
+    if (pathname === '/api/accounts/workspace' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 26000);
+        if (body instanceof Response) return body;
+        const { a, p, cmd, d } = body;
+        if (!enrolledMode || typeof a !== 'string' || typeof p !== 'string' || !UUID.test(p) || !await approved(user, a))
+          return getError(403, 'Workspace unavailable.');
+        if (cmd === 'pitch') {
+          const view = await rpcAsUser(user, 'workspace_command', { a, p, cmd: 'view', d: {} });
+          const scope = (await view.json()).result;
+          const item = scope?.pipeline?.find((x: any) => x.id === (d as any)?.id);
+          if (!scope?.growth || !item) return getError(403, 'Opportunity unavailable.');
+          const cross = !scope.purchased?.includes(item.target_service);
+          const fallback = 'Could we review a limited ' + (cross ? 'new service' : 'scope expansion') + ' pilot together?';
+          try {
+            if (env.GEMINI_API_KEY) {
+              const { getLlm } = await import('./aiProvider.ts');
+              const { client, provider } = await getLlm(env);
+              if (client && provider === 'gemini') {
+                const { data } = await client.json<{ line: string }>('Write a short question proposing a pilot. No numbers, results, proper names or guarantees.',
+                  [], cross ? 'Additional service' : 'Existing service expansion', { type: 'object', properties: { line: { type: 'string' } }, required: ['line'] }, { fast: true });
+                if (typeof data.line === 'string' && /^[a-zA-Z ,'-]{8,160}\?$/.test(data.line))
+                  return response(200, { result: { line: data.line, method: 'AI suggestion. Review before use.' } });
               }
             }
-          }catch{ /* Use local text without exposing provider errors. */ }
-          return response(200,{result:{line:fallback,method:'Template suggestion'}});
+          } catch { /* Use local text without exposing provider errors. */ }
+          return response(200, { result: { line: fallback, method: 'Template suggestion' } });
         }
-        return await rpcAsUser(user,'workspace_command',{a,p,cmd,d});
-      }catch{return getError(503,'Workspace unavailable.');}
+        const res = await rpcAsUser(user, 'workspace_command', { a, p, cmd, d });
+        if (cmd !== 'view') invalidateWorkspaceBundleCache(String(a));
+        return res;
+      } catch { return getError(503, 'Workspace unavailable.'); }
     }
 
-    if (pathname === '/api/accounts/task-assignment' && req.method==='POST') {
+    if (pathname === '/api/accounts/task-assignment' && req.method === 'POST') {
       try {
         const user=await requireUser(req);
         if(user instanceof Response) return user;
@@ -2701,56 +2953,58 @@ export function createAccountHandler(
         if(![a,p,task,member,...(previous===null?[]:[previous])].every(v=>typeof v==='string'&&UUID.test(v))
           ||member===previous) return getError(400,'Check the task and employee references.');
         if(env.SUTRAM_TASK_ASSIGNMENT!=='enabled'||!await approved(user,String(a)))return getError(403,'Assignment unavailable.');
-        return await rpcAsUser(user,'assign_reviewed_task',{a,p,task,member,previous});
+        const assigned = await rpcAsUser(user,'assign_reviewed_task',{a,p,task,member,previous});
+        invalidateWorkspaceBundleCache(String(a));
+        return assigned;
       } catch { return getError(503,'Task assignment unavailable.'); }
     }
 
-    if (pathname === '/api/accounts/pilot' && req.method==='POST') {
-      let phase='access';
+    if (pathname === '/api/accounts/pilot' && req.method === 'POST') {
+      let phase = 'access';
       try {
-        const user=await requireUser(req);
-        if(user instanceof Response) return user;
-        if(!enrolledMode&&!pilot(user.id)) return getError(403,'Staging access required.');
-        const preview=url.searchParams.get('preview');
-        const body=preview?{a:preview,cmd:'preview'}:await readBody(req,500000);
-        if(body instanceof Response) return body;
-        const {a,p=null,cmd,d={}}=body as any;
-        if(cmd==='preview'&&!preview)return getError(400,'Select a PDF.');
-        if(!UUID.test(a)||(p!==null&&!UUID.test(p))) return getError(400,'Invalid reference.');
-        if(enrolledMode&&['settings','configure'].includes(cmd)){
-          if(!await isPlatformOwner(user.id)||!await profileActive(user.id))return getError(403,'Owner access required.');
-          if(cmd==='configure')return rpcAsUser(user,'set_agency_subscription',{a,d});
-        }else if(enrolledMode&&!await approved(user,a))return getError(403,'Workspace access unavailable.');
-        if(!['preview','extract','research','recommend'].includes(cmd)) return rpcAsUser(user,'pilot_request',{a,p,cmd,d});
-        const check=await rpcAsUser(user,'pilot_request',{a,p:null,cmd:'snapshot',d:{}});
-        if(!check.ok) return check;
-        const {result}=await check.json();
-        if(!['preview','extract'].includes(cmd)&&!result.modules.includes('research')) return getError(403,'Research disabled.');
-        if(rateLimited('pilot-'+user.id,req,15)) return getError(429,'Try later.');
-        phase=cmd;
-        const api=await import('./pilot.ts');
-        if(preview){
-          if(req.headers.get('content-type')!=='application/pdf')return getError(415,'Choose a PDF.');
-          const bytes=await boundedBytes(req,26214400);
-          if(bytes instanceof Response)return bytes;
-          if(Buffer.from(bytes.subarray(0,5)).toString()!=='%PDF-')return getError(415,'Invalid PDF signature.');
-          return response(200,{result:await api.extract(Buffer.from(bytes))});
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        if (!enrolledMode && !pilot(user.id)) return getError(403, 'Staging access required.');
+        const preview = url.searchParams.get('preview');
+        const body = preview ? { a: preview, cmd: 'preview' } : await readBody(req, 500000);
+        if (body instanceof Response) return body;
+        const { a, p = null, cmd, d = {} } = body as any;
+        if (cmd === 'preview' && !preview) return getError(400, 'Select a PDF.');
+        if (!UUID.test(a) || (p !== null && !UUID.test(p))) return getError(400, 'Invalid reference.');
+        if (enrolledMode && ['settings', 'configure'].includes(cmd)) {
+          if (!await isPlatformOwner(user.id) || !await profileActive(user.id)) return getError(403, 'Owner access required.');
+          if (cmd === 'configure') return rpcAsUser(user, 'set_agency_subscription', { a, d });
+        } else if (enrolledMode && !await approved(user, a)) return getError(403, 'Workspace access unavailable.');
+        if (!['preview', 'extract', 'research', 'recommend'].includes(cmd)) return rpcAsUser(user, 'pilot_request', { a, p, cmd, d });
+        const check = await rpcAsUser(user, 'pilot_request', { a, p: null, cmd: 'snapshot', d: {} });
+        if (!check.ok) return check;
+        const { result } = await check.json();
+        if (!['preview', 'extract'].includes(cmd) && !result.modules.includes('research')) return getError(403, 'Research disabled.');
+        if (rateLimited('pilot-' + user.id, req, 15)) return getError(429, 'Try later.');
+        phase = cmd;
+        const api = await import('./pilot.ts');
+        if (preview) {
+          if (req.headers.get('content-type') !== 'application/pdf') return getError(415, 'Choose a PDF.');
+          const bytes = await boundedBytes(req, 26214400);
+          if (bytes instanceof Response) return bytes;
+          if (Buffer.from(bytes.subarray(0, 5)).toString() !== '%PDF-') return getError(415, 'Invalid PDF signature.');
+          return response(200, { result: await api.extract(Buffer.from(bytes)) });
         }
-        if(cmd==='extract') {
-          if(!p||!UUID.test(d.file)) return getError(400,'Choose a contract.');
-          const file=await supabase('/storage/v1/object/authenticated/sutram-operations/'+[a,p,'contract',d.file].join('/'),{},user.token);
-          if(!file.ok) return getError(403,'Private contract unavailable.');
-          return response(200,{result:await api.extract(Buffer.from(await file.arrayBuffer()))});
+        if (cmd === 'extract') {
+          if (!p || !UUID.test(d.file)) return getError(400, 'Choose a contract.');
+          const file = await supabase('/storage/v1/object/authenticated/sutram-operations/' + [a, p, 'contract', d.file].join('/'), {}, user.token);
+          if (!file.ok) return getError(403, 'Private contract unavailable.');
+          return response(200, { result: await api.extract(Buffer.from(await file.arrayBuffer())) });
         }
-        return response(200,{result:cmd==='research'?await api.research(d.url):await api.recommend(d.services,env,d.category)});
-      } catch (err:any) {
-        const kind=phase==='research'?'website':phase==='preview'||phase==='extract'?'contract':'request';
-        const code=err?.name==='PasswordException'?'locked':/robots\.txt/.test(err?.message)?'robots':
-          /Page limit|Page size/.test(err?.message)?'size':/OCR/.test(err?.message)?'ocr':'unavailable';
-        console.warn('[client-analysis]',kind,code);
-        if(kind==='website')return getError(422,err instanceof WebsiteError?err.message:'Website research failed. Check the domain and retry.');
-        if(kind==='contract')return getError(422,code==='locked'?'Choose an unlocked PDF.':code==='size'?'Use a smaller PDF of up to 40 pages.':code==='ocr'?'OCR could not read this document. Try a clearer PDF.':'Unable to extract this PDF. Check the file and retry.');
-        return getError(422,'Workspace request failed. Check your access and retry.');
+        return response(200, { result: cmd === 'research' ? await api.research(d.url) : await api.recommend(d.services, env, d.category) });
+      } catch (err: any) {
+        const kind = phase === 'research' ? 'website' : phase === 'preview' || phase === 'extract' ? 'contract' : 'request';
+        const code = err?.name === 'PasswordException' ? 'locked' : /robots\.txt/.test(err?.message) ? 'robots' :
+          /Page limit|Page size/.test(err?.message) ? 'size' : /OCR/.test(err?.message) ? 'ocr' : 'unavailable';
+        console.warn('[client-analysis]', kind, code);
+        if (kind === 'website') return getError(422, err instanceof WebsiteError ? err.message : 'Website research failed. Check the domain and retry.');
+        if (kind === 'contract') return getError(422, code === 'locked' ? 'Choose an unlocked PDF.' : code === 'size' ? 'Use a smaller PDF of up to 40 pages.' : code === 'ocr' ? 'OCR could not read this document. Try a clearer PDF.' : 'Unable to extract this PDF. Check the file and retry.');
+        return getError(422, 'Workspace request failed. Check your access and retry.');
       }
     }
 
@@ -2759,7 +3013,7 @@ export function createAccountHandler(
       try {
         const user = await requireUser(req);
         if (user instanceof Response) return user;
-        if (env.SUTRAM_ENVIRONMENT==='staging'&&!await approved(user,url.searchParams.get('agency')||'')) return getError(403,'Staging access required.');
+        if (env.SUTRAM_ENVIRONMENT === 'staging' && !await approved(user, url.searchParams.get('agency') || '')) return getError(403, 'Staging access required.');
         const body = req.method === 'POST' ? await readBody(req, 131072) : {};
         if (body instanceof Response) return body;
         return await operations(req, body, (path, init) => supabase(path, init, user.token), user.id);
@@ -2770,42 +3024,42 @@ export function createAccountHandler(
       try { return await me(req); } catch { return getError(503, 'Your account could not be loaded.'); }
     }
 
-    if(pathname==='/api/accounts/trial-policy'&&enrolledMode&&['GET','POST'].includes(req.method)){
-      const owner=await requirePlatformOwner(req);
-      if(owner instanceof Response)return owner;
-      if(req.method==='GET')return rpcAsUser(owner,'trial_policy',{new_days:null});
-      const body=await readBody(req,500);
-      if(body instanceof Response)return body;
-      if(!Number.isInteger(body.days)||Number(body.days)<1||Number(body.days)>365)return getError(400,'Choose 1 to 365 full days.');
-      return rpcAsUser(owner,'trial_policy',{new_days:body.days});
+    if (pathname === '/api/accounts/trial-policy' && enrolledMode && ['GET', 'POST'].includes(req.method)) {
+      const owner = await requirePlatformOwner(req);
+      if (owner instanceof Response) return owner;
+      if (req.method === 'GET') return rpcAsUser(owner, 'trial_policy', { new_days: null });
+      const body = await readBody(req, 500);
+      if (body instanceof Response) return body;
+      if (!Number.isInteger(body.days) || Number(body.days) < 1 || Number(body.days) > 365) return getError(400, 'Choose 1 to 365 full days.');
+      return rpcAsUser(owner, 'trial_policy', { new_days: body.days });
     }
-    if(pathname==='/api/accounts/trial'&&req.method==='POST'){
-      const user=await requireUser(req);
-      if(user instanceof Response)return user;
-      if(!enrolledMode||!user.verified||!user.applicant)return getError(403,'Verify your administrator account before continuing.');
-      if(user.selectedPlan!=='Trial')return getError(409,'Checkout is unavailable. A paid subscription requires verified payment.');
-      return createRegistration(req,user);
+    if (pathname === '/api/accounts/trial' && req.method === 'POST') {
+      const user = await requireUser(req);
+      if (user instanceof Response) return user;
+      if (!enrolledMode || !user.verified || !user.applicant) return getError(403, 'Verify your administrator account before continuing.');
+      if (user.selectedPlan !== 'Trial') return getError(409, 'Checkout is unavailable. A paid subscription requires verified payment.');
+      return createRegistration(req, user);
     }
-    if(pathname==='/api/accounts/team-leave'&&req.method==='POST'){
-      const body=await readBody(req,1024);
-      if(body instanceof Response)return body;
-      const {a,employee,first_day,last_day,fraction}=body;
-      if(!enrolledMode||typeof a!=='string'||!UUID.test(a))return getError(403,'Workspace unavailable.');
-      const actor=await requireAgencyAdmin(req,a);
-      if(actor instanceof Response)return actor;
-      if(!await approved(actor,a))return getError(403,'Operational enrollment required.');
-      const valid=(v:unknown)=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().startsWith(v);
-      if(typeof employee!=='string'||!UUID.test(employee)||!valid(first_day)||!valid(last_day)||!['half','full'].includes(String(fraction)))
-        return getError(400,'Select a scheduled employee and valid leave dates.');
-      return rpcAsUser(actor,'team_leave',{a,employee,first_day,last_day,fraction});
+    if (pathname === '/api/accounts/team-leave' && req.method === 'POST') {
+      const body = await readBody(req, 1024);
+      if (body instanceof Response) return body;
+      const { a, employee, first_day, last_day, fraction } = body;
+      if (!enrolledMode || typeof a !== 'string' || !UUID.test(a)) return getError(403, 'Workspace unavailable.');
+      const actor = await requireAgencyAdmin(req, a);
+      if (actor instanceof Response) return actor;
+      if (!await approved(actor, a)) return getError(403, 'Operational enrollment required.');
+      const valid = (v: unknown) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && Number.isFinite(Date.parse(v)) && new Date(v).toISOString().startsWith(v);
+      if (typeof employee !== 'string' || !UUID.test(employee) || !valid(first_day) || !valid(last_day) || !['half', 'full'].includes(String(fraction)))
+        return getError(400, 'Select a scheduled employee and valid leave dates.');
+      return rpcAsUser(actor, 'team_leave', { a, employee, first_day, last_day, fraction });
     }
-    if(pathname==='/api/accounts/agency-profile'&&req.method==='GET'){
-      const id=new URL(req.url).searchParams.get('agencyId')||'';
-      const admin=await requireAgencyAdmin(req,id);if(admin instanceof Response)return admin;
-      const [profile]=await rows('agencies?id=eq.'+encodeURIComponent(id)+'&select=name,website,industry,services,public_contact');
-      const [request]=await rows('agency_registration_requests?agency_id=eq.'+encodeURIComponent(id)+'&select=research_evidence');
-      const [subscription]=await rows('platform_subscriptions?agency_id=eq.'+encodeURIComponent(id)+'&select=plan,status,current_period_start,current_period_end,currency,monthly_amount');
-      return response(200,{profile,business:request?.research_evidence?.business,subscription});
+    if (pathname === '/api/accounts/agency-profile' && req.method === 'GET') {
+      const id = new URL(req.url).searchParams.get('agencyId') || '';
+      const admin = await requireAgencyAdmin(req, id); if (admin instanceof Response) return admin;
+      const [profile] = await rows('agencies?id=eq.' + encodeURIComponent(id) + '&select=name,website,industry,services,public_contact');
+      const [request] = await rows('agency_registration_requests?agency_id=eq.' + encodeURIComponent(id) + '&select=research_evidence');
+      const [subscription] = await rows('platform_subscriptions?agency_id=eq.' + encodeURIComponent(id) + '&select=plan,status,current_period_start,current_period_end,currency,monthly_amount');
+      return response(200, { profile, business: request?.research_evidence?.business, subscription });
     }
     if (pathname === '/api/accounts/registrations' && req.method === 'POST') return createRegistration(req);
 
@@ -2857,8 +3111,8 @@ export function createAccountHandler(
       const registrationId = text(body.registrationId, 50);
       if (!UUID.test(registrationId)) return getError(400, 'A valid registration ID is required.');
       try {
-        const [registration]=await rows(`agency_registration_requests?id=eq.${registrationId}&select=manual_review:research_evidence->manualReviewRequired`);
-        if(registration?.manual_review && body.domainReviewed!==true)return getError(409,'Complete the manual domain review first.');
+        const [registration] = await rows(`agency_registration_requests?id=eq.${registrationId}&select=manual_review:research_evidence->manualReviewRequired`);
+        if (registration?.manual_review && body.domainReviewed !== true) return getError(409, 'Complete the manual domain review first.');
         const result = await supabase('/rest/v1/rpc/activate_agency_registration', {
           method: 'POST', body: JSON.stringify({ p_registration_id: registrationId }),
         });
@@ -2900,7 +3154,7 @@ export function createAccountHandler(
         } catch { return getError(503, 'Client records could not be loaded.'); }
       }
       if (role !== 'super_admin' && !owner) return getError(403, 'Agency Super Admin access is required to create clients.');
-      if(enrolledMode&&!await approved(user,agencyId))return getError(403,'Client creation requires an active subscription.');
+      if (enrolledMode && !await approved(user, agencyId)) return getError(403, 'Client creation requires an active subscription.');
       const body = await readBody(req, 5_000);
       if (body instanceof Response) return body;
       const name = text(body.name, 160);
@@ -2908,18 +3162,19 @@ export function createAccountHandler(
       const website = text(body.website, 500);
       if (!name || (website && !validWebsite(website))) return getError(400, 'Provide a client name and a valid HTTPS website when available.');
       try {
-        const attempt=typeof body.attempt==='string'&&UUID.test(body.attempt)?body.attempt:null;
-        if(attempt){
-          const prior=await rows('clients?agency_id=eq.'+agencyId+'&id=eq.'+attempt+'&select=id,name,website');
-          if(prior.length)return prior[0].name===name&&prior[0].website===website
-            ?response(200,{client:prior[0]}):getError(409,'Reload the client portfolio before saving.');
+        const attempt = typeof body.attempt === 'string' && UUID.test(body.attempt) ? body.attempt : null;
+        if (attempt) {
+          const prior = await rows('clients?agency_id=eq.' + agencyId + '&id=eq.' + attempt + '&select=id,name,website');
+          if (prior.length) return prior[0].name === name && prior[0].website === website
+            ? response(200, { client: prior[0] }) : getError(409, 'Reload the client portfolio before saving.');
         }
         const created = await write('clients', 'POST', {
-          ...(attempt?{id:attempt}:{}),
+          ...(attempt ? { id: attempt } : {}),
           agency_id: agencyId, name, legal_name: legalName, website,
           industry: text(body.industry, 120), country: text(body.country, 100),
         });
         await audit(agencyId, user.id, 'client.created', 'client', String(created[0]?.id || ''), { name });
+        invalidateWorkspaceBundleCache(agencyId);
         return response(201, { client: created[0] });
       } catch (error) {
         if (error instanceof DbError && error.code === 'P0001' && error.detail === 'Active client limit reached')
@@ -2954,7 +3209,7 @@ export function createAccountHandler(
       const confirmation = objectValue(body.confirmation);
       const confirmedTotal = Number(confirmation.totalRows);
       if (confirmation.agencyId !== agencyId || confirmation.environment !== environment ||
-          !Number.isInteger(confirmedTotal) || confirmedTotal < body.employees.length) {
+        !Number.isInteger(confirmedTotal) || confirmedTotal < body.employees.length) {
         return getError(428, 'Confirm the target agency, employee count and environment before importing.');
       }
       if (environment === 'staging' && env.SUTRAM_ALLOW_EMPLOYEE_IMPORT !== '1') {
@@ -2966,7 +3221,7 @@ export function createAccountHandler(
           return getError(422, `This is a staging workspace for testing. ${nonTest} row(s) look like real employee records and were not imported. Use test records only: an email on a test domain (such as example.com) or listed exactly in SUTRAM_INVITE_ALLOWLIST, or no email with an employee ID starting "TEST-". Nothing was saved.`);
         }
       }
-      if(body.individual===true&&body.employees.length!==1)return getError(400,'Submit one employee profile.');
+      if (body.individual === true && body.employees.length !== 1) return getError(400, 'Submit one employee profile.');
       const importRows: Record<string, unknown>[] = [];
       const seenKeys = new Set<string>();
       const seenEmails = new Set<string>();
@@ -2977,15 +3232,15 @@ export function createAccountHandler(
         const designation = text(employee.designation, 120);
         const workEmail = text(employee.workEmail, 254).toLowerCase();
         const employeeCode = text(employee.employeeCode, 80);
-        const sourceKey = (employeeCode || workEmail).normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase();
-        const manager=text(employee.managerKey,160);
-        const groups=Array.isArray(employee.serviceGroups)?employee.serviceGroups.map(x=>text(x,100)).filter(Boolean):[];
-        if(manager===sourceKey&&manager)return getError(422,'Employees cannot report to themselves.');
-        if(groups.length>100)return getError(422,'Too many service groups.');
-        if (!name || !department || !designation || !sourceKey || (body.individual===true&&(!workEmail||!employeeCode)) ||
-            (workEmail && !EMAIL.test(workEmail)) ||
-            seenKeys.has(sourceKey) ||
-            (workEmail && seenEmails.has(workEmail))) {
+        const sourceKey = (employeeCode || workEmail).normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
+        const manager = text(employee.managerKey, 160);
+        const groups = Array.isArray(employee.serviceGroups) ? employee.serviceGroups.map(x => text(x, 100)).filter(Boolean) : [];
+        if (manager === sourceKey && manager) return getError(422, 'Employees cannot report to themselves.');
+        if (groups.length > 100) return getError(422, 'Too many service groups.');
+        if (!name || !department || !designation || !sourceKey || (body.individual === true && (!workEmail || !employeeCode)) ||
+          (workEmail && !EMAIL.test(workEmail)) ||
+          seenKeys.has(sourceKey) ||
+          (workEmail && seenEmails.has(workEmail))) {
           return getError(400, 'Every employee requires a name, department, designation and stable source key, employee code or work email. Duplicate rows must be resolved first.');
         }
         seenKeys.add(sourceKey);
@@ -2993,25 +3248,25 @@ export function createAccountHandler(
         importRows.push({
           agency_id: agencyId, name, department, designation,
           work_email: workEmail || null, employee_code: employeeCode || null, source_key: sourceKey,
-          ...(manager?{manager_key:manager}:{}),...(groups.length?{service_groups:groups}:{}),
+          ...(manager ? { manager_key: manager } : {}), ...(groups.length ? { service_groups: groups } : {}),
         });
       }
       try {
         // PostgREST bulk inserts require uniform keys. Include optional columns only when mapped.
-        for(const key of ['manager_key','service_groups']){
-          if(importRows.some(row=>key in row))for(const row of importRows)row[key]??=key==='manager_key'?null:[];
+        for (const key of ['manager_key', 'service_groups']) {
+          if (importRows.some(row => key in row)) for (const row of importRows) row[key] ??= key === 'manager_key' ? null : [];
         }
         const imported = await write(
           'employee_directory?on_conflict=agency_id%2Csource_key',
           'POST',
           importRows,
-          body.individual===true?'return=representation':'resolution=merge-duplicates,return=representation',
+          body.individual === true ? 'return=representation' : 'resolution=merge-duplicates,return=representation',
         );
         await audit(agencyId, actor.id, 'employees.imported', 'employee_directory', '', { rows: imported.length });
         return response(200, { imported: imported.length, employees: imported });
       } catch (error) {
-        if(error instanceof DbError&&error.code==='PGRST204')return getError(503,'Reporting managers and service groups require the Team Directory database update. Nothing in this batch was saved.');
-        if(error instanceof DbError&&['23503','P0001'].includes(error.code))return getError(422,'Check reporting managers for missing references or cycles.');
+        if (error instanceof DbError && error.code === 'PGRST204') return getError(503, 'Reporting managers and service groups require the Team Directory database update. Nothing in this batch was saved.');
+        if (error instanceof DbError && ['23503', 'P0001'].includes(error.code)) return getError(422, 'Check reporting managers for missing references or cycles.');
         if (error instanceof DbError && error.status === 409) return getError(409, 'Import conflicts with an existing employee email or duplicate record. Resolve the match and retry.');
         return getError(503, 'Employee directory import failed.');
       }
@@ -3057,7 +3312,7 @@ export function createAccountHandler(
     if (!UUID.test(agencyId)) return getError(400, 'Choose a valid agency.');
     const user = await requireUser(req);
     if (user instanceof Response) return user;
-    if(!await profileActive(user.id))return getError(403,'Account disabled.');
+    if (!await profileActive(user.id)) return getError(403, 'Account disabled.');
     if (await isPlatformOwner(user.id)) return { id: user.id, role: 'platform_owner' };
     const role = await agencyRole(user.id, agencyId);
     return role ? { id: user.id, role } : getError(403, 'You do not have access to this agency.');
