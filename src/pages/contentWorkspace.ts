@@ -7,6 +7,7 @@ import { fetchWorkspaceBundle, type WorkspaceBundle } from '../data/workspaceBun
 import { viewState, rerender } from '../app/core.ts';
 import { askWorkspace } from '../core/operationalAnswers.ts';
 import { renderWorkspaceAskSutram } from '../components/askSutramHelper.ts';
+import { renderTeamsSmartDigestSettings } from '../components/TeamsSettingsPanel.ts';
 import { DashboardHeader, dashboardSkeleton, formatStandardDate, getResolvedWorkspaceRange } from '../components/DashboardHeader.ts';
 import type { Collection, OperationRow } from '../core/operations.ts';
 import { resolveStage, stageLabel, stageTone } from '../core/workflowEngine.ts';
@@ -515,6 +516,7 @@ export function contentWorkspacePage(opts: {
         <tr><th scope="row">Agency</th><td>${agencyName}</td></tr>
         <tr><th scope="row">Department / Role</th><td>${department || 'Content'} · ${badge(role, 'blue')}</td></tr>
       </tbody></table></div>`)}
+      ${renderTeamsSmartDigestSettings({ agencyId, role: 'content', userEmail })}
       ${card('Appearance & Security', html`<div class="page-actions">
         <button class="btn" data-act="acct.theme">Toggle Light / Dark Mode</button>
         <a class="btn" href="#/account">My Access</a>

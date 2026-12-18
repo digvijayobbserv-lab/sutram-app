@@ -264,4 +264,21 @@ createServer(async (req, res) => {
   } catch (e) {
     res.writeHead(500).end('Server error');
   }
-}).listen(port, '127.0.0.1', () => console.log(`Sutram running at http://localhost:${port}`));
+}).listen(port, '127.0.0.1', () => {
+  console.log(`Sutram running at http://localhost:${port}`);
+  if (process.env.CRON_SECRET && process.env.SUTRAM_AUTH_MODE === 'production') {
+    setInterval(async () => {
+      try {
+        const mod = await import('../server/accounts.ts');
+        await mod.handleAccounts(
+          new Request(`http://localhost:${port}/api/integrations/teams/cron`, {
+            method: 'GET',
+            headers: { Authorization: `Bearer ${process.env.CRON_SECRET}` },
+          }),
+        );
+      } catch {
+        // Silent background cron guard
+      }
+    }, 15 * 60 * 1000).unref();
+  }
+});

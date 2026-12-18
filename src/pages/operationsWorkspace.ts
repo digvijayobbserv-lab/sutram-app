@@ -8,6 +8,7 @@ import { viewState, rerender } from '../app/core.ts';
 import { askWorkspace } from '../core/operationalAnswers.ts';
 import { renderWorkspaceAskSutram } from '../components/askSutramHelper.ts';
 import { renderGrowthIntelligencePage } from '../components/GrowthIntelligenceView.ts';
+import { renderTeamsSmartDigestSettings } from '../components/TeamsSettingsPanel.ts';
 import { DashboardHeader, dashboardSkeleton, formatStandardDate, getResolvedWorkspaceRange } from '../components/DashboardHeader.ts';
 import type { Collection, OperationRow } from '../core/operations.ts';
 
@@ -1103,6 +1104,7 @@ export function operationsWorkspacePage(opts: {
         <div><button class="btn btn-primary btn-sm" type="submit">Save Thresholds</button></div>
       </form>` : alertBox('info', 'Only Operations Leads and Agency Admins can modify agency-wide governance thresholds.'))}
     </div>
+    ${renderTeamsSmartDigestSettings({ agencyId, role: 'operations', userEmail })}
   </div>`;
   return { title: `${agencyName} · Settings`, page };
 }

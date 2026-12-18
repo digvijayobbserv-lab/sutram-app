@@ -29,6 +29,7 @@ import { renderWorkspaceAskSutram, sutramActions, sutramSubmits } from '../compo
 import { dashHeaderActions, getResolvedWorkspaceRange } from '../components/DashboardHeader.ts';
 import { renderGrowthIntelligencePage } from '../components/GrowthIntelligenceView.ts';
 import { growthActions, growthSubmits } from '../components/growthActions.ts';
+import { renderTeamsSmartDigestSettings, teamsUiActions, teamsUiSubmits } from '../components/TeamsSettingsPanel.ts';
 import { clientDirActions } from '../components/ClientOverviewCards.ts';
 import { invalidateClientBundle, cancelWorkspaceBundleRequests } from '../data/workspaceBundle.ts';
 import {sutramVoice} from '../voice/sutramVoiceController.ts';
@@ -831,6 +832,7 @@ function agencyAdminPage(me: AccountMe, agency: AgencyAccess, tab: string, clien
           ${m.action?html`<div class="page-actions"><button class="btn btn-sm" type="button" data-act="${m.action}" data-agency="${agency.agencyId}">${m.btn}</button>${m.extraAction?html`<button class="btn btn-sm btn-primary" type="button" data-act="${m.extraAction}" data-agency="${agency.agencyId}">${m.extraBtn}</button>`:''}</div>`:''}
         </div>`;
       })}</div>`))}
+      ${renderTeamsSmartDigestSettings({ agencyId: agency.agencyId, role: 'agency_admin', userEmail: me.user.email })}
       ${card('GA4 & Google Search Console · Client Property Mapping',html`
         <form data-submit="integration.google.mapClient" data-agency="${agency.agencyId}" class="form-grid">
           <label>Client<select name="clientId" required>${clientList.length?clientList.map(c=>html`<option value="${c.id}">${c.name}</option>`):html`<option value="">${clientsRes.status==='loading'?'Loading clients...':'No active clients found'}</option>`}</select></label>
@@ -2740,6 +2742,7 @@ actions({
   },
   ...sutramActions,
   ...growthActions,
+  ...teamsUiActions,
   ...dashHeaderActions,
   ...clientDirActions,
   'acct.signout': async () => {
@@ -3013,4 +3016,5 @@ actions({
   },
   ...sutramSubmits,
   ...growthSubmits,
+  ...teamsUiSubmits,
 });

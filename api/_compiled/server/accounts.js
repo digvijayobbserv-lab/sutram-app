@@ -57,6 +57,28 @@ import {
   syncClientGa4GscMetrics,
 } from './phase4Intel.js';
 import { listMcpTools } from './mcpRegistry.js';
+                                                                    
+import {
+  buildCriticalEventPayload,
+  buildRoleDigestPayload,
+  buildTeamsAdaptiveCard,
+  defaultTeamsScheduleConfig,
+  evaluateDueSchedules,
+  getLocalZonedClock,
+                         
+                         
+                             
+                       
+                                
+                           
+} from '../src/core/teamsDigestEngine.js';
+import {
+  buildRecipientScopedData,
+  dispatchTeamsPayload,
+  maybeSynthesizeComplexSummary,
+  normalizeRecipientRole,
+  sendTeamsAdaptiveCard,
+} from './teamsIntel.js';
 import {
   runRuleBasedQualityCheck,
   generateCrossSellPitch,
@@ -2361,40 +2383,482 @@ export function createAccountHandler(
       });
     }
 
+    // Teams Smart Digest helpers (role-scoped config, delivery logs, retry queue, critical alerts)
+    async function loadTeamsState(agencyId        , token         )           
+                                  
+                           
+                               
+                                                                   
+                         
+                     
+                      
+                       
+                       
+                      
+                      
+                      
+                       
+                               
+                                                                                                                             
+       {
+      const readUrl = (path        ) =>
+        supabase(`/rest/v1/${path}`, { method: 'GET' }, token);
+      const [agRows, clientRows, projRes, conRes, schRes, invRes, balRes, workRes, empRows, cmRows] = await Promise.all([
+        rows(`agencies?id=eq.${agencyId}&select=name`).catch(() => []),
+        rows(`clients?agency_id=eq.${agencyId}&status=eq.Active&select=id,name,industry,website`).catch(() => []),
+        readUrl(`op_projects?agency_id=eq.${agencyId}&select=id,client_id,name,status`),
+        readUrl(`op_contracts?agency_id=eq.${agencyId}&select=id,project_id,effective_on,terms`),
+        readUrl(`op_schedules?agency_id=eq.${agencyId}&select=id,project_id,base_minor`),
+        readUrl(`op_invoices?agency_id=eq.${agencyId}&state=neq.draft&select=id,project_id,external_no,base_minor,gst_minor,gross_minor,invoice_on,due_on&limit=200`),
+        readUrl(`op_balances?agency_id=eq.${agencyId}&select=id,received_minor,withheld_minor,outstanding_minor&limit=200`),
+        readUrl(`op_work?agency_id=eq.${agencyId}&kind=in.(task,dependency,report,sow)&select=id,project_id,kind,title,state,due_on,period_start,assignee,details,created_at&order=created_at.desc&limit=1000`),
+        rows(`employee_directory?agency_id=eq.${agencyId}&select=user_id,full_name,email,designation,department&active=eq.true`).catch(() => []),
+        rows(`client_memberships?agency_id=eq.${agencyId}&status=eq.active&select=user_id,client_id,role`).catch(() => []),
+      ]);
+      const projects = projRes.ok ? await projRes.json() : [];
+      const contracts = conRes.ok ? await conRes.json() : [];
+      const schedules = schRes.ok ? await schRes.json() : [];
+      const invoices = invRes.ok ? await invRes.json() : [];
+      const rawBal = balRes.ok ? await balRes.json() : [];
+      const balances = (Array.isArray(rawBal) ? rawBal : []).map((b     ) => ({ ...b, invoice_id: b.invoice_id || b.id, tds_minor: b.tds_minor ?? b.withheld_minor ?? 0 }));
+      const workRows = workRes.ok ? await workRes.json() : [];
+      const baseCfg = defaultTeamsScheduleConfig(agencyId);
+      const cfgRow = (Array.isArray(workRows) ? workRows : []).find(
+        (w     ) => w.kind === 'sow' && w.details?.teams_config_kind === 'smart_digest_config',
+      );
+      const savedCfg = cfgRow?.details?.config || {};
+      const config                      = {
+        ...baseCfg,
+        ...savedCfg,
+        agencyId,
+        weeklySchedule: { ...baseCfg.weeklySchedule, ...(savedCfg.weeklySchedule || {}) },
+        dailySchedule: { ...baseCfg.dailySchedule, ...(savedCfg.dailySchedule || {}) },
+        monthlySchedule: { ...baseCfg.monthlySchedule, ...(savedCfg.monthlySchedule || {}) },
+        criticalEvents: { ...baseCfg.criticalEvents, ...(savedCfg.criticalEvents || {}) },
+        recipients: Array.isArray(savedCfg.recipients) ? savedCfg.recipients : [],
+      };
+      const recByUser = new Map                                  (config.recipients.map((r) => [r.userId, r]));
+      for (const e of Array.isArray(empRows) ? empRows : []) {
+        if (!e.user_id) continue;
+        if (!recByUser.has(e.user_id)) {
+          recByUser.set(e.user_id, {
+            userId: e.user_id,
+            name: e.full_name || e.email || 'Team Member',
+            email: e.email || '',
+            role: normalizeRecipientRole(e.designation, e.department),
+            assignedClientIds: [],
+            paused: false,
+            allowEmailFallback: true,
+            weeklyEnabled: true,
+            dailyEnabled: true,
+            monthlyEnabled: true,
+            suppressAllClear: config.dailySchedule.suppressAllClear,
+          });
+        }
+      }
+      config.recipients = Array.from(recByUser.values());
+      const logs = (Array.isArray(workRows) ? workRows : [])
+        .filter((w     ) => w.kind === 'report' && w.details?.teams_log_kind === 'delivery_log' && w.details?.entry)
+        .map((w     ) => ({ rowId: w.id, entry: w.details.entry                          }));
+      const growthOpportunities = (Array.isArray(workRows) ? workRows : [])
+        .filter((w     ) => w.kind === 'sow' && w.details?.growth_pipeline_kind === 'opportunity' && w.details?.opportunity)
+        .map((w     ) => ({
+          clientName: String(w.details.opportunity.clientName || ''),
+          service: String(w.details.opportunity.recommendedService || ''),
+          monthlyPotentialInr: w.details.opportunity.approvedMonthlyPotentialInr ?? null,
+          stage: String(w.details.opportunity.stage || 'Qualified'),
+        }));
+
+      return {
+        config,
+        configRowId: cfgRow?.id,
+        anchorProjectId: Array.isArray(projects) && projects[0]?.id ? projects[0].id : undefined,
+        logs,
+        agencyName: agRows[0]?.name || 'Sutram Agency',
+        clients: Array.isArray(clientRows) ? clientRows : [],
+        projects: Array.isArray(projects) ? projects : [],
+        contracts: Array.isArray(contracts) ? contracts : [],
+        schedules: Array.isArray(schedules) ? schedules : [],
+        invoices: Array.isArray(invoices) ? invoices : [],
+        balances,
+        workRows: Array.isArray(workRows) ? workRows : [],
+        employees: Array.isArray(empRows) ? empRows : [],
+        clientMemberships: Array.isArray(cmRows) ? cmRows : [],
+        growthOpportunities,
+      };
+    }
+
+    async function persistTeamsDeliveryLog(
+      agencyId        ,
+      anchorProjectId                    ,
+      actorId        ,
+      entry                       ,
+      token         ,
+      existingRowId         ,
+    )                {
+      if (!anchorProjectId) return;
+      const bodyObj = existingRowId
+        ? { state: entry.status === 'delivered' ? 'approved' : entry.status === 'failed' ? 'rework' : 'complete', details: { teams_log_kind: 'delivery_log', entry } }
+        : {
+            agency_id: agencyId,
+            project_id: anchorProjectId,
+            kind: 'report',
+            title: `Teams ${entry.kind}: ${entry.recipientName}`,
+            period_start: entry.createdAt.slice(0, 10),
+            state: entry.status === 'delivered' ? 'approved' : entry.status === 'failed' ? 'rework' : 'complete',
+            created_by: actorId,
+            details: { teams_log_kind: 'delivery_log', entry },
+          };
+      const path = existingRowId ? `/rest/v1/op_work?id=eq.${existingRowId}&agency_id=eq.${agencyId}` : `/rest/v1/op_work`;
+      await supabase(
+        path,
+        { method: existingRowId ? 'PATCH' : 'POST', headers: { Prefer: 'return=minimal' }, body: JSON.stringify(bodyObj) },
+        token,
+      ).catch(() => {});
+    }
+
+    async function emitCriticalTeamsEvent(opts   
+                       
+                                   
+                        
+                         
+                           
+                        
+                     
+                      
+                       
+                      
+                     
+                                       
+     )                {
+      try {
+        const st = await loadTeamsState(opts.agencyId, opts.token);
+        if (st.config.paused || !st.config.criticalEvents[opts.eventType]) return;
+        const clock = getLocalZonedClock(new Date(), st.config.timeZone);
+        const targetRoles = opts.targetRoles ? new Set(opts.targetRoles) : null;
+        const matchingRecipients = st.config.recipients.filter((r) => {
+          if (r.paused) return false;
+          if (r.criticalEvents && r.criticalEvents[opts.eventType] === false) return false;
+          if (targetRoles && !targetRoles.has(r.role)) return false;
+          if (r.role === 'client' && opts.clientId && !r.assignedClientIds.includes(opts.clientId)) return false;
+          return true;
+        });
+        const targets = matchingRecipients.length
+          ? matchingRecipients.slice(0, 5)
+          : [{
+              userId: opts.actorId,
+              name: st.agencyName,
+              email: '',
+              role: (opts.targetRoles?.[0] || 'agency_admin')                    ,
+              assignedClientIds: opts.clientId ? [opts.clientId] : [],
+              paused: false,
+            }];
+        for (const rec of targets) {
+          const payload = buildCriticalEventPayload({
+            eventType: opts.eventType,
+            agencyId: opts.agencyId,
+            agencyName: st.agencyName,
+            recipient: rec,
+            clientId: opts.clientId,
+            clientName: opts.clientName,
+            projectName: opts.projectName,
+            itemTitle: opts.itemTitle,
+            dueOn: opts.dueOn,
+            reason: opts.reason,
+            entityId: opts.entityId,
+            dateIso: clock.dateIso,
+            appBaseUrl: String(env.APP_BASE_URL || url.origin),
+          });
+          const out = await dispatchTeamsPayload({
+            payload,
+            config: st.config,
+            recipient: rec,
+            existingLogs: st.logs.map((l) => l.entry),
+            sharedWebhookUrl: env.TEAMS_WEBHOOK_URL,
+            resendApiKey: env.RESEND_API_KEY,
+            fetcher: requestFetch,
+          });
+          if (!out.skippedDuplicate) {
+            await persistTeamsDeliveryLog(opts.agencyId, st.anchorProjectId, opts.actorId, out.entry, opts.token);
+          }
+        }
+      } catch {
+        // Non-blocking alert emission
+      }
+    }
+
+    if (pathname === '/api/integrations/teams/config' && (req.method === 'GET' || req.method === 'POST')) {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        if (req.method === 'GET') {
+          const agencyId = String(url.searchParams.get('agencyId') || '');
+          const reqRole = String(url.searchParams.get('role') || 'agency_admin');
+          if (!UUID.test(agencyId)) return getError(400, 'Choose a valid agency.');
+          const isMember = await approved(user, agencyId) || await isPlatformOwner(user.id);
+          if (!isMember) return getError(403, 'Access denied.');
+          const st = await loadTeamsState(agencyId, user.token);
+          const canManageDefaults = reqRole === 'agency_admin';
+          const safeRecipients = st.config.recipients.map((r) => ({
+            ...r,
+            privateWebhookUrl: r.userId === user.id || canManageDefaults ? (r.privateWebhookUrl ? 'https://configured.private' : '') : undefined,
+          }));
+          const ownPref = st.config.recipients.find((r) => r.userId === user.id) || {
+            userId: user.id,
+            name: user.applicant || user.email,
+            email: user.email,
+            role: normalizeRecipientRole(reqRole),
+            assignedClientIds: [],
+            paused: false,
+            allowEmailFallback: true,
+            weeklyEnabled: true,
+            dailyEnabled: true,
+            monthlyEnabled: true,
+            suppressAllClear: st.config.dailySchedule.suppressAllClear,
+          };
+          const lastDelivered = st.logs.find((l) => l.entry.status === 'delivered')?.entry || null;
+          return response(200, {
+            ok: true,
+            teamsConfigured: /^https:\/\/.+/i.test(String(env.TEAMS_WEBHOOK_URL || '')),
+            resendConfigured: Boolean(env.RESEND_API_KEY),
+            canManageDefaults,
+            config: { ...st.config, recipients: canManageDefaults ? safeRecipients : safeRecipients.filter((r) => r.userId === user.id) },
+            ownPreference: ownPref,
+            lastSuccessfulDelivery: lastDelivered?.lastAttemptAt || null,
+            failedCount: st.logs.filter((l) => l.entry.status === 'failed').length,
+            history: st.logs.slice(0, 25).map((l) => ({
+              ...l.entry,
+              payloadSnapshot: undefined,
+            })),
+          });
+        }
+
+        const body = await readBody(req, 32768);
+        if (body instanceof Response) return body;
+        const { agencyId, role = 'agency_admin', agencyDefaults, ownPreference } = body                       ;
+        if (!UUID.test(String(agencyId || ''))) return getError(400, 'Choose a valid agency.');
+        if (!await approved(user, String(agencyId)) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
+        const st = await loadTeamsState(String(agencyId), user.token);
+        if (!st.anchorProjectId) return getError(400, 'At least one project is required before saving integration settings.');
+
+        let nextConfig = { ...st.config };
+        if (agencyDefaults && String(role) === 'agency_admin') {
+          nextConfig = {
+            ...nextConfig,
+            paused: agencyDefaults.paused !== undefined ? Boolean(agencyDefaults.paused) : nextConfig.paused,
+            channelName: agencyDefaults.channelName ? String(agencyDefaults.channelName).slice(0, 80) : nextConfig.channelName,
+            allowConfidentialOnSharedChannel: Boolean(agencyDefaults.allowConfidentialOnSharedChannel),
+            timeZone: String(agencyDefaults.timeZone || nextConfig.timeZone),
+            workingDays: Array.isArray(agencyDefaults.workingDays) && agencyDefaults.workingDays.length ? agencyDefaults.workingDays : nextConfig.workingDays,
+            weeklySchedule: { ...nextConfig.weeklySchedule, ...(agencyDefaults.weeklySchedule || {}) },
+            dailySchedule: { ...nextConfig.dailySchedule, ...(agencyDefaults.dailySchedule || {}) },
+            monthlySchedule: { ...nextConfig.monthlySchedule, ...(agencyDefaults.monthlySchedule || {}) },
+            criticalEvents: { ...nextConfig.criticalEvents, ...(agencyDefaults.criticalEvents || {}) },
+          };
+        }
+        if (ownPreference) {
+          const idx = nextConfig.recipients.findIndex((r) => r.userId === user.id);
+          const cur                           = idx >= 0
+            ? nextConfig.recipients[idx]
+            : {
+                userId: user.id,
+                name: user.applicant || user.email,
+                email: user.email,
+                role: normalizeRecipientRole(String(role)),
+                assignedClientIds: [],
+                paused: false,
+              };
+          const upd                           = {
+            ...cur,
+            paused: ownPreference.paused !== undefined ? Boolean(ownPreference.paused) : cur.paused,
+            allowEmailFallback: ownPreference.allowEmailFallback !== undefined ? Boolean(ownPreference.allowEmailFallback) : cur.allowEmailFallback,
+            weeklyEnabled: ownPreference.weeklyEnabled !== undefined ? Boolean(ownPreference.weeklyEnabled) : cur.weeklyEnabled,
+            dailyEnabled: ownPreference.dailyEnabled !== undefined ? Boolean(ownPreference.dailyEnabled) : cur.dailyEnabled,
+            monthlyEnabled: ownPreference.monthlyEnabled !== undefined ? Boolean(ownPreference.monthlyEnabled) : cur.monthlyEnabled,
+            suppressAllClear: ownPreference.suppressAllClear !== undefined ? Boolean(ownPreference.suppressAllClear) : cur.suppressAllClear,
+            ...(typeof ownPreference.privateWebhookUrl === 'string' && ownPreference.privateWebhookUrl !== 'https://configured.private'
+              ? { privateWebhookUrl: ownPreference.privateWebhookUrl.trim() }
+              : {}),
+            ...(Array.isArray(ownPreference.assignedClientIds) ? { assignedClientIds: ownPreference.assignedClientIds } : {}),
+            ...(ownPreference.criticalEvents ? { criticalEvents: { ...(cur.criticalEvents || {}), ...ownPreference.criticalEvents } } : {}),
+          };
+          if (idx >= 0) nextConfig.recipients[idx] = upd;
+          else nextConfig.recipients.push(upd);
+        }
+        nextConfig.updatedAt = new Date().toISOString();
+
+        const detailsObj = { teams_config_kind: 'smart_digest_config', config: nextConfig };
+        if (st.configRowId) {
+          await supabase(`/rest/v1/op_work?id=eq.${st.configRowId}&agency_id=eq.${agencyId}`, {
+            method: 'PATCH',
+            headers: { Prefer: 'return=minimal' },
+            body: JSON.stringify({ details: detailsObj }),
+          }, user.token);
+        } else {
+          await supabase(`/rest/v1/op_work`, {
+            method: 'POST',
+            headers: { Prefer: 'return=minimal' },
+            body: JSON.stringify({
+              agency_id: agencyId,
+              project_id: st.anchorProjectId,
+              kind: 'sow',
+              title: 'Microsoft Teams Smart Digest Configuration',
+              state: 'approved',
+              created_by: user.id,
+              details: detailsObj,
+            }),
+          }, user.token);
+        }
+        return response(200, { ok: true, config: nextConfig });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'Teams configuration failed.');
+      }
+    }
+
+    if (pathname === '/api/integrations/teams/preview' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 16384);
+        if (body instanceof Response) return body;
+        const { agencyId, role = 'agency_admin', clientId = '', kind = 'daily' } = body                       ;
+        if (!UUID.test(String(agencyId || ''))) return getError(400, 'Choose a valid agency.');
+        const isMember = await approved(user, String(agencyId)) || await isPlatformOwner(user.id);
+        if (!isMember) return getError(403, 'Access denied.');
+        const st = await loadTeamsState(String(agencyId), user.token);
+        const targetRole = (['agency_admin', 'operations', 'account_manager', 'execution', 'content', 'finance', 'client'].includes(String(role))
+          ? String(role)
+          : 'agency_admin')                    ;
+        const savedRec = st.config.recipients.find((r) => r.userId === user.id);
+        const recipient                           = {
+          ...(savedRec || {
+            userId: user.id,
+            name: user.applicant || user.email,
+            email: user.email,
+            role: targetRole,
+            assignedClientIds: [],
+            paused: false,
+          }),
+          role: targetRole,
+          ...(UUID.test(String(clientId || '')) ? { assignedClientIds: [String(clientId)] } : {}),
+        };
+        const now = new Date();
+        const clock = getLocalZonedClock(now, st.config.timeZone);
+        const digestKind = (['weekly', 'daily', 'monthly_end_readiness', 'monthly_start_action'].includes(String(kind))
+          ? String(kind)
+          : 'daily')                                              ;
+        const periodStamp = digestKind === 'weekly' ? clock.isoWeek : digestKind.startsWith('monthly') ? clock.dateIso.slice(0, 7) : clock.dateIso;
+        const scoped = buildRecipientScopedData({
+          agencyId: String(agencyId),
+          agencyName: st.agencyName,
+          appBaseUrl: String(env.APP_BASE_URL || url.origin),
+          recipient,
+          now,
+          timeZone: st.config.timeZone,
+          clients: st.clients,
+          projects: st.projects,
+          contracts: st.contracts,
+          schedules: st.schedules,
+          invoices: st.invoices,
+          balances: st.balances,
+          workRows: st.workRows,
+          growthOpportunities: st.growthOpportunities,
+        });
+        const payload = buildRoleDigestPayload({ kind: digestKind, data: scoped, periodStamp });
+        const adaptiveCard = buildTeamsAdaptiveCard(payload);
+        return response(200, { ok: true, payload, adaptiveCard });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'Preview generation failed.');
+      }
+    }
+
     if (pathname === '/api/integrations/teams/digest' && req.method === 'POST') {
       try {
         const user = await requireUser(req);
         if (user instanceof Response) return user;
-        const body = await readBody(req, 8192);
+        const body = await readBody(req, 16384);
         if (body instanceof Response) return body;
-        const agencyId = String((body       ).agencyId || '');
-        if (!UUID.test(agencyId)) return getError(400, 'Choose a valid agency.');
-        if (!await approved(user, agencyId) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
-        const today = new Date().toISOString().slice(0, 10);
-        const [agencyRows, workRes, invRes] = await Promise.all([
-          rows(`agencies?id=eq.${agencyId}&select=name`),
-          supabase(`/rest/v1/op_work?agency_id=eq.${agencyId}&kind=eq.task&select=state,due_on,details&limit=500`, { method: 'GET' }, user.token),
-          supabase(`/rest/v1/op_invoices?agency_id=eq.${agencyId}&state=neq.draft&select=gross_minor&limit=200`, { method: 'GET' }, user.token),
-        ]);
-        const workRows = workRes.ok ? await workRes.json() : [];
-        const invRows = invRes.ok ? await invRes.json() : [];
-        const overdueCount = (Array.isArray(workRows) ? workRows : []).filter((w     ) => w.state !== 'approved' && w.due_on && w.due_on < today).length;
-        const pendingApprovalsCount = (Array.isArray(workRows) ? workRows : []).filter((w     ) => w.details?.workflow_stage === 'Awaiting Client Approval').length;
-        const totalMinor = (Array.isArray(invRows) ? invRows : []).reduce((s        , i     ) => s + Number(i.gross_minor || 0), 0);
-        const digest = buildTeamsDigestPayload({
-          agencyName: agencyRows[0]?.name || 'Sutram Agency',
-          today,
-          overdueCount,
-          pendingApprovalsCount,
-          atRiskClientsCount: overdueCount > 0 ? 1 : 0,
-          openReceivablesFormatted: `₹${Math.round(totalMinor / 100).toLocaleString('en-IN')}`,
+        const { agencyId, role = 'agency_admin', clientId = '', kind = 'daily', scope = 'self', force = true } = body                       ;
+        if (!UUID.test(String(agencyId || ''))) return getError(400, 'Choose a valid agency.');
+        if (!await approved(user, String(agencyId)) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
+        const st = await loadTeamsState(String(agencyId), user.token);
+        if (st.config.paused && !force) return getError(409, 'Teams notifications are currently paused for this agency.');
+
+        const now = new Date();
+        const clock = getLocalZonedClock(now, st.config.timeZone);
+        const digestKind = (['weekly', 'daily', 'monthly_end_readiness', 'monthly_start_action'].includes(String(kind))
+          ? String(kind)
+          : 'daily')                                              ;
+        const periodStamp = digestKind === 'weekly' ? clock.isoWeek : digestKind.startsWith('monthly') ? clock.dateIso.slice(0, 7) : clock.dateIso;
+
+        const targetRole = (['agency_admin', 'operations', 'account_manager', 'execution', 'content', 'finance', 'client'].includes(String(role))
+          ? String(role)
+          : 'agency_admin')                    ;
+        const targets                             =
+          scope === 'agency' && targetRole === 'agency_admin' && st.config.recipients.length
+            ? st.config.recipients.filter((r) => !r.paused).slice(0, 20)
+            : [{
+                ...(st.config.recipients.find((r) => r.userId === user.id) || {
+                  userId: user.id,
+                  name: user.applicant || user.email,
+                  email: user.email,
+                  role: targetRole,
+                  assignedClientIds: [],
+                  paused: false,
+                }),
+                role: targetRole,
+                ...(UUID.test(String(clientId || '')) ? { assignedClientIds: [String(clientId)] } : {}),
+              }];
+
+        const results                          = [];
+        for (const recipient of targets) {
+          const scoped = buildRecipientScopedData({
+            agencyId: String(agencyId),
+            agencyName: st.agencyName,
+            appBaseUrl: String(env.APP_BASE_URL || url.origin),
+            recipient,
+            now,
+            timeZone: st.config.timeZone,
+            clients: st.clients,
+            projects: st.projects,
+            contracts: st.contracts,
+            schedules: st.schedules,
+            invoices: st.invoices,
+            balances: st.balances,
+            workRows: st.workRows,
+            growthOpportunities: st.growthOpportunities,
+          });
+          const aiSummaryNote = await maybeSynthesizeComplexSummary({
+            payloadData: scoped,
+            kind: digestKind,
+            env,
+            onTelemetry: recordAiTelemetry,
+          });
+          const payload = buildRoleDigestPayload({ kind: digestKind, data: scoped, periodStamp, aiSummaryNote });
+          const out = await dispatchTeamsPayload({
+            payload,
+            config: st.config,
+            recipient,
+            existingLogs: st.logs.map((l) => l.entry),
+            sharedWebhookUrl: env.TEAMS_WEBHOOK_URL,
+            resendApiKey: env.RESEND_API_KEY,
+            force: Boolean(force),
+            fetcher: requestFetch,
+          });
+          results.push(out.entry);
+          if (!out.skippedDuplicate) {
+            await persistTeamsDeliveryLog(String(agencyId), st.anchorProjectId, user.id, out.entry, user.token);
+          }
+        }
+        const primary = results[0];
+        return response(200, {
+          ok: primary?.status === 'delivered',
+          delivered: primary?.status === 'delivered',
+          deliveryChannel: primary?.deliveryChannel,
+          status: primary?.status,
+          reason: primary?.errorMessage,
+          results,
         });
-        const out = await sendTeamsNotification({
-          webhookUrl: env.TEAMS_WEBHOOK_URL,
-          title: digest.title,
-          text: digest.text,
-        });
-        return response(200, { ok: out.delivered, ...out, digest });
       } catch (e) {
         return getError(500, e instanceof Error ? e.message : 'Teams digest failed.');
       }
@@ -2409,16 +2873,229 @@ export function createAccountHandler(
         const agencyId = String((body       ).agencyId || '');
         if (!UUID.test(agencyId)) return getError(400, 'Choose a valid agency.');
         if (!await approved(user, agencyId) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
-        const webhookUrl = String(env.TEAMS_WEBHOOK_URL || '').trim();
-        if (!webhookUrl) return getError(400, 'TEAMS_WEBHOOK_URL is not configured on the server.');
-        const result = await sendTeamsWebhook({
-          webhookUrl,
-          title: String((body       ).title || 'Sutram Agency OS — Teams Connected'),
-          text: String((body       ).text || `Verified by ${user.email} from Sutram Integrations.`),
-        });
-        return response(200, result);
+        const st = await loadTeamsState(agencyId, user.token);
+        const rec = st.config.recipients.find((r) => r.userId === user.id);
+        const targetWebhook = String(rec?.privateWebhookUrl || env.TEAMS_WEBHOOK_URL || '').trim();
+        if (!targetWebhook) return getError(400, 'TEAMS_WEBHOOK_URL (or personal recipient webhook) is not configured.');
+        const payload                    = {
+          kind: 'critical_event',
+          agencyId,
+          agencyName: st.agencyName,
+          recipientUserId: user.id,
+          recipientName: user.applicant || user.email,
+          recipientEmail: user.email,
+          recipientRole: rec?.role || 'agency_admin',
+          confidential: false,
+          allClear: false,
+          suppressDelivery: false,
+          title: String((body       ).title || `${st.agencyName} · Teams Smart Digest Connected`),
+          subtitle: 'Adaptive Card & Webhook Delivery Verification',
+          periodLabel: new Date().toISOString().slice(0, 10),
+          greeting: `Hi ${String(user.applicant || user.email).split(' ')[0]},`,
+          summaryText: String((body       ).text || `Verified Teams Smart Digest connectivity from Sutram Integrations.`),
+          facts: [
+            { title: 'Timezone', value: st.config.timeZone },
+            { title: 'Working Days', value: st.config.workingDays.join(', ') },
+          ],
+          priorities: [],
+          sections: [],
+          actions: [{ label: 'Open Sutram Workspace', url: `${String(env.APP_BASE_URL || url.origin)}/tool.html#/agency/${agencyId}/overview` }],
+          dedupeKey: `test:${agencyId}:${user.id}:${Date.now()}`,
+        };
+        const out = await sendTeamsAdaptiveCard({ webhookUrl: targetWebhook, payload, fetcher: requestFetch });
+        const logEntry                        = {
+          id: `tlog_${Date.now().toString(36)}`,
+          agencyId,
+          recipientUserId: user.id,
+          recipientName: user.applicant || user.email,
+          recipientRole: rec?.role || 'agency_admin',
+          kind: 'critical_event',
+          title: payload.title,
+          deliveryChannel: rec?.privateWebhookUrl ? 'private_webhook' : 'shared_webhook',
+          status: 'delivered',
+          attempts: 1,
+          dedupeKey: payload.dedupeKey,
+          createdAt: new Date().toISOString(),
+          lastAttemptAt: new Date().toISOString(),
+        };
+        await persistTeamsDeliveryLog(agencyId, st.anchorProjectId, user.id, logEntry, user.token);
+        return response(200, { ok: true, status: out.status, deliveryChannel: logEntry.deliveryChannel });
       } catch (e) {
         return getError(502, e instanceof Error ? e.message : 'Teams webhook delivery failed.');
+      }
+    }
+
+    if (pathname === '/api/integrations/teams/retry' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 8192);
+        if (body instanceof Response) return body;
+        const agencyId = String((body       ).agencyId || '');
+        if (!UUID.test(agencyId)) return getError(400, 'Choose a valid agency.');
+        if (!await approved(user, agencyId) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
+        const st = await loadTeamsState(agencyId, user.token);
+        const failed = st.logs.filter((l) => l.entry.status === 'failed' && l.entry.attempts < 4 && l.entry.payloadSnapshot).slice(0, 10);
+        let retried = 0;
+        let recovered = 0;
+        for (const item of failed) {
+          const snap = item.entry.payloadSnapshot ;
+          const rec = st.config.recipients.find((r) => r.userId === item.entry.recipientUserId) || {
+            userId: item.entry.recipientUserId,
+            name: item.entry.recipientName,
+            email: snap.recipientEmail,
+            role: item.entry.recipientRole,
+            assignedClientIds: [],
+            paused: false,
+          };
+          const out = await dispatchTeamsPayload({
+            payload: snap,
+            config: st.config,
+            recipient: rec,
+            existingLogs: [],
+            sharedWebhookUrl: env.TEAMS_WEBHOOK_URL,
+            resendApiKey: env.RESEND_API_KEY,
+            force: true,
+            fetcher: requestFetch,
+          });
+          out.entry.attempts = item.entry.attempts + 1;
+          await persistTeamsDeliveryLog(agencyId, st.anchorProjectId, user.id, out.entry, user.token, item.rowId);
+          retried++;
+          if (out.entry.status === 'delivered') recovered++;
+        }
+        return response(200, { ok: true, retried, recovered });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'Retry failed.');
+      }
+    }
+
+    if (pathname === '/api/integrations/teams/cron' && (req.method === 'GET' || req.method === 'POST')) {
+      try {
+        const cronSecret = String(env.CRON_SECRET || '').trim();
+        const authHdr = String(req.headers.get('authorization') || '');
+        const hasCronBearer = cronSecret && authHdr === `Bearer ${cronSecret}`;
+        let actorId = '';
+        let actorToken                    ;
+        let targetAgencyId = String(url.searchParams.get('agencyId') || '');
+        let bodyNowIso = '';
+
+        if (!hasCronBearer) {
+          const user = await requireUser(req);
+          if (user instanceof Response) return user;
+          actorId = user.id;
+          actorToken = user.token;
+          if (req.method === 'POST') {
+            const body = await readBody(req, 8192).catch(() => ({}));
+            if (!(body instanceof Response)) {
+              if ((body       ).agencyId) targetAgencyId = String((body       ).agencyId);
+              if ((body       ).nowIso) bodyNowIso = String((body       ).nowIso);
+            }
+          }
+          if (!UUID.test(targetAgencyId) || (!await approved(user, targetAgencyId) && !await isPlatformOwner(user.id))) {
+            return getError(403, 'Authorized CRON_SECRET or agency admin membership required.');
+          }
+        } else {
+          if (req.method === 'POST') {
+            const body = await readBody(req, 8192).catch(() => ({}));
+            if (!(body instanceof Response)) {
+              if ((body       ).agencyId) targetAgencyId = String((body       ).agencyId);
+              if ((body       ).nowIso) bodyNowIso = String((body       ).nowIso);
+            }
+          }
+        }
+
+        const agencyIds = UUID.test(targetAgencyId)
+          ? [targetAgencyId]
+          : (await rows(`agencies?status=eq.Active&select=id`).catch(() => [])).map((a     ) => String(a.id)).slice(0, 25);
+
+        const now = bodyNowIso ? new Date(bodyNowIso) : new Date();
+        let sentCount = 0;
+        let dedupedCount = 0;
+        let retriedCount = 0;
+
+        for (const aid of agencyIds) {
+          const st = await loadTeamsState(aid, actorToken);
+          const effectiveActor = actorId || st.config.recipients[0]?.userId || aid;
+
+          const nowMs = now.getTime();
+          const retryDue = st.logs.filter(
+            (l) => l.entry.status === 'failed' && l.entry.attempts < 4 && l.entry.payloadSnapshot && (!l.entry.nextRetryAt || Date.parse(l.entry.nextRetryAt) <= nowMs),
+          );
+          for (const failItem of retryDue.slice(0, 10)) {
+            const rec = st.config.recipients.find((r) => r.userId === failItem.entry.recipientUserId) || {
+              userId: failItem.entry.recipientUserId,
+              name: failItem.entry.recipientName,
+              email: failItem.entry.payloadSnapshot .recipientEmail,
+              role: failItem.entry.recipientRole,
+              assignedClientIds: [],
+              paused: false,
+            };
+            const rOut = await dispatchTeamsPayload({
+              payload: failItem.entry.payloadSnapshot ,
+              config: st.config,
+              recipient: rec,
+              existingLogs: [],
+              sharedWebhookUrl: env.TEAMS_WEBHOOK_URL,
+              resendApiKey: env.RESEND_API_KEY,
+              force: true,
+              fetcher: requestFetch,
+            });
+            rOut.entry.attempts = failItem.entry.attempts + 1;
+            await persistTeamsDeliveryLog(aid, st.anchorProjectId, effectiveActor, rOut.entry, actorToken, failItem.rowId);
+            retriedCount++;
+          }
+
+          const { clock, dueKinds } = evaluateDueSchedules(st.config, now);
+          if (!dueKinds.length) continue;
+
+          for (const kind of dueKinds) {
+            if (kind === 'critical_event') continue;
+            const periodStamp = kind === 'weekly' ? clock.isoWeek : kind.startsWith('monthly') ? clock.dateIso.slice(0, 7) : clock.dateIso;
+            for (const rec of st.config.recipients) {
+              if (rec.paused) continue;
+              if (kind === 'weekly' && rec.weeklyEnabled === false) continue;
+              if (kind === 'daily' && rec.dailyEnabled === false) continue;
+              if (kind.startsWith('monthly') && rec.monthlyEnabled === false) continue;
+
+              const scoped = buildRecipientScopedData({
+                agencyId: aid,
+                agencyName: st.agencyName,
+                appBaseUrl: String(env.APP_BASE_URL || url.origin),
+                recipient: rec,
+                now,
+                timeZone: st.config.timeZone,
+                clients: st.clients,
+                projects: st.projects,
+                contracts: st.contracts,
+                schedules: st.schedules,
+                invoices: st.invoices,
+                balances: st.balances,
+                workRows: st.workRows,
+                growthOpportunities: st.growthOpportunities,
+              });
+              const payload = buildRoleDigestPayload({ kind, data: scoped, periodStamp });
+              const out = await dispatchTeamsPayload({
+                payload,
+                config: st.config,
+                recipient: rec,
+                existingLogs: st.logs.map((l) => l.entry),
+                sharedWebhookUrl: env.TEAMS_WEBHOOK_URL,
+                resendApiKey: env.RESEND_API_KEY,
+                fetcher: requestFetch,
+              });
+              if (out.skippedDuplicate) {
+                dedupedCount++;
+              } else {
+                await persistTeamsDeliveryLog(aid, st.anchorProjectId, effectiveActor, out.entry, actorToken);
+                if (out.entry.status === 'delivered') sentCount++;
+              }
+            }
+          }
+        }
+
+        return response(200, { ok: true, sentCount, dedupedCount, retriedCount });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'Scheduled Teams cron run failed.');
       }
     }
 
@@ -4024,6 +4701,36 @@ export function createAccountHandler(
 
         const updated = await rpcRes.json().catch(() => null);
         invalidateWorkspaceBundleCache(String(a));
+
+        // Emit non-blocking Real-Time Critical Workflow Alert to authorized Microsoft Teams recipients
+        const evMap                                                                                   = {
+          allocate_task: { type: 'task_allocated', roles: ['execution', 'content', 'operations'] },
+          submit_content: { type: nextDetails.qc_auto_advanced ? 'am_approval_required' : 'content_ready_for_qc', roles: nextDetails.qc_auto_advanced ? ['account_manager', 'agency_admin'] : ['execution', 'operations'] },
+          submit_evidence: { type: nextDetails.qc_auto_advanced ? 'am_approval_required' : 'content_ready_for_qc', roles: nextDetails.qc_auto_advanced ? ['account_manager', 'agency_admin'] : ['operations', 'execution'] },
+          approve_qc: { type: 'execution_qc_completed', roles: ['account_manager', 'operations'] },
+          am_approve: { type: 'client_approval_required', roles: ['client', 'account_manager'] },
+          client_approve: { type: 'client_feedback_received', roles: ['account_manager', 'execution', 'operations'] },
+          reject_qc: { type: 'deliverable_rejected', roles: ['content', 'execution', 'operations'] },
+          request_revision: { type: 'deliverable_rejected', roles: ['content', 'execution'] },
+          client_request_changes: { type: 'deliverable_rejected', roles: ['account_manager', 'content', 'execution'] },
+        };
+        const evCfg = evMap[action];
+        if (evCfg) {
+          void emitCriticalTeamsEvent({
+            agencyId: String(a),
+            eventType: evCfg.type,
+            clientName: String(details.client_name || 'Active Client'),
+            projectName: String(details.service || 'Engagement'),
+            itemTitle: String(cur.title || 'Deliverable'),
+            dueOn: cur.due_on ? String(cur.due_on) : undefined,
+            reason: `Stage transitioned to ${nextStage.replace(/_/g, ' ')}`,
+            entityId: String(workId),
+            actorId: user.id,
+            token: user.token,
+            targetRoles: evCfg.roles,
+          });
+        }
+
         return response(200, { result: updated, nextStage, nextState, autoAdvanced: Boolean(nextDetails.qc_auto_advanced), qcScore: nextDetails.qc_score });
       } catch (e) {
         return getError(400, e instanceof Error ? e.message : 'Workflow transition failed.');

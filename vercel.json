@@ -10,6 +10,9 @@
       "includeFiles": "api/_compiled/**"
     }
   },
+  "crons": [
+    { "path": "/api/integrations/teams/cron", "schedule": "*/15 * * * *" }
+  ],
   "headers": [
     {
       "source": "/(.*)",

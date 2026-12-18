@@ -11,6 +11,7 @@ import { DashboardHeader, dashboardSkeleton, formatStandardDate, formatStandardI
 import { ClientOverviewDirectory, type ClientOverviewCardData } from '../components/ClientOverviewCards.ts';
 import { computeCanonicalDelivery, computeCanonicalFinance, resolvePurchasedServices } from '../core/canonicalMetrics.ts';
 import { renderGrowthIntelligencePage } from '../components/GrowthIntelligenceView.ts';
+import { renderTeamsSmartDigestSettings } from '../components/TeamsSettingsPanel.ts';
 import type { Collection, OperationRow } from '../core/operations.ts';
 import { resolveStage, stageLabel, stageTone } from '../core/workflowEngine.ts';
 
@@ -718,6 +719,7 @@ export function accountWorkspacePage(opts: {
         <tr><th scope="row">Role</th><td>${badge(role, 'blue')}</td></tr>
         <tr><th scope="row">Assigned Clients</th><td>${clients.map((c) => c.name).join(', ') || 'None'}</td></tr>
       </tbody></table></div>`)}
+      ${renderTeamsSmartDigestSettings({ agencyId, role: 'account_manager', userEmail })}
       ${card('Appearance & Security', html`<div class="page-actions">
         <button class="btn" data-act="acct.theme">Toggle Light / Dark Mode</button>
         <a class="btn" href="#/account">My Access</a>

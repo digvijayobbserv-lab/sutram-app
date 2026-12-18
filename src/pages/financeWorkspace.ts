@@ -8,6 +8,7 @@ import { fetchWorkspaceBundle, type WorkspaceBundle } from '../data/workspaceBun
 import { viewState, rerender } from '../app/core.ts';
 import { askWorkspace } from '../core/operationalAnswers.ts';
 import { renderWorkspaceAskSutram } from '../components/askSutramHelper.ts';
+import { renderTeamsSmartDigestSettings } from '../components/TeamsSettingsPanel.ts';
 import { DashboardHeader, dashboardSkeleton, formatStandardDate, formatStandardInr, getResolvedWorkspaceRange } from '../components/DashboardHeader.ts';
 import { pulseCsv } from '../core/pulse.ts';
 import { computeCanonicalFinance } from '../core/canonicalMetrics.ts';
@@ -602,6 +603,7 @@ export function financeWorkspacePage(opts: {
         <tr><th scope="row">Finance Role</th><td>${badge(isLead ? 'Finance Lead / Manager' : 'Finance Executive', 'blue')}</td></tr>
       </tbody></table></div>`)}
       ${card('Accounting Integrations', html`<div class="cx-portfolio">${['Zoho Books', 'TallyPrime', 'QuickBooks', 'Xero'].map((n) => html`<div style="border:1px solid var(--border);border-radius:8px;padding:14px"><div style="display:flex;justify-content:space-between;margin-bottom:6px"><strong>${n}</strong>${badge('Connection Required', 'gray')}</div><p class="muted small">OAuth credentials and ledger sync mapping required.</p></div>`)}</div>`)}
+      ${renderTeamsSmartDigestSettings({ agencyId, role: 'finance', userEmail })}
       ${card('Appearance & Security', html`<div class="page-actions">
         <button class="btn" data-act="acct.theme">Toggle Light / Dark Mode</button>
         <a class="btn" href="#/account">My Access</a>
