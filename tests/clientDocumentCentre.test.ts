@@ -107,6 +107,25 @@ test('collectClientDocuments categorizes all 5 modules, omits internal items, an
         details: { report_kind: 'growth_whitespace_scan' },
       },
       {
+        id: 'rep-growth-approved',
+        project_id: PROJ_A_ID,
+        kind: 'report',
+        state: 'published',
+        title: 'Aranya Wellness · Growth Intelligence Report (v1 · Client Edition)',
+        details: {
+          report_kind: 'growth_intelligence_pdf',
+          pdfBase64: samplePdfB64,
+          meta: {
+            audience: 'client',
+            clientApproved: true,
+            clientApprovedBy: 'Ananya Verma',
+            clientApprovedAt: '2026-12-18T09:30:00Z',
+            version: 1,
+            filename: 'Aranya_Wellness_Growth_Intelligence_2026-12-18.pdf',
+          },
+        },
+      },
+      {
         id: 'rep-internal-commercial',
         project_id: PROJ_A_ID,
         kind: 'report',

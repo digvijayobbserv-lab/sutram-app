@@ -1,7 +1,7 @@
 // Pure TypeScript Growth Intelligence & White Space Engine.
 // Shared cleanly between frontend workspaces, backend AI/CRM orchestrator, and 16:9 PDF generator.
 
-export type OfferingBrand = 'O+' | 'Zedofy' | 'SCRUB';
+export type OfferingBrand = 'O+' | 'Zedofy' | 'SCRUB' | 'Reddify';
 
 export type CoverageStatus =
   | 'existing_service'
@@ -101,8 +101,24 @@ export interface ClientWhitespaceAnalysis {
   confirmedRetainerInr: number;
   analysisPeriod: string;
   analyzedAt: string;
+  analysisVersion?: number;
+  knowledgeBaseVersion?: number;
   evidenceDigest: string;
   cached?: boolean;
+  executiveSummary?: string;
+  existingServiceCoverage?: string[];
+  identifiedBusinessGaps?: string[];
+  supportingEvidenceRefs?: string[];
+  recommendedSolutionBrands?: string[];
+  requiredAssessments?: string[];
+  recommendedNextActions?: string[];
+  roadmap30_60_90?: {
+    days0to30: string[];
+    days31to60: string[];
+    days61to90: string[];
+  };
+  approvedCommercialPotentialInr?: number | null;
+  dataLimitations?: string[];
   evidenceSourcesUsed: string[];
   evidenceGaps: string[];
   coverageHeatmap: ServiceCoverageCell[];
@@ -471,10 +487,63 @@ export const DEFAULT_SERVICE_CATALOGUE: ServiceCatalogueEntry[] = [
 ];
 
 // Zedofy — Growth Solutions has ZERO unconfirmed defaults; populated only from organizational catalogue entries.
-export function mergeServiceCatalogue(customEntries: ServiceCatalogueEntry[] = []): ServiceCatalogueEntry[] {
+export const REDDIFY_KB_OFFERINGS: ServiceCatalogueEntry[] = [
+  {
+    id: 'reddify-intelligence',
+    offeringName: 'Reddit Intelligence & Subreddit Mapping',
+    parentBrand: 'Reddify',
+    category: 'Community Validation',
+    description: 'Deep research across category subreddits to map high-intent buyer questions and competitor perception.',
+    applicableIndustries: ['All', 'FinTech', 'Automobile', 'Wellness', 'SaaS', 'D2C', 'FMCG'],
+    businessChallenges: ['No visibility into peer buyer objections on Reddit discussions'],
+    expectedOutcomes: ['Mapped priority subreddits', 'High-intent buyer thread inventory'],
+    requiredInputs: ['Priority product lines', 'Brand guardrails', 'Competitor shortlist'],
+    identificationSignals: ['Active search/SEO client lacking community validation on Reddit'],
+    approvedMonthlyPriceInr: 75000,
+    active: true,
+    isDefault: true,
+  },
+  {
+    id: 'reddify-discovery',
+    offeringName: 'Reddify Community-Led Brand Discovery',
+    parentBrand: 'Reddify',
+    category: 'Community Validation',
+    description: 'Non-promotional thread & comment participation building authentic peer recommendation and narrative trust.',
+    applicableIndustries: ['FinTech', 'Automobile', 'Wellness', 'D2C', 'SaaS', 'Consumer Tech'],
+    businessChallenges: ['Buyers hesitate due to missing organic peer validation in search & LLM-cited Reddit threads'],
+    expectedOutcomes: ['Increased community trust & influence', 'Organic peer consideration lift'],
+    requiredInputs: ['Approved SME positioning', 'Compliance boundaries'],
+    identificationSignals: ['Active O+ SEO/GEO engagement with weak community-level discovery'],
+    approvedMonthlyPriceInr: 125000,
+    active: true,
+    isDefault: true,
+  },
+  {
+    id: 'reddify-monitoring',
+    offeringName: 'Reddit Visibility & Narrative Monitoring',
+    parentBrand: 'Reddify',
+    category: 'Community Validation',
+    description: 'Ongoing tracking of subreddit brand share-of-voice, recurring customer objections, and narrative shifts.',
+    applicableIndustries: ['All', 'FinTech', 'Automobile', 'Real Estate', 'Wellness', 'Enterprise'],
+    businessChallenges: ['Unmonitored community sentiment shaping buyer and AI answer engine outputs'],
+    expectedOutcomes: ['Real-time community narrative alerts', 'Evidence inputs for SEO/SCRUB content'],
+    requiredInputs: ['Brand keyword watchlist'],
+    identificationSignals: ['Active acquisition push without community listening telemetry'],
+    approvedMonthlyPriceInr: 65000,
+    active: true,
+    isDefault: true,
+  },
+];
+
+export function mergeServiceCatalogue(customEntries: ServiceCatalogueEntry[] = [], includeReddifyDefaults = false): ServiceCatalogueEntry[] {
   const byId = new Map<string, ServiceCatalogueEntry>();
   for (const d of DEFAULT_SERVICE_CATALOGUE) {
     byId.set(d.id, { ...d });
+  }
+  if (includeReddifyDefaults) {
+    for (const r of REDDIFY_KB_OFFERINGS) {
+      byId.set(r.id, { ...r });
+    }
   }
   for (const c of customEntries) {
     if (!c || !c.offeringName) continue;
@@ -591,6 +660,10 @@ export interface ClientAnalysisInput {
   ga4Summary?: string;
   gscSummary?: string;
   businessObjectives?: string;
+  knowledgeBaseDigest?: string;
+  knowledgeBaseVersion?: number;
+  analysisVersion?: number;
+  previousAnalysisSummary?: string;
   analysisPeriod: string;
   catalogue: ServiceCatalogueEntry[];
 }
@@ -610,6 +683,7 @@ export function computeEvidenceDigest(input: ClientAnalysisInput): string {
     ga: Boolean(input.ga4Connected),
     gsc: Boolean(input.gscConnected),
     cat: input.catalogue.filter((x) => x.active).map((x) => `${x.id}:${x.approvedMonthlyPriceInr ?? 'na'}`),
+    kbv: input.knowledgeBaseVersion || 1,
   });
   let hash = 5381;
   for (let i = 0; i < sig.length; i++) {
@@ -859,6 +933,10 @@ export function deterministicClientWhitespaceAnalysis(input: ClientAnalysisInput
 
   // Sort qualified opportunities highest score first, Needs Assessment after qualified high/medium
   opportunities.sort((a, b) => (b.score.weightedTotal ?? -1) - (a.score.weightedTotal ?? -1));
+  const finalOpps = opportunities.slice(0, 8);
+  const qualifiedPotential = finalOpps
+    .filter((o) => o.priority !== 'Needs Assessment' && o.approvedMonthlyPotentialInr != null)
+    .reduce((sum, o) => sum + Number(o.approvedMonthlyPotentialInr || 0), 0);
 
   return {
     analysisId: `gwa_${input.clientId.slice(0, 8)}_${Date.now().toString(36)}`,
@@ -871,12 +949,51 @@ export function deterministicClientWhitespaceAnalysis(input: ClientAnalysisInput
     confirmedRetainerInr: input.confirmedRetainerInr,
     analysisPeriod: input.analysisPeriod,
     analyzedAt: nowIso,
+    analysisVersion: input.analysisVersion || 1,
+    knowledgeBaseVersion: input.knowledgeBaseVersion || 1,
     evidenceDigest: digest,
+    executiveSummary: `${input.clientName} (${input.industry || 'Digital'}) operates with ${input.activeServices.join(', ') || 'initial onboarding'} at ${input.verifiedCount}/${input.deliverableCount} verified deliverables. Evaluated against O+, SCRUB, Reddify, and verified Zedofy offerings.`,
+    existingServiceCoverage: coverageHeatmap.filter((c) => c.status === 'existing_service' || c.status === 'expand_existing').map((c) => `${c.parentBrand}: ${c.offeringName}`),
+    identifiedBusinessGaps: finalOpps.slice(0, 5).map((o) => o.identifiedGap),
+    supportingEvidenceRefs: evidenceSourcesUsed,
+    recommendedSolutionBrands: Array.from(new Set(finalOpps.map((o) => o.parentBrand))),
+    requiredAssessments: finalOpps.filter((o) => o.recommendedAssessment).map((o) => o.recommendedAssessment!),
+    recommendedNextActions: finalOpps.slice(0, 5).map((o) => o.recommendedNextAction),
+    roadmap30_60_90: {
+      days0to30: [
+        ...evidenceGaps.slice(0, 2),
+        ...(finalOpps[0] ? [`Validate ${finalOpps[0].recommendedService} baseline`] : ['Confirm client KPI targets']),
+      ].slice(0, 4),
+      days31to60: finalOpps.slice(0, 3).map((o) => `Activate ${o.parentBrand} ${o.recommendedService}`),
+      days61to90: [
+        'Review verified delivery & performance outcomes',
+        'Assess channel ROI & cross-brand expansion',
+      ],
+    },
+    approvedCommercialPotentialInr: qualifiedPotential > 0 ? qualifiedPotential : null,
+    dataLimitations: evidenceGaps,
     evidenceSourcesUsed,
     evidenceGaps,
     coverageHeatmap,
-    opportunities: opportunities.slice(0, 8),
+    opportunities: finalOpps,
   };
+}
+
+export function validateWhitespaceAnalysis(a: ClientWhitespaceAnalysis | null | undefined): { valid: boolean; errors: string[] } {
+  const errors: string[] = [];
+  if (!a || typeof a !== 'object') return { valid: false, errors: ['Analysis payload is missing.'] };
+  if (!a.analysisId || !a.clientId || !a.clientName) errors.push('Missing analysisId, clientId, or clientName.');
+  if (!Array.isArray(a.coverageHeatmap)) errors.push('coverageHeatmap must be an array.');
+  if (!Array.isArray(a.opportunities)) errors.push('opportunities must be an array.');
+  for (const opp of a.opportunities || []) {
+    if (!opp.recommendedService || !opp.parentBrand || !opp.identifiedGap) {
+      errors.push(`Opportunity ${opp.id || ''} is missing required fields.`);
+    }
+    if (opp.priority !== 'Needs Assessment' && opp.score?.weightedTotal == null) {
+      errors.push(`Qualified opportunity ${opp.recommendedService} is missing weightedTotal score.`);
+    }
+  }
+  return { valid: errors.length === 0, errors };
 }
 
 function buildOpportunityFromRule(params: {

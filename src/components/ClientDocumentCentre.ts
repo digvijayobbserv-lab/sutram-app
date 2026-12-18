@@ -14,6 +14,7 @@ export type ClientDocCategoryUi =
   | 'Contracts & Agreements'
   | 'Billing & Invoices'
   | 'Performance Reports'
+  | 'Growth Intelligence Reports'
   | 'Strategy & Deliverables'
   | 'Meeting Documents';
 
@@ -82,6 +83,7 @@ const ALL_CATS: ClientDocCategoryUi[] = [
   'Contracts & Agreements',
   'Billing & Invoices',
   'Performance Reports',
+  'Growth Intelligence Reports',
   'Strategy & Deliverables',
   'Meeting Documents',
 ];

@@ -24,6 +24,7 @@ import {
   mergeServiceCatalogue,
   redactGrowthAnalysisForClient,
   slugCatalogueId,
+  validateWhitespaceAnalysis,
   OPPORTUNITY_STAGES,
                            
                                 
@@ -34,6 +35,15 @@ import {
                                 
 } from '../src/core/growthEngine.js';
 import { buildGrowthPdfBytes, buildGrowthPdfFilename } from '../src/core/growthPdf.js';
+import {
+  buildKnowledgePromptDigest,
+  createInitialBusinessKnowledgeBase,
+  detectKnowledgeCatalogueConflicts,
+  extractKeywordsFromText,
+                                    
+                        
+} from '../src/core/businessKnowledgeBase.js';
+import { extractKnowledgeDocumentText } from './kbExtractor.js';
 import { runClientWhitespaceAiScan } from './growthIntel.js';
 import {
   getIntegrationStatus,
@@ -1485,12 +1495,19 @@ export function createAccountHandler(
 
         const scopedClients = (UUID.test(reqClientId) ? clientRows.filter((c     ) => c.id === reqClientId) : clientRows);
 
-        // Load merged service catalogue (O+, Zedofy, SCRUB)
+        // Load merged service catalogue (O+, Reddify, Zedofy, SCRUB)
         const catRow = (Array.isArray(workRows) ? workRows : []).find(
           (w     ) => w.kind === 'sow' && w.details?.catalog_kind === 'growth_service_catalogue',
         );
         const customCatalog                          = Array.isArray(catRow?.details?.entries) ? catRow.details.entries : [];
-        const serviceCatalogue = mergeServiceCatalogue(customCatalog);
+        const serviceCatalogue = mergeServiceCatalogue(customCatalog, true);
+        const zedofyNames = serviceCatalogue.filter((s) => s.parentBrand === 'Zedofy' && s.active).map((s) => s.offeringName);
+        const kbRow = (Array.isArray(workRows) ? workRows : []).find(
+          (w     ) => w.kind === 'sow' && w.details?.kb_kind === 'central_business_kb' && w.details?.kb,
+        );
+        const knowledgeBase                               = kbRow?.details?.kb
+          ? (kbRow.details.kb                                )
+          : createInitialBusinessKnowledgeBase(agencyId, agRows[0]?.name || 'Agency', zedofyNames);
 
         // Load latest cached scan per client
         const scanRows = (Array.isArray(workRows) ? workRows : []).filter(
@@ -1572,6 +1589,7 @@ export function createAccountHandler(
           canSeeCommercials,
           canManageCatalogue: effectiveRole === 'agency_admin',
           serviceCatalogue,
+          knowledgeBase,
           clients: clientsOut,
           analyses: Array.from(latestAnalysisByClient.values()),
           opportunities: Array.from(trackedMap.values()),
@@ -1584,6 +1602,270 @@ export function createAccountHandler(
         });
       } catch (e) {
         return getError(500, e instanceof Error ? e.message : 'Growth workspace load failed.');
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // CENTRAL BUSINESS KNOWLEDGE BASE: GET, UPDATE & FILE UPLOAD (PDF/DOCX/TXT/MD)
+    // -------------------------------------------------------------------------
+    if (pathname === '/api/knowledge-base' && (req.method === 'GET' || req.method === 'POST')) {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = req.method === 'POST' ? await readBody(req, 128000) : {};
+        if (body instanceof Response) return body;
+        const agencyId = String((req.method === 'GET' ? url.searchParams.get('agencyId') : (body       ).agencyId) || '');
+        const role = String((req.method === 'GET' ? url.searchParams.get('role') : (body       ).role) || 'agency_admin');
+        if (!UUID.test(agencyId)) return getError(400, 'Choose a valid agency.');
+        if (!await approved(user, agencyId) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
+
+        const [agRows, projRes, sowRes] = await Promise.all([
+          rows(`agencies?id=eq.${agencyId}&select=name`).catch(() => []),
+          supabase(`/rest/v1/op_projects?agency_id=eq.${agencyId}&select=id&limit=1`, { method: 'GET' }, user.token),
+          supabase(`/rest/v1/op_work?agency_id=eq.${agencyId}&kind=eq.sow&select=id,details,created_at&order=created_at.desc&limit=100`, { method: 'GET' }, user.token),
+        ]);
+        const agencyName = agRows?.[0]?.name || 'Agency';
+        const projs = projRes.ok ? await projRes.json() : [];
+        const sowRows = sowRes.ok ? await sowRes.json() : [];
+        const catRow = (Array.isArray(sowRows) ? sowRows : []).find((w     ) => w.details?.catalog_kind === 'growth_service_catalogue');
+        const serviceCatalogue = mergeServiceCatalogue(Array.isArray(catRow?.details?.entries) ? catRow.details.entries : [], true);
+        const zedofyNames = serviceCatalogue.filter((s) => s.parentBrand === 'Zedofy' && s.active).map((s) => s.offeringName);
+
+        const kbRow = (Array.isArray(sowRows) ? sowRows : []).find((w     ) => w.details?.kb_kind === 'central_business_kb' && w.details?.kb);
+        const currentKb                               = kbRow?.details?.kb
+          ? (kbRow.details.kb                                )
+          : createInitialBusinessKnowledgeBase(agencyId, agencyName, zedofyNames);
+
+        if (req.method === 'GET') {
+          return response(200, { ok: true, knowledgeBase: currentKb, serviceCatalogue });
+        }
+
+        if (role !== 'agency_admin') {
+          return getError(403, 'Only Agency Admin can modify the Central Business Knowledge Base.');
+        }
+
+        const anchorProjectId = Array.isArray(projs) && projs[0]?.id ? projs[0].id : null;
+        if (!anchorProjectId) return getError(400, 'At least one agency project is required before saving Knowledge Base.');
+
+        const action = String((body       ).action || 'save');
+        const nowIso = new Date().toISOString();
+        const actor = user.applicant || user.email;
+        let nextKb                               = { ...currentKb };
+
+        if (action === 'resolve_conflict') {
+          const conflictId = String((body       ).conflictId || '');
+          const resolution = String((body       ).resolution || 'resolved_kept_existing')                                                 ;
+          nextKb.conflictFlags = (nextKb.conflictFlags || []).map((f) =>
+            f.id === conflictId ? { ...f, status: resolution } : f,
+          );
+          nextKb.version = Number(currentKb.version || 1) + 1;
+          nextKb.lastUpdatedAt = nowIso;
+          nextKb.updatedBy = actor;
+          nextKb.versionHistory = [
+            { version: nextKb.version, updatedAt: nowIso, updatedBy: actor, changeSummary: `Conflict ${conflictId} marked ${resolution}.` },
+            ...(currentKb.versionHistory || []).slice(0, 24),
+          ];
+        } else if (action === 'add_case_study') {
+          const cs = (body       ).caseStudy || {};
+          const brand = (['O+', 'SCRUB', 'Reddify', 'Zedofy'].includes(String(cs.brand)) ? cs.brand : 'O+')                    ;
+          if (!String(cs.title || '').trim() || !String(cs.verifiedOutcome || '').trim()) {
+            return getError(400, 'Case study title and verified outcome are required.');
+          }
+          nextKb.caseStudies = [
+            {
+              id: `cs_${Date.now().toString(36)}`,
+              brand,
+              industry: String(cs.industry || 'All').slice(0, 80),
+              title: String(cs.title).slice(0, 140),
+              challenge: String(cs.challenge || '').slice(0, 400),
+              solutionSummary: String(cs.solutionSummary || '').slice(0, 400),
+              verifiedOutcome: String(cs.verifiedOutcome).slice(0, 300),
+              addedAt: nowIso,
+            },
+            ...(currentKb.caseStudies || []).slice(0, 40),
+          ];
+          nextKb.version = Number(currentKb.version || 1) + 1;
+          nextKb.lastUpdatedAt = nowIso;
+          nextKb.updatedBy = actor;
+          nextKb.versionHistory = [
+            { version: nextKb.version, updatedAt: nowIso, updatedBy: actor, changeSummary: `Added verified case study: ${String(cs.title).slice(0, 80)}` },
+            ...(currentKb.versionHistory || []).slice(0, 24),
+          ];
+        } else {
+          const patch = (body       ).patch || body;
+          const overview = typeof patch.businessOverview === 'string' && patch.businessOverview.trim()
+            ? patch.businessOverview.trim().slice(0, 4000)
+            : currentKb.businessOverview;
+          const aiInst = typeof patch.aiInstructions === 'string' && patch.aiInstructions.trim()
+            ? patch.aiInstructions.trim().slice(0, 4000)
+            : currentKb.aiInstructions;
+          const philosophy = typeof patch.corePhilosophy === 'string' && patch.corePhilosophy.trim()
+            ? patch.corePhilosophy.trim().slice(0, 240)
+            : currentKb.corePhilosophy;
+
+          // Sync verified Zedofy offerings from catalogue automatically without overwriting custom entries
+          nextKb = {
+            ...currentKb,
+            businessOverview: overview,
+            aiInstructions: aiInst,
+            corePhilosophy: philosophy,
+            version: Number(currentKb.version || 1) + 1,
+            lastUpdatedAt: nowIso,
+            updatedBy: actor,
+            solutionBrands: currentKb.solutionBrands.map((b) =>
+              b.brand === 'Zedofy' ? { ...b, coreOfferings: zedofyNames, verifiedFromOrgKb: zedofyNames.length > 0 } : b,
+            ),
+            versionHistory: [
+              {
+                version: Number(currentKb.version || 1) + 1,
+                updatedAt: nowIso,
+                updatedBy: actor,
+                changeSummary: String(patch.changeSummary || 'Updated Central Business Knowledge Base settings & AI instructions.').slice(0, 200),
+              },
+              ...(currentKb.versionHistory || []).slice(0, 24),
+            ],
+          };
+        }
+
+        const payload = { kb_kind: 'central_business_kb', kb: nextKb, updated_at: nowIso };
+        const saveRes = kbRow?.id
+          ? await supabase(`/rest/v1/op_work?id=eq.${kbRow.id}&agency_id=eq.${agencyId}`, {
+              method: 'PATCH',
+              headers: { Prefer: 'return=minimal' },
+              body: JSON.stringify({ details: payload }),
+            }, user.token)
+          : await supabase(`/rest/v1/op_work`, {
+              method: 'POST',
+              headers: { Prefer: 'return=minimal' },
+              body: JSON.stringify({
+                agency_id: agencyId,
+                project_id: anchorProjectId,
+                kind: 'sow',
+                title: 'Central Business Knowledge Base (O+, SCRUB, Reddify, Zedofy)',
+                state: 'approved',
+                created_by: user.id,
+                details: payload,
+              }),
+            }, user.token);
+        if (!saveRes.ok) {
+          const dbErr = await saveRes.json().catch(() => ({}));
+          return getError(500, dbErr.message || 'Could not persist Business Knowledge Base.');
+        }
+        invalidateWorkspaceBundleCache(agencyId);
+        return response(200, { ok: true, knowledgeBase: nextKb });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'Knowledge Base request failed.');
+      }
+    }
+
+    if (pathname === '/api/knowledge-base/upload' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 8 * 1024 * 1024);
+        if (body instanceof Response) return body;
+        const { agencyId, role = 'agency_admin', filename, fileBase64 } = body                       ;
+        if (!UUID.test(String(agencyId || ''))) return getError(400, 'Choose a valid agency.');
+        if (!await approved(user, String(agencyId)) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
+        if (String(role) !== 'agency_admin') return getError(403, 'Only Agency Admin can upload Business Knowledge documents.');
+        if (!filename || typeof fileBase64 !== 'string' || fileBase64.length < 8) {
+          return getError(400, 'Provide a valid PDF, DOCX, TXT, or Markdown file.');
+        }
+
+        const extracted = await extractKnowledgeDocumentText({ filename: String(filename), base64: fileBase64 });
+        const keywords = extractKeywordsFromText(extracted.text);
+
+        const [agRows, projRes, sowRes] = await Promise.all([
+          rows(`agencies?id=eq.${agencyId}&select=name`).catch(() => []),
+          supabase(`/rest/v1/op_projects?agency_id=eq.${agencyId}&select=id&limit=1`, { method: 'GET' }, user.token),
+          supabase(`/rest/v1/op_work?agency_id=eq.${agencyId}&kind=eq.sow&select=id,details,created_at&order=created_at.desc&limit=100`, { method: 'GET' }, user.token),
+        ]);
+        const agencyName = agRows?.[0]?.name || 'Agency';
+        const projs = projRes.ok ? await projRes.json() : [];
+        const anchorProjectId = Array.isArray(projs) && projs[0]?.id ? projs[0].id : null;
+        if (!anchorProjectId) return getError(400, 'At least one agency project is required before indexing knowledge documents.');
+
+        const sowRows = sowRes.ok ? await sowRes.json() : [];
+        const catRow = (Array.isArray(sowRows) ? sowRows : []).find((w     ) => w.details?.catalog_kind === 'growth_service_catalogue');
+        const serviceCatalogue = mergeServiceCatalogue(Array.isArray(catRow?.details?.entries) ? catRow.details.entries : [], true);
+        const zedofyNames = serviceCatalogue.filter((s) => s.parentBrand === 'Zedofy' && s.active).map((s) => s.offeringName);
+        const kbRow = (Array.isArray(sowRows) ? sowRows : []).find((w     ) => w.details?.kb_kind === 'central_business_kb' && w.details?.kb);
+        const currentKb                               = kbRow?.details?.kb
+          ? (kbRow.details.kb                                )
+          : createInitialBusinessKnowledgeBase(String(agencyId), agencyName, zedofyNames);
+
+        const newConflicts = detectKnowledgeCatalogueConflicts({
+          sourceName: String(filename),
+          proposedTextOrBrandMap: extracted.text,
+          existingCatalogue: serviceCatalogue,
+        });
+
+        const nowIso = new Date().toISOString();
+        const actor = user.applicant || user.email;
+        const docEntry = {
+          id: `kbdoc_${Date.now().toString(36)}`,
+          filename: String(filename).slice(0, 140),
+          fileType: extracted.fileType,
+          uploadedBy: actor,
+          uploadedAt: nowIso,
+          sizeBytes: Math.round((fileBase64.length * 3) / 4),
+          extractedText: extracted.text.slice(0, 32000),
+          indexedKeywords: keywords,
+          summary: extracted.text.slice(0, 260).replace(/\s+/g, ' '),
+        };
+
+        const nextKb                               = {
+          ...currentKb,
+          version: Number(currentKb.version || 1) + 1,
+          lastUpdatedAt: nowIso,
+          updatedBy: actor,
+          supportingDocuments: [docEntry, ...(currentKb.supportingDocuments || [])].slice(0, 25),
+          conflictFlags: [...newConflicts, ...(currentKb.conflictFlags || [])].slice(0, 30),
+          versionHistory: [
+            {
+              version: Number(currentKb.version || 1) + 1,
+              updatedAt: nowIso,
+              updatedBy: actor,
+              changeSummary: `Indexed KB document ${docEntry.filename} (${extracted.fileType.toUpperCase()})${newConflicts.length ? ` — ${newConflicts.length} classification conflict(s) flagged for Admin review` : ''}.`,
+            },
+            ...(currentKb.versionHistory || []).slice(0, 24),
+          ],
+        };
+
+        const payload = { kb_kind: 'central_business_kb', kb: nextKb, updated_at: nowIso };
+        const saveRes = kbRow?.id
+          ? await supabase(`/rest/v1/op_work?id=eq.${kbRow.id}&agency_id=eq.${agencyId}`, {
+              method: 'PATCH',
+              headers: { Prefer: 'return=minimal' },
+              body: JSON.stringify({ details: payload }),
+            }, user.token)
+          : await supabase(`/rest/v1/op_work`, {
+              method: 'POST',
+              headers: { Prefer: 'return=minimal' },
+              body: JSON.stringify({
+                agency_id: agencyId,
+                project_id: anchorProjectId,
+                kind: 'sow',
+                title: 'Central Business Knowledge Base (O+, SCRUB, Reddify, Zedofy)',
+                state: 'approved',
+                created_by: user.id,
+                details: payload,
+              }),
+            }, user.token);
+        if (!saveRes.ok) {
+          const dbErr = await saveRes.json().catch(() => ({}));
+          return getError(500, dbErr.message || 'Could not index uploaded knowledge document.');
+        }
+
+        invalidateWorkspaceBundleCache(String(agencyId));
+        return response(200, {
+          ok: true,
+          document: docEntry,
+          conflictsDetected: newConflicts,
+          knowledgeBase: nextKb,
+        });
+      } catch (e) {
+        return getError(422, e instanceof Error ? e.message : 'Document extraction failed.');
       }
     }
 
@@ -1613,9 +1895,9 @@ export function createAccountHandler(
           (w     ) => w.details?.catalog_kind === 'growth_service_catalogue',
         );
         const existingCustom                          = Array.isArray(catRow?.details?.entries) ? catRow.details.entries : [];
-        const merged = mergeServiceCatalogue(existingCustom);
+        const merged = mergeServiceCatalogue(existingCustom, true);
 
-        const brand = (['O+', 'Zedofy', 'SCRUB'].includes(String(entry?.parentBrand))
+        const brand = (['O+', 'Zedofy', 'SCRUB', 'Reddify'].includes(String(entry?.parentBrand))
           ? String(entry.parentBrand)
           : 'Zedofy')                 ;
         const offeringName = String(entry?.offeringName || '').trim();
@@ -1690,13 +1972,14 @@ export function createAccountHandler(
           }, user.token);
         }
 
-        return response(200, { ok: true, entry: nextEntry, serviceCatalogue: mergeServiceCatalogue(nextCustom) });
+        return response(200, { ok: true, entry: nextEntry, serviceCatalogue: mergeServiceCatalogue(nextCustom, true) });
       } catch (e) {
         return getError(500, e instanceof Error ? e.message : 'Service catalogue update failed.');
       }
     }
 
     if (pathname === '/api/growth/detect-whitespace' && req.method === 'POST') {
+      const requestId = `ws_${Date.now().toString(36)}`;
       try {
         const user = await requireUser(req);
         if (user instanceof Response) return user;
@@ -1706,14 +1989,16 @@ export function createAccountHandler(
         if (!UUID.test(String(agencyId || ''))) return getError(400, 'Choose a valid agency.');
         if (!await approved(user, String(agencyId)) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
 
-        const [clientList, projRes, conRes, schRes, workRes, fileRes] = await Promise.all([
+        const [agRows, clientList, projRes, conRes, schRes, workRes, fileRes] = await Promise.all([
+          rows(`agencies?id=eq.${agencyId}&select=name`).catch(() => []),
           rows(`clients?agency_id=eq.${agencyId}&status=eq.Active&select=id,name,industry,website`),
-          supabase(`/rest/v1/op_projects?agency_id=eq.${agencyId}&status=eq.active&select=id,client_id,name`, { method: 'GET' }, user.token),
+          supabase(`/rest/v1/op_projects?agency_id=eq.${agencyId}&select=id,client_id,name,status`, { method: 'GET' }, user.token),
           supabase(`/rest/v1/op_contracts?agency_id=eq.${agencyId}&select=id,project_id,effective_on,terms`, { method: 'GET' }, user.token),
           supabase(`/rest/v1/op_schedules?agency_id=eq.${agencyId}&select=id,project_id,base_minor`, { method: 'GET' }, user.token),
           supabase(`/rest/v1/op_work?agency_id=eq.${agencyId}&kind=in.(task,dependency,report,sow)&select=id,project_id,kind,title,state,due_on,details,created_at&order=created_at.desc&limit=1000`, { method: 'GET' }, user.token),
-          supabase(`/rest/v1/op_files?agency_id=eq.${agencyId}&select=id,project_id,category,object_key,created_at&limit=60`, { method: 'GET' }, user.token),
+          supabase(`/rest/v1/op_files?agency_id=eq.${agencyId}&select=id,project_id,category,object_key,created_at&limit=100`, { method: 'GET' }, user.token),
         ]);
+        const agencyName = agRows?.[0]?.name || 'Agency';
         const projects = projRes.ok ? await projRes.json() : [];
         const contracts = conRes.ok ? await conRes.json() : [];
         const schedules = schRes.ok ? await schRes.json() : [];
@@ -1724,13 +2009,26 @@ export function createAccountHandler(
         const catRow = (Array.isArray(workRows) ? workRows : []).find(
           (w     ) => w.kind === 'sow' && w.details?.catalog_kind === 'growth_service_catalogue',
         );
-        const catalogue = mergeServiceCatalogue(Array.isArray(catRow?.details?.entries) ? catRow.details.entries : []);
+        const catalogue = mergeServiceCatalogue(Array.isArray(catRow?.details?.entries) ? catRow.details.entries : [], true);
+        const zedofyNames = catalogue.filter((s) => s.parentBrand === 'Zedofy' && s.active).map((s) => s.offeringName);
+
+        const kbRow = (Array.isArray(workRows) ? workRows : []).find(
+          (w     ) => w.kind === 'sow' && w.details?.kb_kind === 'central_business_kb' && w.details?.kb,
+        );
+        const knowledgeBase = kbRow?.details?.kb
+          ? (kbRow.details.kb                                )
+          : createInitialBusinessKnowledgeBase(String(agencyId), agencyName, zedofyNames);
+        const kbDigest = buildKnowledgePromptDigest(knowledgeBase, 6000);
 
         const existingScans = new Map                                  ();
+        const scanVersionByClient = new Map                ();
         for (const w of Array.isArray(workRows) ? workRows : []) {
           if (w.kind === 'report' && w.details?.report_kind === 'growth_whitespace_scan' && w.details?.analysis) {
             const cid = String(w.details.client_id || '');
-            if (cid && !existingScans.has(cid)) existingScans.set(cid, w.details.analysis                            );
+            if (cid) {
+              scanVersionByClient.set(cid, (scanVersionByClient.get(cid) || 0) + 1);
+              if (!existingScans.has(cid)) existingScans.set(cid, w.details.analysis                            );
+            }
           }
         }
 
@@ -1741,8 +2039,12 @@ export function createAccountHandler(
         );
 
         const targetClients = (UUID.test(String(clientId || '')) ? clientList.filter((c     ) => c.id === clientId) : clientList).slice(0, 6);
+        if (!targetClients.length) {
+          return getError(404, 'Client record not found or inactive in this workspace.');
+        }
         const analyses                             = [];
         const flatOpportunities        = [];
+        const agencyFallbackProjId = (Array.isArray(projects) ? projects : []).find((p     ) => p?.id)?.id || '';
 
         for (const c of targetClients) {
           const cProjs = (Array.isArray(projects) ? projects : []).filter((p     ) => p.client_id === c.id);
@@ -1770,6 +2072,8 @@ export function createAccountHandler(
             .map((t     ) => t.details?.client_approval?.comment || t.details?.feedback || '')
             .filter(Boolean);
           const ga4GscRows = cWork.filter((w     ) => w.kind === 'report' && (w.details?.ga4 || w.details?.gsc || w.details?.integration === 'google_analytics'));
+          const priorAnalysis = existingScans.get(c.id);
+          const nextVersion = (scanVersionByClient.get(c.id) || 0) + 1;
 
           const input                      = {
             agencyId: String(agencyId),
@@ -1792,7 +2096,13 @@ export function createAccountHandler(
             documentNames: cFiles.map((f     ) => String(f.object_key || '').split('/').pop() || f.category),
             ga4Connected: ga4GscRows.some((r     ) => Boolean(r.details?.ga4)),
             gscConnected: ga4GscRows.some((r     ) => Boolean(r.details?.gsc)),
+            ga4Summary: ga4GscRows.find((r     ) => r.details?.ga4)?.details?.ga4 ? JSON.stringify(ga4GscRows.find((r     ) => r.details?.ga4).details.ga4).slice(0, 500) : undefined,
+            gscSummary: ga4GscRows.find((r     ) => r.details?.gsc)?.details?.gsc ? JSON.stringify(ga4GscRows.find((r     ) => r.details?.gsc).details.gsc).slice(0, 500) : undefined,
             businessObjectives: String(businessObjectives || ''),
+            knowledgeBaseDigest: kbDigest,
+            knowledgeBaseVersion: knowledgeBase.version,
+            analysisVersion: nextVersion,
+            previousAnalysisSummary: priorAnalysis?.executiveSummary || '',
             analysisPeriod: today.slice(0, 7),
             catalogue,
           };
@@ -1810,32 +2120,45 @@ export function createAccountHandler(
               env,
               onTelemetry: recordAiTelemetry,
             });
-            const anchorProjId = cProjs[0]?.id;
-            if (anchorProjId) {
-              await supabase(`/rest/v1/op_work`, {
-                method: 'POST',
-                headers: { Prefer: 'return=minimal' },
-                body: JSON.stringify({
-                  agency_id: agencyId,
-                  project_id: anchorProjId,
-                  kind: 'report',
-                  title: `Growth White Space Scan · ${c.name}`,
-                  period_start: `${today.slice(0, 7)}-01`,
-                  state: 'complete',
-                  created_by: user.id,
-                  details: {
-                    report_kind: 'growth_whitespace_scan',
-                    client_id: c.id,
-                    evidence_digest: digest,
-                    analysis,
-                  },
-                }),
-              }, user.token);
+            const check = validateWhitespaceAnalysis(analysis);
+            if (!check.valid) {
+              console.error(`[${requestId}] Invalid AI analysis schema:`, check.errors);
+              return getError(422, `Analysis validation failed (${requestId}): ${check.errors.join('; ')}`);
             }
+            const anchorProjId = cProjs[0]?.id || agencyFallbackProjId;
+            if (!anchorProjId) {
+              return getError(400, `Cannot persist analysis (${requestId}): no project workspace initialized in this agency.`);
+            }
+            const scanIns = await supabase(`/rest/v1/op_work`, {
+              method: 'POST',
+              headers: { Prefer: 'return=representation' },
+              body: JSON.stringify({
+                agency_id: agencyId,
+                project_id: anchorProjId,
+                kind: 'report',
+                title: `Growth White Space Scan · ${c.name}`.slice(0, 280),
+                period_start: `${today.slice(0, 7)}-01`,
+                state: 'complete',
+                created_by: user.id,
+                details: {
+                  report_kind: 'growth_whitespace_scan',
+                  client_id: c.id,
+                  evidence_digest: digest,
+                  kb_version: knowledgeBase.version,
+                  analysis_version: analysis.analysisVersion || nextVersion,
+                  analysis,
+                },
+              }),
+            }, user.token);
+            if (!scanIns.ok) {
+              const dbErr = await scanIns.json().catch(() => ({}));
+              console.error(`[${requestId}] Failed to persist growth_whitespace_scan:`, dbErr?.message || scanIns.status);
+              return getError(500, `Could not save White Space analysis (${requestId}): ${dbErr?.message || 'Database persistence error'}`);
+            }
+            invalidateWorkspaceBundleCache(String(agencyId));
           }
 
-          // Ensure qualified opportunities are tracked in pipeline cleanly without overwriting edited stages
-          const anchorProjId = cProjs[0]?.id;
+          const anchorProjId = cProjs[0]?.id || agencyFallbackProjId;
           for (const opp of analysis.opportunities) {
             flatOpportunities.push({
               ...opp,
@@ -1890,6 +2213,7 @@ export function createAccountHandler(
     }
 
     if (pathname === '/api/growth/report' && req.method === 'POST') {
+      const requestId = `gr_${Date.now().toString(36)}`;
       try {
         const user = await requireUser(req);
         if (user instanceof Response) return user;
@@ -1922,82 +2246,150 @@ export function createAccountHandler(
           return getError(403, 'Account Manager or Agency Admin approval is required to share client growth reports.');
         }
 
-        const workRes = await supabase(
-          `/rest/v1/op_work?agency_id=eq.${agencyId}&kind=eq.report&select=id,project_id,title,state,details,created_at&order=created_at.desc&limit=300`,
-          { method: 'GET' },
-          user.token,
-        );
-        const allReports = workRes.ok ? await workRes.json() : [];
+        const isValidPdfB64 = (b64         ) =>
+          typeof b64 === 'string' &&
+          b64.length > 100 &&
+          Buffer.from(b64, 'base64').subarray(0, 5).toString('ascii') === '%PDF-';
 
-        // Share existing client report or generate client-approved report
-        if (action === 'share_client' && reportId) {
-          const targetRow = (Array.isArray(allReports) ? allReports : []).find((r     ) => r.id === reportId);
-          if (!targetRow || !targetRow.details?.meta) return getError(404, 'Growth report not found.');
-          if (targetRow.details.meta.audience !== 'client') {
-            return getError(400, 'Generate the Client Growth Opportunity Report (redacted) before sharing to the Client Workspace.');
-          }
-          const updatedDetails = {
-            ...targetRow.details,
-            meta: {
-              ...targetRow.details.meta,
-              clientApproved: true,
-              clientApprovedBy: user.email,
-              clientApprovedAt: new Date().toISOString(),
-            },
-          };
-          await supabase(`/rest/v1/op_work?id=eq.${reportId}&agency_id=eq.${agencyId}`, {
-            method: 'PATCH',
-            headers: { Prefer: 'return=minimal' },
-            body: JSON.stringify({ state: 'published', details: updatedDetails }),
-          }, user.token);
-          return response(200, { ok: true, shared: true, meta: updatedDetails.meta });
-        }
-
-        // Download existing report directly by ID
+        // 1. Direct fetch / download by explicit reportId (no scanning all reports in the agency)
         if (reportId) {
-          const row = (Array.isArray(allReports) ? allReports : []).find((r     ) => r.id === reportId);
-          if (!row?.details?.meta) return getError(404, 'Saved Growth Report not found.');
+          const singleRes = await supabase(
+            `/rest/v1/op_work?id=eq.${reportId}&agency_id=eq.${agencyId}&select=id,project_id,title,state,file_id,details,created_at`,
+            { method: 'GET' },
+            user.token,
+          );
+          const singleRows = singleRes.ok ? await singleRes.json() : [];
+          const row = Array.isArray(singleRows) ? singleRows[0] : null;
+          if (!row?.details?.meta) return getError(404, `Saved Growth Report not found (${requestId}).`);
           if (effectiveRole === 'client' && (row.details.meta.audience !== 'client' || !row.details.meta.clientApproved || row.details.meta.clientId !== clientId)) {
             return getError(403, 'Client permission restricted to approved client growth reports.');
           }
+
+          if (action === 'share_client') {
+            if (row.details.meta.audience !== 'client') {
+              return getError(400, 'Generate the Client Growth Opportunity Report (redacted) before sharing to the Client Workspace.');
+            }
+            const targetClientId = row.details.meta.clientId;
+            const cProjRes = targetClientId
+              ? await supabase(`/rest/v1/op_projects?agency_id=eq.${agencyId}&client_id=eq.${targetClientId}&select=id&limit=1`, { method: 'GET' }, user.token)
+              : null;
+            const cProjs = cProjRes?.ok ? await cProjRes.json() : [];
+            const clientProjectId = Array.isArray(cProjs) && cProjs[0]?.id ? String(cProjs[0].id) : row.project_id;
+            const updatedDetails = {
+              ...row.details,
+              doc_category: 'Growth Intelligence Reports',
+              meta: {
+                ...row.details.meta,
+                clientApproved: true,
+                clientApprovedBy: user.email,
+                clientApprovedAt: new Date().toISOString(),
+              },
+            };
+            const updRes = await supabase(`/rest/v1/op_work?id=eq.${reportId}&agency_id=eq.${agencyId}`, {
+              method: 'PATCH',
+              headers: { Prefer: 'return=minimal' },
+              body: JSON.stringify({ project_id: clientProjectId, state: 'published', details: updatedDetails }),
+            }, user.token);
+            if (!updRes.ok) return getError(500, `Could not publish report (${requestId}).`);
+            invalidateWorkspaceBundleCache(String(agencyId));
+            return response(200, { ok: true, requestId, shared: true, meta: updatedDetails.meta });
+          }
+
+          let pdfB64 = row.details.pdfBase64;
+          let repairedPdf = false;
+          // If record exists without binary PDF, rebuild cleanly from stored analysis
+          if (!isValidPdfB64(pdfB64)) {
+            const scanRes = await supabase(
+              `/rest/v1/op_work?agency_id=eq.${agencyId}&kind=eq.report&select=id,details,created_at&order=created_at.desc&limit=80`,
+              { method: 'GET' },
+              user.token,
+            );
+            const scans = scanRes.ok ? await scanRes.json() : [];
+            const targetScan = (Array.isArray(scans) ? scans : []).find(
+              (s     ) =>
+                s.details?.report_kind === 'growth_whitespace_scan' &&
+                s.details?.client_id === row.details.meta.clientId &&
+                s.details?.analysis,
+            );
+            if (!targetScan?.details?.analysis) {
+              return getError(404, `Stored PDF binary is missing and no source analysis was found (${requestId}).`);
+            }
+            const ag = (await rows(`agencies?id=eq.${agencyId}&select=name`))[0];
+            const rebuiltBytes = buildGrowthPdfBytes({
+              analysis: targetScan.details.analysis                            ,
+              audience: row.details.meta.audience || 'internal',
+              agencyName: ag?.name || 'Agency',
+              commercialStage: String(commercialStage || 'Qualified'),
+              reportVersion: row.details.meta.version || 1,
+              generatedDate: String(row.details.meta.generatedAt || new Date().toISOString()).slice(0, 10),
+              generatedBy: row.details.meta.generatedBy || user.email,
+            });
+            pdfB64 = Buffer.from(rebuiltBytes).toString('base64');
+            repairedPdf = true;
+            await supabase(`/rest/v1/op_work?id=eq.${reportId}&agency_id=eq.${agencyId}`, {
+              method: 'PATCH',
+              headers: { Prefer: 'return=minimal' },
+              body: JSON.stringify({ details: { ...row.details, pdfBase64: pdfB64 } }),
+            }, user.token).catch(() => {});
+          }
+
           return response(200, {
             ok: true,
-            reused: true,
-            meta: { ...row.details.meta, id: row.id },
-            filename: row.details.meta.filename,
+            requestId,
+            reused: !repairedPdf,
+            repairedPdf,
+            stages: ['Retrieving stored report', 'Validating permissions', 'Validating PDF binary', 'Report ready'],
+            meta: { ...row.details.meta, id: row.id, fileId: row.file_id || row.details.meta.fileId },
+            documentId: row.id,
+            fileId: row.file_id || row.details.meta.fileId || null,
+            filename: row.details.meta.filename || buildGrowthPdfFilename(row.details.meta.clientName || 'Client'),
             mimeType: 'application/pdf',
-            base64: row.details.pdfBase64,
+            base64: pdfB64,
           });
         }
 
         if (!UUID.test(String(clientId || ''))) return getError(400, 'Select a valid client.');
 
+        const workRes = await supabase(
+          `/rest/v1/op_work?agency_id=eq.${agencyId}&kind=eq.report&select=id,project_id,title,state,file_id,details,created_at&order=created_at.desc&limit=120`,
+          { method: 'GET' },
+          user.token,
+        );
+        if (!workRes.ok) {
+          return getError(500, `Could not query growth reports (${requestId}).`);
+        }
+        const allReports = await workRes.json();
+
         // Client role cannot trigger arbitrary fresh unapproved report synthesis
         if (effectiveRole === 'client') {
           const approvedClientRow = (Array.isArray(allReports) ? allReports : []).find(
-            (r     ) => r.details?.report_kind === 'growth_intelligence_pdf' && r.details?.meta?.clientId === clientId && r.details?.meta?.audience === 'client' && r.details?.meta?.clientApproved,
+            (r     ) => r.details?.report_kind === 'growth_intelligence_pdf' && r.details?.meta?.clientId === clientId && r.details?.meta?.audience === 'client' && r.details?.meta?.clientApproved && isValidPdfB64(r.details?.pdfBase64),
           );
           if (!approvedClientRow) return getError(403, 'No approved Client Growth Opportunity Report is shared for this client yet.');
           return response(200, {
             ok: true,
+            requestId,
             reused: true,
-            meta: { ...approvedClientRow.details.meta, id: approvedClientRow.id },
+            stages: ['Report ready'],
+            meta: { ...approvedClientRow.details.meta, id: approvedClientRow.id, fileId: approvedClientRow.file_id || approvedClientRow.details.meta?.fileId },
+            documentId: approvedClientRow.id,
+            fileId: approvedClientRow.file_id || approvedClientRow.details.meta?.fileId || null,
             filename: approvedClientRow.details.meta.filename,
             mimeType: 'application/pdf',
             base64: approvedClientRow.details.pdfBase64,
           });
         }
 
-        // Find latest scan for client
+        // Find latest persisted scan for this client
         const scanRow = (Array.isArray(allReports) ? allReports : []).find(
           (r     ) => r.details?.report_kind === 'growth_whitespace_scan' && r.details?.client_id === clientId && r.details?.analysis,
         );
         if (!scanRow?.details?.analysis) {
-          return getError(404, 'Run "Scan White Space Opportunity" for this client first.');
+          return getError(404, `Run "Scan White Space Opportunity" for this client first (${requestId}).`);
         }
         const analysis = scanRow.details.analysis                            ;
 
-        // Reuse existing PDF if unchanged (avoiding redundant re-generation)
+        // Reuse existing valid stored PDF for same analysis + audience unless forceRegenerate
         const existingPdfRow = !forceRegenerate
           ? (Array.isArray(allReports) ? allReports : []).find(
               (r     ) =>
@@ -2005,15 +2397,19 @@ export function createAccountHandler(
                 r.details?.meta?.clientId === clientId &&
                 r.details?.meta?.analysisId === analysis.analysisId &&
                 r.details?.meta?.audience === effectiveAudience &&
-                Boolean(r.details?.pdfBase64),
+                isValidPdfB64(r.details?.pdfBase64),
             )
           : null;
 
         if (existingPdfRow) {
           return response(200, {
             ok: true,
+            requestId,
             reused: true,
-            meta: { ...existingPdfRow.details.meta, id: existingPdfRow.id },
+            stages: ['Retrieving saved analysis', 'Reusing stored 5-page PDF', 'Report ready'],
+            meta: { ...existingPdfRow.details.meta, id: existingPdfRow.id, fileId: existingPdfRow.file_id || existingPdfRow.details.meta?.fileId },
+            documentId: existingPdfRow.id,
+            fileId: existingPdfRow.file_id || existingPdfRow.details.meta?.fileId || null,
             filename: existingPdfRow.details.meta.filename,
             mimeType: 'application/pdf',
             base64: existingPdfRow.details.pdfBase64,
@@ -2038,7 +2434,34 @@ export function createAccountHandler(
           generatedDate: today,
           generatedBy: user.email,
         });
+        if (!pdfBytes || pdfBytes.length < 200 || Buffer.from(pdfBytes.subarray(0, 5)).toString('ascii') !== '%PDF-') {
+          console.error(`[${requestId}] PDF rendering failure: invalid bytes`);
+          return getError(500, `PDF rendering failed (${requestId}). Please retry.`);
+        }
         const base64 = Buffer.from(pdfBytes).toString('base64');
+
+        // Resolve anchor client project if provisioned
+        const cProjRes = await supabase(`/rest/v1/op_projects?agency_id=eq.${agencyId}&client_id=eq.${clientId}&select=id&limit=1`, { method: 'GET' }, user.token);
+        const cProjs = cProjRes.ok ? await cProjRes.json() : [];
+        const targetProjectId = Array.isArray(cProjs) && cProjs[0]?.id ? String(cProjs[0].id) : scanRow.project_id;
+
+        // Register in op_files document storage registry
+        let fileId                    ;
+        const fRes = await supabase(`/rest/v1/op_files`, {
+          method: 'POST',
+          headers: { Prefer: 'return=representation' },
+          body: JSON.stringify({
+            agency_id: agencyId,
+            project_id: targetProjectId,
+            category: 'report',
+            object_key: `growth-reports/${filename.toLowerCase()}`,
+            uploader: user.id,
+          }),
+        }, user.token);
+        if (fRes.ok) {
+          const fRows = await fRes.json();
+          fileId = Array.isArray(fRows) && fRows[0]?.id ? String(fRows[0].id) : undefined;
+        }
 
         const meta                         = {
           id: '',
@@ -2053,6 +2476,7 @@ export function createAccountHandler(
           generatedAt: new Date().toISOString(),
           generatedBy: user.email,
           clientApproved: false,
+          ...(fileId ? { fileId } : {}),
         };
 
         const ins = await supabase(`/rest/v1/op_work`, {
@@ -2060,22 +2484,53 @@ export function createAccountHandler(
           headers: { Prefer: 'return=representation' },
           body: JSON.stringify({
             agency_id: agencyId,
-            project_id: scanRow.project_id,
+            project_id: targetProjectId,
             kind: 'report',
-            title: `${analysis.clientName} · Growth Intelligence Report (v${version} · ${effectiveAudience === 'client' ? 'Client Edition' : 'Internal'})`,
+            title: `${analysis.clientName} · Growth Intelligence Report (v${version} · ${effectiveAudience === 'client' ? 'Client Edition' : 'Internal'})`.slice(0, 280),
             period_start: `${today.slice(0, 7)}-01`,
             state: 'complete',
+            ...(fileId ? { file_id: fileId } : {}),
             created_by: user.id,
-            details: { report_kind: 'growth_intelligence_pdf', client_id: clientId, meta, pdfBase64: base64 },
+            details: {
+              report_kind: 'growth_intelligence_pdf',
+              doc_category: 'Growth Intelligence Reports',
+              client_id: clientId,
+              analysis_version: analysis.analysisVersion || 1,
+              kb_version: analysis.knowledgeBaseVersion || 1,
+              file_id: fileId || null,
+              filename,
+              mimeType: 'application/pdf',
+              meta,
+              pdfBase64: base64,
+            },
           }),
         }, user.token);
-        const saved = ins.ok ? await ins.json() : [];
-        const savedId = Array.isArray(saved) && saved[0]?.id ? saved[0].id : `rep_${Date.now().toString(36)}`;
+        if (!ins.ok) {
+          const dbErr = await ins.json().catch(() => ({}));
+          console.error(`[${requestId}] Failed to save Growth PDF record:`, dbErr?.message || ins.status);
+          return getError(500, `Could not persist generated Growth Report (${requestId}): ${dbErr?.message || 'Storage error'}`);
+        }
+        const saved = await ins.json();
+        const savedId = Array.isArray(saved) && saved[0]?.id ? String(saved[0].id) : '';
+        if (!savedId) return getError(500, `Report record ID missing after persistence (${requestId}).`);
         meta.id = savedId;
+        invalidateWorkspaceBundleCache(String(agencyId));
 
-        return response(200, { ok: true, reused: false, meta, filename, mimeType: 'application/pdf', base64 });
+        return response(200, {
+          ok: true,
+          requestId,
+          reused: false,
+          stages: ['Retrieving saved analysis', 'Preparing report', 'Rendering PDF', 'Saving document', 'Report ready'],
+          meta,
+          documentId: savedId,
+          fileId: fileId || null,
+          filename,
+          mimeType: 'application/pdf',
+          base64,
+        });
       } catch (e) {
-        return getError(500, e instanceof Error ? e.message : 'Growth report generation failed.');
+        console.error(`[${requestId}] Growth report unhandled error:`, e instanceof Error ? e.message : e);
+        return getError(500, `${e instanceof Error ? e.message : 'Growth report generation failed.'} (${requestId})`);
       }
     }
 
@@ -4612,10 +5067,31 @@ export function createAccountHandler(
             at: a.created_at,
             summary: a.snapshot?.title || a.snapshot?.external_no || a.snapshot?.state || a.entity,
           }));
+          try {
+            const kbLookup = await supabase(
+              `/rest/v1/op_work?agency_id=eq.${agencyId}&kind=eq.sow&select=details,created_at&order=created_at.desc&limit=60`,
+              { method: 'GET' },
+              user.token,
+            );
+            const sowRows = kbLookup.ok ? await kbLookup.json() : [];
+            const kbRow = (Array.isArray(sowRows) ? sowRows : []).find((w     ) => w.details?.kb_kind === 'central_business_kb' && w.details?.kb);
+            const catRow = (Array.isArray(sowRows) ? sowRows : []).find((w     ) => w.details?.catalog_kind === 'growth_service_catalogue');
+            const cat = mergeServiceCatalogue(Array.isArray(catRow?.details?.entries) ? catRow.details.entries : [], true);
+            const zNames = cat.filter((s) => s.parentBrand === 'Zedofy' && s.active).map((s) => s.offeringName);
+            const kbObj = kbRow?.details?.kb
+              ? (kbRow.details.kb                                )
+              : createInitialBusinessKnowledgeBase(String(agencyId), 'Agency', zNames);
+            (enrichedContext       ).__kbDigest = buildKnowledgePromptDigest(kbObj, 3500);
+          } catch {
+            // Non-blocking: Ask Sutram falls back cleanly to initial Central Business Knowledge Base
+          }
         } catch (ctxErr) {
           console.error('[ask/sutram context error]', ctxErr instanceof Error ? ctxErr.message : ctxErr);
         }
         }
+
+        const businessKbDigest = String((enrichedContext       ).__kbDigest || '');
+        if ('__kbDigest' in enrichedContext) delete (enrichedContext       ).__kbDigest;
 
         const result = await runAskSutram({
           agencyId: String(agencyId),
@@ -4628,6 +5104,7 @@ export function createAccountHandler(
           context: enrichedContext,
           history: Array.isArray(history) ? history : [],
           document: docInput,
+          businessKnowledgeBaseDigest: businessKbDigest,
           env,
           onTelemetry: recordAiTelemetry,
         });

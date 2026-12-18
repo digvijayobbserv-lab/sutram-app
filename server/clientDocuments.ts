@@ -10,6 +10,7 @@ export type ClientDocCategory =
   | 'Contracts & Agreements'
   | 'Billing & Invoices'
   | 'Performance Reports'
+  | 'Growth Intelligence Reports'
   | 'Strategy & Deliverables'
   | 'Meeting Documents';
 
@@ -17,6 +18,7 @@ export const CLIENT_DOC_CATEGORIES: ClientDocCategory[] = [
   'Contracts & Agreements',
   'Billing & Invoices',
   'Performance Reports',
+  'Growth Intelligence Reports',
   'Strategy & Deliverables',
   'Meeting Documents',
 ];
@@ -427,6 +429,55 @@ export function collectClientDocuments(input: {
     if (reportKind === 'growth_whitespace_scan' || reportKind === 'invoice_pdf' || reportKind === 'payment_receipt_pdf') continue;
     if (reportKind === 'growth_intelligence_pdf' && !(d.meta?.audience === 'client' && d.meta?.clientApproved)) continue;
 
+    // A0) Growth Intelligence Reports (Approved client-facing 5-page Growth Reports only)
+    if (reportKind === 'growth_intelligence_pdf') {
+      seenWorkIds.add(w.id);
+      const proj = projectById.get(w.project_id);
+      const fileId = w.file_id || d.file_id || d.meta?.fileId || null;
+      const fileRow = fileId ? fileById.get(fileId) : null;
+      const storageKey = buildStorageObjectPath(agencyId, w.project_id, fileRow);
+      const ready = hasWorkBytes(w) || Boolean(fileRow);
+      const sharedOn = String(d.meta?.clientApprovedAt || d.meta?.generatedAt || w.created_at || today).slice(0, 10);
+      const rawName = d.meta?.filename || d.filename || `${clientName}_Growth_Intelligence_${sharedOn}.pdf`;
+      const meta = inferDocFileMeta(rawName, 'application/pdf', 'pdf');
+      const vNum = d.meta?.version ? `v${d.meta.version}` : 'v1';
+
+      const doc: ClientDocumentItem = {
+        id: `report:${w.id}`,
+        clientId,
+        projectId: w.project_id,
+        name: String(w.title || `${clientName} · Growth Intelligence Report (${vNum})`),
+        filename: sanitizeFilename(rawName, meta.fileExt),
+        category: 'Growth Intelligence Reports',
+        service: String(proj?.name || 'Growth Intelligence'),
+        period: `${fmtPeriodLabel(sharedOn)} (${vNum})`,
+        sharedOn,
+        sharedBy: String(d.meta?.clientApprovedBy || d.meta?.generatedBy || 'Account Manager'),
+        status: 'Published',
+        mimeType: meta.mimeType,
+        fileExt: meta.fileExt,
+        fileId,
+        storageKey,
+        sourceWorkId: w.id,
+        fileStatus: ready ? 'ready' : 'missing',
+        missingReason: ready ? undefined : 'Approved Growth Intelligence report has no stored PDF file.',
+        sortTs: toEpoch(sharedOn),
+      };
+      documents.push(doc);
+      if (!ready) {
+        recoveryFlags.push({
+          documentId: doc.id,
+          recordType: 'report',
+          recordId: w.id,
+          projectId: w.project_id,
+          name: doc.name,
+          category: 'Growth Intelligence Reports',
+          reason: doc.missingReason!,
+        });
+      }
+      continue;
+    }
+
     // A) Performance Reports
     if (w.kind === 'report' && w.state === 'published' && reportKind !== 'meeting_summary' && reportKind !== 'meeting_doc' && d.doc_category !== 'Meeting Documents' && d.doc_category !== 'Strategy & Deliverables') {
       seenWorkIds.add(w.id);
@@ -593,6 +644,7 @@ export function collectClientDocuments(input: {
     'Contracts & Agreements': 0,
     'Billing & Invoices': 0,
     'Performance Reports': 0,
+    'Growth Intelligence Reports': 0,
     'Strategy & Deliverables': 0,
     'Meeting Documents': 0,
   };

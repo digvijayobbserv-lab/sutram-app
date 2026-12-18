@@ -11,6 +11,7 @@ import {
   type StoredGrowthReportMeta,
   type TrackedGrowthOpportunity,
 } from '../core/growthEngine.ts';
+import type { CentralBusinessKnowledgeBase } from '../core/businessKnowledgeBase.ts';
 import { growthUiState, triggerGrowthLoadIfNeeded } from './growthActions.ts';
 
 export interface GrowthClientSummary {
@@ -33,6 +34,7 @@ export interface GrowthWorkspacePayload {
   canSeeCommercials: boolean;
   canManageCatalogue: boolean;
   serviceCatalogue: ServiceCatalogueEntry[];
+  knowledgeBase?: CentralBusinessKnowledgeBase;
   clients: GrowthClientSummary[];
   analyses: ClientWhitespaceAnalysis[];
   opportunities: TrackedGrowthOpportunity[];
@@ -160,8 +162,8 @@ export function renderGrowthIntelligencePage(opts: {
       </label>
       <label class="small muted">Offering Brand
         <select data-change="gi.filter" data-field="brand" data-agency="${opts.agencyId}" data-role="${opts.role}">
-          <option value="">All Brands (O+ / Zedofy / SCRUB)</option>
-          ${(['O+', 'Zedofy', 'SCRUB'] as OfferingBrand[]).map((b) => html`<option value="${b}" ${f.brand === b ? 'selected' : ''}>${b}</option>`)}
+          <option value="">All Brands (O+ / Reddify / SCRUB / Zedofy)</option>
+          ${(['O+', 'Reddify', 'SCRUB', 'Zedofy'] as OfferingBrand[]).map((b) => html`<option value="${b}" ${f.brand === b ? 'selected' : ''}>${b}</option>`)}
         </select>
       </label>
       <label class="small muted">Service Category
@@ -195,17 +197,122 @@ export function renderGrowthIntelligencePage(opts: {
       <button class="btn btn-sm ${subTab === 'overview' ? 'btn-primary' : ''}" type="button" data-act="gi.subTab" data-sub="overview" data-agency="${opts.agencyId}" data-role="${opts.role}">Client White Space (${filteredClients.length})</button>
       <button class="btn btn-sm ${subTab === 'pipeline' ? 'btn-primary' : ''}" type="button" data-act="gi.subTab" data-sub="pipeline" data-agency="${opts.agencyId}" data-role="${opts.role}">Opportunity Pipeline (${filteredOpps.length})</button>
       <button class="btn btn-sm ${subTab === 'catalogue' ? 'btn-primary' : ''}" type="button" data-act="gi.subTab" data-sub="catalogue" data-agency="${opts.agencyId}" data-role="${opts.role}">Group Service Catalogue (${catalogue.filter((c) => c.active).length})</button>
+      <button class="btn btn-sm ${subTab === 'knowledge' ? 'btn-primary' : ''}" type="button" data-act="gi.subTab" data-sub="knowledge" data-agency="${opts.agencyId}" data-role="${opts.role}">Business Knowledge Base${data?.knowledgeBase ? ` (v${data.knowledgeBase.version})` : ''}</button>
     </nav>
   `;
 
   if (loadingBanner) return html`${headerHtml}${loadingBanner}`;
 
+  if (subTab === 'knowledge') {
+    const kb = data?.knowledgeBase;
+    const pendingConflicts = (kb?.conflictFlags || []).filter((c) => c.status === 'pending_review');
+    return html`${headerHtml}
+      ${pendingConflicts.length
+        ? html`<div class="alert alert-error" style="margin-bottom:14px">
+            <strong>${pendingConflicts.length} Classification Conflict(s) Pending Admin Review</strong>
+            <ul class="small" style="margin:6px 0 0 18px">
+              ${pendingConflicts.map((cf) => html`
+                <li style="margin-bottom:6px">
+                  <div>${cf.reason}</div>
+                  ${canManageCatalogue
+                    ? html`<div class="page-actions" style="margin-top:4px;gap:6px">
+                        <button class="btn btn-sm" type="button" data-act="gi.resolveConflict" data-conflict-id="${cf.id}" data-resolution="resolved_kept_existing" data-agency="${opts.agencyId}" data-role="${opts.role}">Keep Approved (${cf.existingBrand})</button>
+                        <button class="btn btn-sm btn-primary" type="button" data-act="gi.resolveConflict" data-conflict-id="${cf.id}" data-resolution="resolved_updated" data-agency="${opts.agencyId}" data-role="${opts.role}">Acknowledge Review</button>
+                      </div>`
+                    : ''}
+                </li>
+              `)}
+            </ul>
+          </div>`
+        : ''}
+
+      ${card(
+        `Central Business Knowledge Base${kb ? ` · v${kb.version} (Last updated ${kb.lastUpdatedAt.slice(0, 10)} by ${kb.updatedBy})` : ''}`,
+        kb
+          ? html`
+              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin-bottom:14px">
+                ${kb.solutionBrands.map((b) => html`
+                  <div style="padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--surface,#fff)">
+                    <div class="row-between" style="margin-bottom:6px">
+                      <strong>${b.brand}</strong>
+                      ${badge(b.strategicRole, b.brand === 'O+' ? 'blue' : b.brand === 'SCRUB' ? 'red' : b.brand === 'Reddify' ? 'amber' : 'gray')}
+                    </div>
+                    <div class="small" style="margin-bottom:6px">${b.primaryObjective}</div>
+                    <div class="muted small">${b.coreOfferings.length ? b.coreOfferings.join(', ') : 'No confirmed offerings configured yet (AI strictly restricted from inventing)'}</div>
+                  </div>
+                `)}
+              </div>
+
+              ${canManageCatalogue
+                ? html`
+                    <form data-submit="gi.saveKb" data-agency="${opts.agencyId}" data-role="${opts.role}" class="stack" style="margin-bottom:16px">
+                      <div class="grid-2" style="gap:10px">
+                        <label class="field"><span>Core Philosophy &amp; Customer Journey</span><input type="text" name="corePhilosophy" value="${kb.corePhilosophy}" /></label>
+                        <label class="field"><span>Change Note</span><input type="text" name="changeSummary" placeholder="e.g., Updated Q1 positioning & AI guardrails" /></label>
+                      </div>
+                      <label class="field"><span>Business Overview</span><textarea name="businessOverview" rows="2">${kb.businessOverview}</textarea></label>
+                      <label class="field"><span>AI Instructions &amp; Opportunity Grounding Rules</span><textarea name="aiInstructions" rows="3">${kb.aiInstructions}</textarea></label>
+                      <div class="page-actions"><button class="btn btn-primary btn-sm" type="submit">Save Knowledge Base (Publish Next Version)</button></div>
+                    </form>
+                  `
+                : html`<p class="small"><strong>Philosophy:</strong> ${kb.corePhilosophy} (${kb.customerJourney.join(' → ')})</p><p class="small muted">${kb.businessOverview}</p>`}
+            `
+          : empty('Knowledge Base initializing', 'Click Refresh Data to load Central Business Knowledge Base.'),
+      )}
+
+      ${canManageCatalogue
+        ? card(
+            'Upload Supporting Knowledge Documents (PDF, DOCX, TXT, Markdown)',
+            html`
+              <form data-submit="gi.uploadKbDoc" data-agency="${opts.agencyId}" data-role="${opts.role}" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:12px">
+                <input type="file" name="kbFile" accept=".pdf,.docx,.txt,.md,.markdown" required />
+                <button class="btn btn-primary btn-sm" type="submit">Extract &amp; Index into Knowledge Base</button>
+              </form>
+              ${kb?.supportingDocuments.length
+                ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Document</th><th>Type</th><th>Indexed Keywords</th><th>Uploaded On</th></tr></thead><tbody>
+                    ${kb.supportingDocuments.map((d) => html`<tr>
+                      <td><div class="strong">${d.filename}</div><div class="muted small">${d.summary}…</div></td>
+                      <td>${badge(d.fileType.toUpperCase(), 'gray')}</td>
+                      <td class="small muted">${d.indexedKeywords.slice(0, 8).join(', ')}</td>
+                      <td class="small">${d.uploadedAt.slice(0, 10)}</td>
+                    </tr>`)}
+                  </tbody></table></div>`
+                : html`<p class="muted small">Upload brand decks, SOPs, pitch playbooks, or Zedofy offering sheets (PDF/DOCX/TXT/MD). Extracted content automatically feeds Ask Sutram and White Space Analysis.</p>`}
+            `,
+          )
+        : ''}
+
+      ${canManageCatalogue
+        ? card(
+            'Verified Case Studies & KB Version History',
+            html`
+              <form data-submit="gi.addCaseStudy" data-agency="${opts.agencyId}" data-role="${opts.role}" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-bottom:14px">
+                <select name="brand"><option value="O+">O+</option><option value="Reddify">Reddify</option><option value="SCRUB">SCRUB</option><option value="Zedofy">Zedofy</option></select>
+                <input type="text" name="industry" placeholder="Industry (e.g., FinTech)" required />
+                <input type="text" name="title" placeholder="Case Study Title" required />
+                <input type="text" name="challenge" placeholder="Client Challenge" />
+                <input type="text" name="verifiedOutcome" placeholder="Verified Outcome" required />
+                <button class="btn btn-sm btn-primary" type="submit">+ Add Case Study</button>
+              </form>
+              ${kb?.caseStudies.length
+                ? html`<ul class="small" style="margin:0 0 12px 18px">${kb.caseStudies.map((cs) => html`<li><strong>[${cs.brand} · ${cs.industry}] ${cs.title}:</strong> ${cs.verifiedOutcome}</li>`)}</ul>`
+                : ''}
+              ${kb?.versionHistory.length
+                ? html`<div class="small muted"><strong>Version History:</strong> ${kb.versionHistory.slice(0, 5).map((v) => `v${v.version} (${v.updatedAt.slice(0, 10)}: ${v.changeSummary})`).join(' · ')}</div>`
+                : ''}
+            `,
+          )
+        : ''}
+    `;
+  }
+
   if (subTab === 'catalogue') {
     const zedofyEntries = catalogue.filter((c) => c.parentBrand === 'Zedofy');
     const brandGroups: Array<{ brand: OfferingBrand; title: string; subtitle: string }> = [
-      { brand: 'O+', title: 'O+ — Organic Growth & Search Intelligence', subtitle: 'Approved search, AI answer visibility, Reddit, technical & authority offerings.' },
-      { brand: 'Zedofy', title: 'Zedofy — Growth Solutions', subtitle: 'Confirmed organizational growth offerings configured by Agency Admin (never invented).' },
-      { brand: 'SCRUB', title: 'SCRUB — Reputation & Brand Trust', subtitle: 'Strict ethical & lawful reputation management, sentiment, and trust development.' },
+      { brand: 'O+', title: 'O+ — AI, Search & Organic Growth', subtitle: 'Discovery role: SEO, GEO, AEO, Google AI Overviews, ChatGPT/Gemini/Perplexity visibility & authority.' },
+      { brand: 'Reddify', title: 'Reddify — Reddit & Community Intelligence', subtitle: 'Validation role: Subreddit intelligence, community-led brand discovery, thread strategy & trust monitoring.' },
+      { brand: 'SCRUB', title: 'SCRUB — Digital Reputation & Narrative Management', subtitle: 'Defence role: Ethical & lawful digital reputation audits, mitigation, positive narrative & PR.' },
+      { brand: 'Zedofy', title: 'Zedofy — Verified Organizational Catalogue', subtitle: 'Confirmed organizational growth offerings configured by Agency Admin (never invented).' },
     ];
     return html`${headerHtml}
       ${brandGroups.map(({ brand, title, subtitle }) => {
@@ -289,7 +396,7 @@ export function renderGrowthIntelligencePage(opts: {
               <td><div class="page-actions" style="flex-wrap:wrap;gap:4px">
                 <button class="btn btn-primary btn-sm" type="button" data-act="gi.scan" data-client="${c.id}" data-agency="${opts.agencyId}" data-role="${opts.role}">Scan White Space Opportunity</button>
                 <button class="btn btn-sm" type="button" data-act="gi.viewAnalysis" data-client="${c.id}" data-agency="${opts.agencyId}" data-role="${opts.role}" ${clientScan ? '' : 'disabled'}>View Analysis</button>
-                <button class="btn btn-sm" type="button" data-act="gi.openReportModal" data-client="${c.id}" data-agency="${opts.agencyId}" data-role="${opts.role}" ${clientScan ? '' : 'disabled'}>Download Report</button>
+                <button class="btn btn-sm" type="button" data-act="gi.openReportModal" data-client="${c.id}" data-agency="${opts.agencyId}" data-role="${opts.role}" ${clientScan ? '' : 'disabled'}>Generate Report</button>
                 <button class="btn btn-sm" type="button" data-act="gi.openFollowUp" data-client="${c.id}" data-opp-id="${firstClientOpp?.id || ''}" data-agency="${opts.agencyId}" data-role="${opts.role}">Create Follow-up Action</button>
               </div></td>
             </tr>`;

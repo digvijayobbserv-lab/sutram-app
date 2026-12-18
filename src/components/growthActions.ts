@@ -18,9 +18,10 @@ import type { GrowthWorkspacePayload } from './GrowthIntelligenceView.ts';
 export interface GrowthUiState {
   loading: boolean;
   scanning: boolean;
+  scanStatus: string;
   loadedKey: string;
   data: GrowthWorkspacePayload | null;
-  subTab: 'overview' | 'pipeline' | 'catalogue';
+  subTab: 'overview' | 'pipeline' | 'catalogue' | 'knowledge';
   filters: {
     clientId: string;
     brand: string;
@@ -29,6 +30,8 @@ export interface GrowthUiState {
     stage: string;
     dateRange: 'all' | 'this_month' | 'last_30';
   };
+  reportStatus: string;
+  reportError: string;
   previewPdf?: {
     filename: string;
     base64: string;
@@ -40,6 +43,7 @@ export function growthUiState(agencyId: string, role: string): GrowthUiState {
   return viewState<GrowthUiState>(`gi:ui:${agencyId}:${role}`, {
     loading: false,
     scanning: false,
+    scanStatus: '',
     loadedKey: '',
     data: null,
     subTab: 'overview',
@@ -51,6 +55,8 @@ export function growthUiState(agencyId: string, role: string): GrowthUiState {
       stage: '',
       dateRange: 'all',
     },
+    reportStatus: '',
+    reportError: '',
     previewPdf: null,
   });
 }
@@ -112,7 +118,7 @@ function renderCoverageCellColor(status: string): { bg: string; fg: string; labe
 }
 
 function openAnalysisDrawer(agencyId: string, role: string, analysis: ClientWhitespaceAnalysis, canSeeCommercials: boolean) {
-  const brands: OfferingBrand[] = ['O+', 'Zedofy', 'SCRUB'];
+  const brands: OfferingBrand[] = ['O+', 'Reddify', 'SCRUB', 'Zedofy'];
   openModal(
     () =>
       modalShell(
@@ -120,12 +126,16 @@ function openAnalysisDrawer(agencyId: string, role: string, analysis: ClientWhit
         html`
           <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px">
             ${badge(analysis.industry || 'Digital', 'gray')}
+            ${badge(`Analysis v${analysis.analysisVersion || 1} · KB v${analysis.knowledgeBaseVersion || 1}`, 'blue')}
             ${analysis.cached ? badge('Cached Result (Zero Duplicate AI Cost)', 'green') : badge('Fresh Scan', 'blue')}
             <span class="muted small">Analyzed: ${analysis.analyzedAt.slice(0, 16).replace('T', ' ')} UTC</span>
             ${analysis.telemetry && canSeeCommercials
               ? html`<span class="muted small">· Model: ${analysis.telemetry.modelUsed} · Tokens: ${analysis.telemetry.inputTokens}+${analysis.telemetry.outputTokens} · ${analysis.telemetry.processingTimeMs}ms</span>`
               : ''}
           </div>
+          ${analysis.executiveSummary
+            ? html`<p class="small" style="margin:0 0 12px;padding:10px 12px;background:#F7F7F8;border-left:3px solid #E60000;border-radius:6px">${analysis.executiveSummary}</p>`
+            : ''}
 
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;margin-bottom:14px">
             <div style="padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg,#F7F7F8)">
@@ -140,7 +150,7 @@ function openAnalysisDrawer(agencyId: string, role: string, analysis: ClientWhit
             </div>
           </div>
 
-          <h4 style="margin:12px 0 6px">Group Service Coverage Heatmap (O+ · Zedofy · SCRUB)</h4>
+          <h4 style="margin:12px 0 6px">Group Service Coverage Heatmap (O+ · Reddify · SCRUB · Zedofy)</h4>
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-bottom:14px">
             ${brands.map((b) => {
               const cells = analysis.coverageHeatmap.filter((c) => c.parentBrand === b);
@@ -185,29 +195,24 @@ function openAnalysisDrawer(agencyId: string, role: string, analysis: ClientWhit
   );
 }
 
-function openReportModal(agencyId: string, role: string, clientId: string, clientName: string, audience: 'internal' | 'client' = 'internal') {
+function openReportModal(
+  agencyId: string,
+  role: string,
+  clientId: string,
+  clientName: string,
+  audience: 'internal' | 'client' = 'internal',
+  forceOnOpen = false,
+  targetReportId = '',
+) {
   const st = growthUiState(agencyId, role);
   const canShare = ['agency_admin', 'account_manager'].includes(role);
-  const priorReports = (st.data?.reports || []).filter((r) => r.clientId === clientId);
-
-  const loadPreview = async (aud: 'internal' | 'client', force = false, reportId = '') => {
-    toast(reportId ? 'Loading saved Growth Report PDF…' : 'Preparing 5-Page 16:9 Growth PDF…', 'info');
-    const res = await apiJson('/api/growth/report', 'POST', {
-      agencyId,
-      clientId,
-      role,
-      audience: aud,
-      action: reportId ? 'download' : 'generate',
-      reportId,
-      forceRegenerate: force,
-    });
-    st.previewPdf = { filename: res.filename, base64: res.base64, meta: res.meta };
-    triggerGrowthLoadIfNeeded(agencyId, role, '', true);
-    renderReportDialog(aud);
-  };
+  st.previewPdf = null;
+  st.reportError = '';
+  st.reportStatus = targetReportId ? 'Retrieving stored report…' : 'Preparing report & rendering 5-page PDF…';
 
   const renderReportDialog = (currentAud: 'internal' | 'client') => {
     const preview = st.previewPdf;
+    const priorReports = (st.data?.reports || []).filter((r) => r.clientId === clientId);
     openModal(
       () =>
         modalShell(
@@ -223,18 +228,24 @@ function openReportModal(agencyId: string, role: string, clientId: string, clien
               <div class="page-actions">
                 <button class="btn btn-sm" type="button" data-act="gi.regenReport" data-aud="${currentAud}" data-client="${clientId}" data-cname="${clientName}" data-agency="${agencyId}" data-role="${role}">Regenerate PDF</button>
                 ${preview
-                  ? html`<button class="btn btn-sm btn-primary" type="button" data-act="gi.downloadLoadedPdf">Download PDF (${preview.filename})</button>`
+                  ? html`<button class="btn btn-sm btn-primary" type="button" data-act="gi.downloadLoadedPdf" data-agency="${agencyId}" data-role="${role}">Download PDF (${preview.filename})</button>`
                   : ''}
                 ${preview?.meta?.id && currentAud === 'client' && canShare
                   ? html`<button class="btn btn-sm" type="button" data-act="gi.shareReportWithClient" data-report-id="${preview.meta.id}" data-agency="${agencyId}" data-role="${role}">${preview.meta.clientApproved ? 'Shared with Client ✓' : 'Share Approved Report with Client'}</button>`
                   : ''}
               </div>
             </div>
-            ${preview
-              ? html`<div style="border:1px solid var(--border);border-radius:8px;overflow:hidden;background:#101010">
-                  <iframe title="Growth Report Preview" src="data:application/pdf;base64,${preview.base64}" style="width:100%;height:420px;border:none"></iframe>
+            ${st.reportStatus ? html`<div class="small muted" style="margin-bottom:8px">Status: <strong>${st.reportStatus}</strong></div>` : ''}
+            ${st.reportError
+              ? html`<div class="alert alert-error" style="margin-bottom:10px">
+                  <div><strong>Generation failed:</strong> ${st.reportError}</div>
+                  <div style="margin-top:8px"><button class="btn btn-sm btn-primary" type="button" data-act="gi.regenReport" data-aud="${currentAud}" data-client="${clientId}" data-cname="${clientName}" data-agency="${agencyId}" data-role="${role}">Retry Generation</button></div>
                 </div>`
-              : html`<p class="muted small">Rendering 5-page presentation preview…</p>`}
+              : preview
+                ? html`<div style="border:1px solid var(--border);border-radius:8px;overflow:hidden;background:#101010">
+                    <iframe title="Growth Report Preview" src="data:application/pdf;base64,${preview.base64}" style="width:100%;height:420px;border:none"></iframe>
+                  </div>`
+                : html`<div style="padding:28px;border:1px dashed var(--border);border-radius:8px;text-align:center"><p class="muted small" style="margin:0">${st.reportStatus || 'Rendering 5-page presentation preview…'}</p></div>`}
             ${priorReports.length
               ? html`<h5 style="margin:12px 0 6px">Previous Report Versions (${priorReports.length})</h5>
                 <div class="table-wrap"><table class="data-table"><thead><tr><th>Version &amp; Edition</th><th>Generated On</th><th>Client Visibility</th><th>Action</th></tr></thead><tbody>
@@ -243,6 +254,7 @@ function openReportModal(agencyId: string, role: string, clientId: string, clien
                     <td class="small muted">${r.generatedAt.slice(0, 16).replace('T', ' ')}</td>
                     <td>${r.clientApproved ? badge('Approved & Visible to Client', 'green') : badge(r.audience === 'client' ? 'Pending Approval' : 'Internal Only', 'gray')}</td>
                     <td><div class="page-actions" style="gap:4px">
+                      <button class="btn btn-sm" type="button" data-act="gi.previewSavedReport" data-report-id="${r.id}" data-aud="${r.audience}" data-agency="${agencyId}" data-role="${role}" data-client="${clientId}" data-cname="${clientName}">Preview</button>
                       <button class="btn btn-sm" type="button" data-act="gi.downloadSavedReport" data-report-id="${r.id}" data-agency="${agencyId}" data-role="${role}" data-client="${clientId}">Download</button>
                       ${r.audience === 'client' && canShare && !r.clientApproved
                         ? html`<button class="btn btn-sm" type="button" data-act="gi.shareReportWithClient" data-report-id="${r.id}" data-agency="${agencyId}" data-role="${role}">Approve &amp; Share</button>`
@@ -258,8 +270,44 @@ function openReportModal(agencyId: string, role: string, clientId: string, clien
     );
   };
 
+  const loadPreview = async (aud: 'internal' | 'client', force = false, rId = '') => {
+    st.reportError = '';
+    st.reportStatus = rId ? 'Retrieving stored report & validating PDF binary…' : 'Retrieving saved analysis, rendering PDF & saving document…';
+    renderReportDialog(aud);
+    try {
+      const res = await apiJson('/api/growth/report', 'POST', {
+        agencyId,
+        clientId,
+        role,
+        audience: aud,
+        action: rId ? 'download' : 'generate',
+        reportId: rId,
+        forceRegenerate: force,
+      });
+      if (!res?.base64) {
+        throw new Error('Server returned an empty PDF payload.');
+      }
+      st.previewPdf = { filename: res.filename, base64: res.base64, meta: res.meta };
+      st.reportStatus = res.reused
+        ? 'Report ready (reused saved PDF · zero AI cost)'
+        : res.repairedPdf
+          ? 'Report ready (rebuilt PDF cleanly from saved analysis)'
+          : 'Report ready (saved to Document Centre)';
+      if (st.data && res.meta && !st.data.reports.some((x) => x.id === res.meta.id)) {
+        st.data.reports = [res.meta, ...st.data.reports];
+      }
+      triggerGrowthLoadIfNeeded(agencyId, role, '', true);
+      renderReportDialog(aud);
+    } catch (err) {
+      st.reportError = err instanceof Error ? err.message : 'Unable to generate Growth Intelligence PDF.';
+      st.reportStatus = 'Generation failed';
+      toast(st.reportError, 'error');
+      renderReportDialog(aud);
+    }
+  };
+
   renderReportDialog(audience);
-  void loadPreview(audience, false);
+  void loadPreview(audience, forceOnOpen, targetReportId);
 }
 
 export const growthActions: Record<string, (el: HTMLElement) => void> = {
@@ -271,7 +319,7 @@ export const growthActions: Record<string, (el: HTMLElement) => void> = {
   'gi.subTab': (el) => {
     const a = el.dataset.agency || '';
     const r = el.dataset.role || 'agency_admin';
-    const sub = (el.dataset.sub || 'overview') as 'overview' | 'pipeline' | 'catalogue';
+    const sub = (el.dataset.sub || 'overview') as 'overview' | 'pipeline' | 'catalogue' | 'knowledge';
     growthUiState(a, r).subTab = sub;
     rerender();
   },
@@ -341,37 +389,57 @@ export const growthActions: Record<string, (el: HTMLElement) => void> = {
     const aud = (el.dataset.aud || 'internal') as 'internal' | 'client';
     openReportModal(a, r, clientId, cname, aud);
   },
-  'gi.regenReport': async (el) => {
+  'gi.regenReport': (el) => {
     const a = el.dataset.agency || '';
     const r = el.dataset.role || 'agency_admin';
     const clientId = el.dataset.client || '';
     const cname = el.dataset.cname || 'Client';
     const aud = (el.dataset.aud || 'internal') as 'internal' | 'client';
-    const st = growthUiState(a, r);
-    const res = await apiJson('/api/growth/report', 'POST', {
-      agencyId: a,
-      clientId,
-      role: r,
-      audience: aud,
-      action: 'generate',
-      forceRegenerate: true,
-    });
-    st.previewPdf = { filename: res.filename, base64: res.base64, meta: res.meta };
-    triggerGrowthLoadIfNeeded(a, r, '', true);
-    toast(`Generated fresh v${res.meta?.version || 1} Growth PDF.`, 'success');
-    openReportModal(a, r, clientId, cname, aud);
+    openReportModal(a, r, clientId, cname, aud, true);
   },
-  'gi.downloadLoadedPdf': () => {
-    for (const [k] of []) void k;
-    const modals = document.querySelectorAll('iframe[title="Growth Report Preview"]');
-    const frame = modals[0] as HTMLIFrameElement | undefined;
+  'gi.previewSavedReport': (el) => {
+    const a = el.dataset.agency || '';
+    const r = el.dataset.role || 'agency_admin';
+    const clientId = el.dataset.client || '';
+    const cname = el.dataset.cname || 'Client';
+    const aud = (el.dataset.aud || 'internal') as 'internal' | 'client';
+    const reportId = el.dataset.reportId || '';
+    openReportModal(a, r, clientId, cname, aud, false, reportId);
+  },
+  'gi.downloadLoadedPdf': (el) => {
+    const a = el.dataset.agency || '';
+    const r = el.dataset.role || 'agency_admin';
+    const st = a ? growthUiState(a, r) : null;
+    if (st?.previewPdf?.base64) {
+      triggerPdfDownload(st.previewPdf.filename, st.previewPdf.base64);
+      toast(`Downloaded ${st.previewPdf.filename}`, 'success');
+      return;
+    }
+    const frame = document.querySelector<HTMLIFrameElement>('iframe[title="Growth Report Preview"]');
     const src = frame?.getAttribute('src') || '';
     if (src.startsWith('data:application/pdf;base64,')) {
       const btnText = document.querySelector('[data-act="gi.downloadLoadedPdf"]')?.textContent || '';
       const fname = btnText.replace(/^Download PDF \((.*)\)$/, '$1') || 'Growth_Intelligence_Report.pdf';
       triggerPdfDownload(fname, src.split(',')[1]);
       toast(`Downloaded ${fname}`, 'success');
+      return;
     }
+    toast('Report PDF is still loading or failed to render. Click Retry Generation.', 'error');
+  },
+  'gi.resolveConflict': async (el) => {
+    const a = el.dataset.agency || '';
+    const r = el.dataset.role || 'agency_admin';
+    const conflictId = el.dataset.conflictId || '';
+    const resolution = el.dataset.resolution || 'resolved_kept_existing';
+    await apiJson('/api/knowledge-base', 'POST', {
+      agencyId: a,
+      role: r,
+      action: 'resolve_conflict',
+      conflictId,
+      resolution,
+    });
+    triggerGrowthLoadIfNeeded(a, r, '', true);
+    toast('Knowledge Base conflict status updated.', 'success');
   },
   'gi.downloadSavedReport': async (el) => {
     const a = el.dataset.agency || '';
@@ -501,7 +569,7 @@ export const growthActions: Record<string, (el: HTMLElement) => void> = {
             <div class="grid-2">
               <label class="field"><span>Parent Brand</span>
                 <select name="parentBrand">
-                  ${(['Zedofy', 'O+', 'SCRUB'] as OfferingBrand[]).map((b) => html`<option value="${b}" ${(existing?.parentBrand || defaultBrand) === b ? 'selected' : ''}>${b}</option>`)}
+                  ${(['Zedofy', 'O+', 'Reddify', 'SCRUB'] as OfferingBrand[]).map((b) => html`<option value="${b}" ${(existing?.parentBrand || defaultBrand) === b ? 'selected' : ''}>${b}</option>`)}
                 </select>
               </label>
               ${field({ label: 'Offering Name', name: 'offeringName', required: true, value: existing?.offeringName || '' })}
@@ -616,5 +684,77 @@ export const growthSubmits: Record<string, (el: HTMLElement) => void> = {
     triggerGrowthLoadIfNeeded(a, r, '', true);
     closeModal();
     toast('Service catalogue entry saved.', 'success');
+  },
+  'gi.saveKb': async (el) => {
+    const form = el.closest('form') as HTMLFormElement;
+    const v = formValues(form);
+    const a = form.dataset.agency || '';
+    const r = form.dataset.role || 'agency_admin';
+    await apiJson('/api/knowledge-base', 'POST', {
+      agencyId: a,
+      role: r,
+      action: 'save',
+      patch: {
+        corePhilosophy: v.corePhilosophy,
+        businessOverview: v.businessOverview,
+        aiInstructions: v.aiInstructions,
+        changeSummary: v.changeSummary || 'Admin updated Central Business Knowledge Base.',
+      },
+    });
+    triggerGrowthLoadIfNeeded(a, r, '', true);
+    toast('Central Business Knowledge Base saved (new version published).', 'success');
+  },
+  'gi.uploadKbDoc': async (el) => {
+    const form = el.closest('form') as HTMLFormElement;
+    const a = form.dataset.agency || '';
+    const r = form.dataset.role || 'agency_admin';
+    const fileInput = form.querySelector<HTMLInputElement>('input[name="kbFile"]');
+    const file = fileInput?.files?.[0];
+    if (!file) throw new Error('Select a PDF, DOCX, TXT, or Markdown file to index.');
+    if (file.size > 4 * 1024 * 1024) throw new Error('File must be smaller than 4 MB.');
+    const base64 = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const res = String(reader.result || '');
+        const idx = res.indexOf(',');
+        resolve(idx >= 0 ? res.slice(idx + 1) : res);
+      };
+      reader.onerror = () => reject(new Error('Could not read uploaded file.'));
+      reader.readAsDataURL(file);
+    });
+    const out = await apiJson('/api/knowledge-base/upload', 'POST', {
+      agencyId: a,
+      role: r,
+      filename: file.name,
+      fileBase64: base64,
+    });
+    triggerGrowthLoadIfNeeded(a, r, '', true);
+    const conflicts = Array.isArray(out.conflictsDetected) ? out.conflictsDetected.length : 0;
+    toast(
+      conflicts
+        ? `Indexed ${file.name}. ${conflicts} classification conflict(s) flagged for Admin review.`
+        : `Indexed ${file.name} into Central Business Knowledge Base.`,
+      conflicts ? 'info' : 'success',
+    );
+  },
+  'gi.addCaseStudy': async (el) => {
+    const form = el.closest('form') as HTMLFormElement;
+    const v = formValues(form);
+    const a = form.dataset.agency || '';
+    const r = form.dataset.role || 'agency_admin';
+    await apiJson('/api/knowledge-base', 'POST', {
+      agencyId: a,
+      role: r,
+      action: 'add_case_study',
+      caseStudy: {
+        brand: v.brand,
+        industry: v.industry,
+        title: v.title,
+        challenge: v.challenge,
+        verifiedOutcome: v.verifiedOutcome,
+      },
+    });
+    triggerGrowthLoadIfNeeded(a, r, '', true);
+    toast('Verified case study added to Knowledge Base.', 'success');
   },
 };

@@ -272,10 +272,10 @@ export function buildGrowthPdfBytes(req                  )             {
   });
 
   p1.rect(48, 444, 864, 48, { fill: DRK });
-  p1.text(`Generated: ${reportDate}   |   Report Version: v${req.reportVersion || 1}`, 66, 461, {
+  p1.text(`Generated: ${reportDate}   |   Report v${req.reportVersion || 1}   |   Analysis v${analysis.analysisVersion || 1}   |   KB v${analysis.knowledgeBaseVersion || 1}`, 66, 461, {
     size: 10,
     color: WHT,
-    maxWidth: 520,
+    maxWidth: 560,
   });
   p1.text('Evidence-Backed White Space & Expansion Strategy', 894, 461, {
     size: 10,
@@ -304,19 +304,23 @@ export function buildGrowthPdfBytes(req                  )             {
     lx += p2.badge(lbl, lx, 84, bg, fg, 95, 16) + 10;
   });
 
-  const brands                  = ['O+', 'Zedofy', 'SCRUB'];
-  const colW = 282;
+  const brands                  = ['O+', 'Reddify', 'SCRUB', 'Zedofy'];
+  const colW = 209;
+  const colGap = 12;
   brands.forEach((brand, bIdx) => {
-    const x = 44 + bIdx * (colW + 13);
+    const x = 44 + bIdx * (colW + colGap);
     p2.rect(x, 112, colW, 290, { fill: WHT, stroke: BDR, lineWidth: 0.75 });
     p2.rect(x, 112, colW, 28, { fill: BLK });
     const brandTitle =
-      brand === 'O+' ? 'O+ · Organic & Search' : brand === 'Zedofy' ? 'Zedofy · Growth Solutions' : 'SCRUB · Reputation & Trust';
-    p2.text(brandTitle, x + 10, 120, { size: 10, bold: true, color: WHT, maxWidth: colW - 20 });
+      brand === 'O+' ? 'O+ · Search & AI'
+      : brand === 'Reddify' ? 'Reddify · Community'
+      : brand === 'SCRUB' ? 'SCRUB · Reputation'
+      : 'Zedofy · Org Offerings';
+    p2.text(brandTitle, x + 8, 120, { size: 9.5, bold: true, color: WHT, maxWidth: colW - 16 });
 
     const cells                        = analysis.coverageHeatmap.filter((c) => c.parentBrand === brand);
     if (!cells.length) {
-      p2.text('No confirmed offerings configured yet.', x + 12, 156, { size: 9.5, color: GRY, maxWidth: colW - 24 });
+      p2.text('No confirmed offerings configured yet.', x + 10, 156, { size: 8.5, color: GRY, maxWidth: colW - 20 });
     } else {
       cells.slice(0, 11).forEach((cell, cIdx) => {
         const cy = 148 + cIdx * 22;
@@ -328,9 +332,9 @@ export function buildGrowthPdfBytes(req                  )             {
               : cell.status === 'untapped_opportunity'
                 ? { bg: BG_RED, fg: RED, tag: 'UNTAPPED' }
                 : { bg: BG_GRY, fg: GRY, tag: cell.status === 'needs_assessment' ? 'ASSESS' : 'N/A' };
-        p2.rect(x + 8, cy, colW - 16, 18, { fill: style.bg });
-        p2.text(cell.offeringName, x + 14, cy + 4, { size: 8.5, bold: true, color: BLK, maxWidth: colW - 84 });
-        p2.text(style.tag, x + colW - 14, cy + 4, { size: 7.5, bold: true, color: style.fg, align: 'right' });
+        p2.rect(x + 6, cy, colW - 12, 18, { fill: style.bg });
+        p2.text(cell.offeringName, x + 10, cy + 4, { size: 7.5, bold: true, color: BLK, maxWidth: colW - 64 });
+        p2.text(style.tag, x + colW - 10, cy + 4, { size: 7, bold: true, color: style.fg, align: 'right' });
       });
     }
   });
@@ -352,7 +356,7 @@ export function buildGrowthPdfBytes(req                  )             {
   const p3 = new PageCanvas();
   p3.drawSlideChrome(agencyName, analysis.clientName, 3, '02 · STRATEGIC RECOMMENDATIONS', 'Strategic Growth Opportunities', audienceTag);
 
-  const topOpps                            = analysis.opportunities.slice(0, 4);
+  const topOpps                            = analysis.opportunities.slice(0, 5);
   if (!topOpps.length) {
     p3.rect(44, 100, 872, 120, { fill: BG, stroke: BDR });
     p3.text('All applicable offerings are covered or require baseline analytics access before pitching.', 62, 145, {
@@ -362,37 +366,42 @@ export function buildGrowthPdfBytes(req                  )             {
       maxWidth: 830,
     });
   } else {
+    const rowStep = topOpps.length === 5 ? 81 : 98;
+    const rowH = topOpps.length === 5 ? 74 : 88;
     topOpps.forEach((opp, idx) => {
-      const y = 88 + idx * 98;
-      p3.rect(44, y, 872, 88, { fill: WHT, stroke: BDR, lineWidth: 0.75 });
-      p3.rect(44, y, 4, 88, { fill: opp.priority === 'High Priority' ? RED : opp.priority === 'Medium Priority' ? AMB : GRY });
+      const y = 84 + idx * rowStep;
+      p3.rect(44, y, 872, rowH, { fill: WHT, stroke: BDR, lineWidth: 0.75 });
+      p3.rect(44, y, 4, rowH, { fill: opp.priority === 'High Priority' ? RED : opp.priority === 'Medium Priority' ? AMB : GRY });
 
       const titleStr = `${idx + 1}. ${opp.opportunityName}`;
-      p3.text(titleStr, 60, y + 10, { size: 12, bold: true, color: BLK, maxWidth: 460 });
-      p3.badge(opp.parentBrand, 535, y + 8, BLK, WHT, 52, 16);
+      p3.text(titleStr, 58, y + 8, { size: 11, bold: true, color: BLK, maxWidth: 450 });
+      p3.badge(opp.parentBrand, 520, y + 6, BLK, WHT, 58, 15);
       const pBg = opp.priority === 'High Priority' ? BG_RED : opp.priority === 'Medium Priority' ? BG_AMB : BG_GRY;
       const pFg = opp.priority === 'High Priority' ? RED : opp.priority === 'Medium Priority' ? AMB : GRY;
       const pLabel =
         req.audience === 'internal' && opp.score.weightedTotal != null
           ? `${opp.priority} (${opp.score.weightedTotal}/100)`
           : opp.priority;
-      p3.badge(pLabel, 600, y + 8, pBg, pFg, 125, 16);
+      p3.badge(pLabel, 588, y + 6, pBg, pFg, 125, 15);
 
       if (req.audience === 'internal' && opp.approvedMonthlyPotentialInr != null) {
-        p3.text(`${formatInr(opp.approvedMonthlyPotentialInr)}/mo`, 902, y + 10, {
-          size: 11,
+        p3.text(`${formatInr(opp.approvedMonthlyPotentialInr)}/mo`, 902, y + 8, {
+          size: 10.5,
           bold: true,
           color: RED,
           align: 'right',
         });
       }
 
-      p3.text('Business Gap:', 60, y + 32, { size: 8.5, bold: true, color: GRY });
-      p3.text(opp.identifiedGap, 132, y + 32, { size: 9, color: BLK, maxWidth: 770 });
-      p3.text('Evidence:', 60, y + 48, { size: 8.5, bold: true, color: GRY });
-      p3.text(opp.supportingEvidence, 132, y + 48, { size: 9, color: GRY, maxWidth: 770 });
-      p3.text('Solution & Impact:', 60, y + 64, { size: 8.5, bold: true, color: RED });
-      p3.text(`${opp.recommendedService} -> ${opp.expectedBusinessImpact}`, 148, y + 64, { size: 9, bold: true, color: BLK, maxWidth: 750 });
+      const gapY = y + 26;
+      const evY = y + 40;
+      const solY = y + 54;
+      p3.text('Business Gap:', 58, gapY, { size: 8, bold: true, color: GRY });
+      p3.text(opp.identifiedGap, 130, gapY, { size: 8.5, color: BLK, maxWidth: 772 });
+      p3.text('Evidence:', 58, evY, { size: 8, bold: true, color: GRY });
+      p3.text(opp.supportingEvidence, 130, evY, { size: 8.5, color: GRY, maxWidth: 772 });
+      p3.text('Solution & Action:', 58, solY, { size: 8, bold: true, color: RED });
+      p3.text(`${opp.recommendedService} -> ${opp.recommendedNextAction}`, 142, solY, { size: 8.5, bold: true, color: BLK, maxWidth: 758 });
     });
   }
   slides.push(p3);
@@ -461,37 +470,44 @@ export function buildGrowthPdfBytes(req                  )             {
   const p5 = new PageCanvas();
   p5.drawSlideChrome(agencyName, analysis.clientName, 5, '04 · EXECUTION & ROADMAP', '90-Day Growth Roadmap & Next Steps', audienceTag);
 
+  const rm = analysis.roadmap30_60_90;
   const phases                                                                         = [
     {
-      phase: 'First 30 Days - Identify & Validate',
-      window: 'DAYS 1 - 30',
+      phase: '0-30 Days: Identify & Validate',
+      window: 'DAYS 0 - 30',
       accent: BLK,
-      items: [
-        'Validate priority evidence & technical gaps',
-        'Complete required diagnostics (GA4/GSC/Sentiment)',
-        'Align opportunities with client business objectives',
-        'Review priority 1-2 items with leadership',
-      ],
+      items: rm?.days0to30?.length
+        ? rm.days0to30
+        : [
+            'Validate priority evidence & technical gaps',
+            'Complete required diagnostics (GA4/GSC/Sentiment)',
+            'Align opportunities with client business objectives',
+            'Review priority 1-2 items with leadership',
+          ],
     },
     {
-      phase: 'Next 30 Days - Activate',
+      phase: '31-60 Days: Activate',
       window: 'DAYS 31 - 60',
       accent: RED,
-      items: [
-        'Finalize approved service scope & deliverables',
-        'Initiate execution and content kickoff workflows',
-        'Establish KPI baselines and monthly benchmarks',
-      ],
+      items: rm?.days31to60?.length
+        ? rm.days31to60
+        : [
+            'Finalize approved service scope & deliverables',
+            'Initiate execution and content kickoff workflows',
+            'Establish KPI baselines and monthly benchmarks',
+          ],
     },
     {
-      phase: 'Final 30 Days - Scale',
+      phase: '61-90 Days: Scale',
       window: 'DAYS 61 - 90',
       accent: GRN,
-      items: [
-        'Review verified delivery & performance outcomes',
-        'Assess channel impact on leads/visibility',
-        'Evaluate Phase 2 cross-brand expansion',
-      ],
+      items: rm?.days61to90?.length
+        ? rm.days61to90
+        : [
+            'Review verified delivery & performance outcomes',
+            'Assess channel impact on visibility & trust',
+            'Evaluate Phase 2 cross-brand expansion',
+          ],
     },
   ];
 
