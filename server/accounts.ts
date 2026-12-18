@@ -680,7 +680,7 @@ export function createAccountHandler(
     return pilot(id) && env.SUTRAM_TASK_ASSIGNMENT === 'enabled';
   }
 
-  const BUNDLE_CACHE_TTL_MS = 10_000;
+  const BUNDLE_CACHE_TTL_MS = 60_000;
   const INSIGHTS_CACHE_TTL_MS = 60_000;
   const workspaceBundleCache = new Map<string, { at: number; payload: Record<string, unknown> }>();
   const founderInsightsCache = new Map<string, { at: number; insights: Record<string, unknown> }>();
@@ -911,7 +911,12 @@ export function createAccountHandler(
         : privilegedFinMember && !['execution', 'content'].includes(roleLow);
 
       const scopedClientKey = authorizedClientIds.length ? authorizedClientIds.slice().sort().join(',') : 'all';
-      const cacheKey = `${agencyId}:${effectiveRole}:${allowFinance ? 'fin' : 'nofin'}:${scopedClientKey}`;
+      const cacheRoleBucket = isClientOnly
+        ? (allowFinance ? 'client_fin' : 'client_nofin')
+        : ['execution', 'content'].includes(roleLow)
+          ? roleLow
+          : allowFinance ? 'internal_fin' : 'internal_nofin';
+      const cacheKey = `${agencyId}:${cacheRoleBucket}:${scopedClientKey}`;
 
       if (!forceFresh) {
         const hit = workspaceBundleCache.get(cacheKey);
@@ -945,7 +950,7 @@ export function createAccountHandler(
           allowFinance ? userRows(`op_schedules?agency_id=eq.${aidEnc}&select=*`, user.token).catch(() => []) : Promise.resolve([]),
           allowFinance ? userRows(`op_invoices?agency_id=eq.${aidEnc}&select=*&order=due_on.asc`, user.token).catch(() => []) : Promise.resolve([]),
           allowFinance ? userRows(`op_payments?agency_id=eq.${aidEnc}&select=*&order=paid_on.desc`, user.token).catch(() => []) : Promise.resolve([]),
-          userRows(`op_work?agency_id=eq.${aidEnc}&select=*&order=due_on.asc&limit=1000`, user.token).catch(() => []),
+          userRows(`op_work?agency_id=eq.${aidEnc}&select=id,agency_id,project_id,kind,title,period_start,due_on,assignee,parent_id,file_id,state,details,created_at&order=due_on.asc&limit=500`, user.token).catch(() => []),
           allowFinance ? userRows(`op_balances?agency_id=eq.${aidEnc}&select=*&order=id.asc`, user.token).catch(() => []) : Promise.resolve([]),
           effectiveRole !== 'client'
             ? rows(`employee_directory?agency_id=eq.${aidEnc}&select=id,user_id,name,department,designation,work_email,employee_code&order=name.asc`).catch(() => [])
@@ -968,28 +973,21 @@ export function createAccountHandler(
           : projectsList;
 
         const projIds = new Set(scopedProjects.map((p: any) => String(p.id)));
-        const activeProjects = scopedProjects.filter((p: any) => p.status === 'active');
-        const rpcViews = await Promise.all(
-          activeProjects.map(async (p: any) => {
-            try {
-              const vRes = await supabase('/rest/v1/rpc/workspace_command', {
-                method: 'POST',
-                body: JSON.stringify({
-                  a: agencyId,
-                  p: p.id,
-                  cmd: 'view',
-                  d: effectiveRole === 'client' ? { client: p.client_id } : {},
-                }),
-              }, user.token);
-              if (!vRes.ok) return null;
-              const view = await jsonFrom(vRes);
-              return view && typeof view === 'object' ? { project: p, view } : null;
-            } catch {
-              return null;
-            }
-          }),
-        );
-        const views = rpcViews.filter((x): x is { project: any; view: any } => Boolean(x));
+        // Strip heavy PDF binaries and extracted KB document text so bundle stays tiny (<60KB) and instant
+        const stripWorkRow = (w: any) => {
+          if (!w || typeof w !== 'object' || !w.details || typeof w.details !== 'object') return w;
+          const d = { ...w.details };
+          if (typeof d.pdfBase64 === 'string') { d.hasPdf = true; delete d.pdfBase64; }
+          if (typeof d.fileBase64 === 'string') { d.hasFile = true; delete d.fileBase64; }
+          if (d.kb && typeof d.kb === 'object' && Array.isArray(d.kb.supportingDocuments)) {
+            d.kb = { ...d.kb, supportingDocuments: d.kb.supportingDocuments.map((sd: any) => ({ ...sd, extractedText: undefined })) };
+          }
+          if (d.pdfData && typeof d.pdfData === 'object') {
+            delete d.pdfData;
+          }
+          return { ...w, details: d };
+        };
+        const views: Array<{ project: any; view: any }> = [];
         const scopedContracts = authorizedClientIds.length
           ? contractsList.filter((c: any) => projIds.has(String(c.project_id)))
           : contractsList;
@@ -1005,9 +1003,10 @@ export function createAccountHandler(
         const scopedPayments = authorizedClientIds.length
           ? paymentsList.filter((pay: any) => projIds.has(String(pay.project_id)))
           : paymentsList;
-        const scopedWork = authorizedClientIds.length
+        const rawScopedWork = authorizedClientIds.length
           ? workList.filter((w: any) => projIds.has(String(w.project_id)))
           : workList;
+        const scopedWork = rawScopedWork.map(stripWorkRow);
 
         const paidByInvoice = new Map<string, { received: number; withheld: number }>();
         for (const p of scopedPayments) {
@@ -1505,9 +1504,14 @@ export function createAccountHandler(
         const kbRow = (Array.isArray(workRows) ? workRows : []).find(
           (w: any) => w.kind === 'sow' && w.details?.kb_kind === 'central_business_kb' && w.details?.kb,
         );
-        const knowledgeBase: CentralBusinessKnowledgeBase = kbRow?.details?.kb
+        const knowledgeBaseRaw: CentralBusinessKnowledgeBase = kbRow?.details?.kb
           ? (kbRow.details.kb as CentralBusinessKnowledgeBase)
           : createInitialBusinessKnowledgeBase(agencyId, agRows[0]?.name || 'Agency', zedofyNames);
+        // Strip bulky extractedText from UI listing payload while preserving summaries & keywords
+        const knowledgeBase: CentralBusinessKnowledgeBase = {
+          ...knowledgeBaseRaw,
+          supportingDocuments: (knowledgeBaseRaw.supportingDocuments || []).map((d) => ({ ...d, extractedText: '' })),
+        };
 
         // Load latest cached scan per client
         const scanRows = (Array.isArray(workRows) ? workRows : []).filter(

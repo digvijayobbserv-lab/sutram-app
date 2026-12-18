@@ -36,8 +36,8 @@ export interface WorkspaceBundle {
   queryMs?: number;
 }
 
-const FRONTEND_CACHE_TTL_MS = 15_000;
-const STALE_THRESHOLD_MS = 5 * 60_000;
+const FRONTEND_CACHE_TTL_MS = 90_000;
+const STALE_THRESHOLD_MS = 10 * 60_000;
 
 interface CacheEntry {
   at: number;
@@ -50,7 +50,10 @@ const activeControllers = new Map<string, AbortController>();
 const activeRefreshFlags = new Set<string>();
 
 function cacheKey(agencyId: string, role: string, clientId = ''): string {
-  return `${agencyId}:${role || 'agency_admin'}:${clientId || 'all'}`;
+  const norm = !role || ['agency_admin', 'account_manager', 'operations', 'finance', 'super_admin', 'cod', 'finance_lead', 'finance_exec'].includes(role)
+    ? 'internal_fin'
+    : role;
+  return `${agencyId}:${norm}:${clientId || 'all'}`;
 }
 
 export function invalidateClientBundle(agencyId?: string): void {
@@ -250,8 +253,15 @@ export async function fetchWorkspaceBundle(
   const key = cacheKey(agencyId, role, clientId);
   const existing = clientBundleCache.get(key);
 
-  if (!options.forceFresh && existing && Date.now() - existing.at < FRONTEND_CACHE_TTL_MS) {
-    return existing.bundle;
+  if (!options.forceFresh && existing) {
+    if (Date.now() - existing.at < FRONTEND_CACHE_TTL_MS) {
+      return existing.bundle;
+    }
+    // Stale-while-revalidate: render cached snapshot immediately and silently refresh in background
+    if (!inflightRequests.has(key) && Date.now() - existing.at < STALE_THRESHOLD_MS) {
+      void fetchWorkspaceBundle(agencyId, { ...options, forceFresh: true }).catch(() => {});
+      return existing.bundle;
+    }
   }
 
   const inflight = inflightRequests.get(key);
