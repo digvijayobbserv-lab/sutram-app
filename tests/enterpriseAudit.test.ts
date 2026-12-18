@@ -166,6 +166,9 @@ test('Workspace bundle enforces RBAC isolation, financial hiding, and fast cold 
     if (u.pathname.endsWith('/auth/v1/user')) {
       return Response.json(tokens['tok-admin']);
     }
+    if (u.pathname.includes('/rest/v1/rpc/my_workspaces')) {
+      return Response.json({ [agencyId]: { modules: ['*'], designation: 'Super Admin' } });
+    }
     if (u.pathname.includes('/rest/v1/')) {
       const tbl = u.pathname.split('/rest/v1/')[1];
       if (dataTables.has(tbl) && !u.searchParams.has('status')) dataQueryCount++;
@@ -350,6 +353,23 @@ test('Workspace bundle enforces RBAC isolation, financial hiding, and fast cold 
   assert.match(dirHtml, /View Client/);
   assert.match(dirHtml, /Manage Client Access/);
   assert.match(dirHtml, /₹1,25,000/);
+
+  // 7. POST /api/ask/sutram returns live At Risk & Needs Attention clients accurately (never "0 active clients")
+  const askRes = await handler.handle(new Request('https://example.invalid/api/ask/sutram', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer tok-admin', 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      agencyId,
+      role: 'agency_admin',
+      question: 'Which client is on risk',
+      context: { reportingPeriod: { from: '2026-12-01', to: '2026-12-31', label: 'This Month' } },
+    }),
+  }));
+  assert.equal(askRes.status, 200);
+  const askJson = await askRes.json();
+  assert.equal(askJson.ok, true);
+  assert.doesNotMatch(askJson.result.answer, /All 0 active clients/);
+  assert.match(askJson.result.answer, /Vardaan FinTech/);
 
   console.log(`[Audit Benchmark] Cold bundle: ${coldMs.toFixed(2)}ms | Warm cache: ${warmMs.toFixed(2)}ms | Server reported queryMs cold/warm: ${coldJson.queryMs}ms / ${warmJson.queryMs}ms`);
 });

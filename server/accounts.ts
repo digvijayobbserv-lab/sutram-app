@@ -1831,7 +1831,7 @@ export function createAccountHandler(
           if (String(role) !== 'client' || !UUID.test(String(clientId || ''))) {
             return getError(403, 'Workspace access denied.');
           }
-          const cu = await rows(`client_users?agency_id=eq.${agencyId}&client_id=eq.${clientId}&user_id=eq.${user.id}&select=id`);
+          const cu = await rows(`client_memberships?agency_id=eq.${agencyId}&client_id=eq.${clientId}&user_id=eq.${user.id}&status=eq.active&select=id`);
           if (!cu.length) return getError(403, 'Client workspace access denied.');
         }
         const effectiveRole = isAgencyMember ? String(role || 'agency_admin') : 'client';
@@ -1861,18 +1861,18 @@ export function createAccountHandler(
         let agencyName = 'Opositive';
         const asOfTimestamp = new Date().toISOString();
         try {
-          const [agRows, cRows, projsRes, conRes, schRes, invRes, balRes, payRes, workRes, fileRes, empRows, audRes] = await Promise.all([
-            rows(`agencies?id=eq.${agencyId}&select=name`),
-            rows(`clients?agency_id=eq.${agencyId}&status=eq.Active&select=id,name,legal_name,industry,website`),
-            supabase(`/rest/v1/op_projects?agency_id=eq.${agencyId}&select=id,client_id,name`, { method: 'GET' }, user.token),
-            supabase(`/rest/v1/op_contracts?agency_id=eq.${agencyId}&select=id,project_id,effective_on,ends_on,terms&limit=30`, { method: 'GET' }, user.token),
-            canViewFinance ? supabase(`/rest/v1/op_schedules?agency_id=eq.${agencyId}&select=id,project_id,service_on,bill_on,phase,base_minor,gst_bps,tds_bps&limit=60`, { method: 'GET' }, user.token) : Promise.resolve(null),
-            canViewFinance ? supabase(`/rest/v1/op_invoices?agency_id=eq.${agencyId}&state=neq.draft&select=id,project_id,external_no,phase,currency,base_minor,gst_minor,expected_tds_minor,gross_minor,invoice_on,due_on&limit=100`, { method: 'GET' }, user.token) : Promise.resolve(null),
-            canViewFinance ? supabase(`/rest/v1/op_invoice_balances?agency_id=eq.${agencyId}&select=invoice_id,received_minor,tds_minor,outstanding_minor&limit=100`, { method: 'GET' }, user.token) : Promise.resolve(null),
-            canViewFinance ? supabase(`/rest/v1/op_payments?agency_id=eq.${agencyId}&select=invoice_id,reference,paid_on,cash_minor,tds_minor,verified_at&limit=100`, { method: 'GET' }, user.token) : Promise.resolve(null),
-            supabase(`/rest/v1/op_work?agency_id=eq.${agencyId}&kind=in.(task,dependency)&select=id,project_id,kind,title,state,due_on,assigned_to,details&limit=300`, { method: 'GET' }, user.token),
-            supabase(`/rest/v1/op_files?agency_id=eq.${agencyId}&select=id,project_id,name,kind,created_at&limit=40`, { method: 'GET' }, user.token),
-            effectiveRole !== 'client' ? rows(`employees?agency_id=eq.${agencyId}&active=eq.true&select=user_id,full_name,role,department`).catch(() => []) : Promise.resolve([]),
+          const [agRows, cRows, projsRes, conRes, schRes, invRes, balRes, payRes, workRes, fileRes, empRawRows, audRes] = await Promise.all([
+            rows(`agencies?id=eq.${agencyId}&select=name`).catch(() => []),
+            rows(`clients?agency_id=eq.${agencyId}&status=eq.Active&select=id,name,legal_name,industry,website`).catch(() => []),
+            supabase(`/rest/v1/op_projects?agency_id=eq.${agencyId}&select=id,client_id,name,status`, { method: 'GET' }, user.token),
+            supabase(`/rest/v1/op_contracts?agency_id=eq.${agencyId}&select=id,project_id,effective_on,ends_on,terms&limit=50`, { method: 'GET' }, user.token),
+            canViewFinance ? supabase(`/rest/v1/op_schedules?agency_id=eq.${agencyId}&select=id,project_id,service_on,bill_on,phase,base_minor,gst_bps,tds_bps&limit=100`, { method: 'GET' }, user.token) : Promise.resolve(null),
+            canViewFinance ? supabase(`/rest/v1/op_invoices?agency_id=eq.${agencyId}&state=neq.draft&select=id,project_id,external_no,phase,currency,base_minor,gst_minor,expected_tds_minor,gross_minor,invoice_on,due_on&limit=150`, { method: 'GET' }, user.token) : Promise.resolve(null),
+            canViewFinance ? supabase(`/rest/v1/op_balances?agency_id=eq.${agencyId}&select=id,received_minor,withheld_minor,outstanding_minor&limit=150`, { method: 'GET' }, user.token) : Promise.resolve(null),
+            canViewFinance ? supabase(`/rest/v1/op_payments?agency_id=eq.${agencyId}&select=invoice_id,reference,paid_on,cash_minor,tds_minor,verified_at&limit=150`, { method: 'GET' }, user.token) : Promise.resolve(null),
+            supabase(`/rest/v1/op_work?agency_id=eq.${agencyId}&kind=in.(task,dependency)&select=id,project_id,kind,title,state,due_on,assignee,details&limit=1000`, { method: 'GET' }, user.token),
+            supabase(`/rest/v1/op_files?agency_id=eq.${agencyId}&select=id,project_id,object_key,category,created_at&limit=40`, { method: 'GET' }, user.token),
+            effectiveRole !== 'client' ? rows(`employee_directory?agency_id=eq.${agencyId}&select=user_id,name,designation,department`).catch(() => []) : Promise.resolve([]),
             supabase(`/rest/v1/op_audit?agency_id=eq.${agencyId}&select=action,entity,created_at,snapshot&order=created_at.desc&limit=15`, { method: 'GET' }, user.token),
           ]);
           if (agRows[0]?.name) agencyName = String(agRows[0].name);
@@ -1887,16 +1887,25 @@ export function createAccountHandler(
           liveContracts = (conRes.ok ? await conRes.json() : []).filter((x: any) => allowedProj(x.project_id));
           liveSchedules = (schRes && schRes.ok ? await schRes.json() : []).filter((x: any) => allowedProj(x.project_id));
           liveInvoices = (invRes && invRes.ok ? await invRes.json() : []).filter((x: any) => allowedProj(x.project_id));
-          liveBalances = balRes && balRes.ok ? await balRes.json() : [];
+          const rawBal = balRes && balRes.ok ? await balRes.json() : [];
+          liveBalances = (Array.isArray(rawBal) ? rawBal : []).map((b: any) => ({
+            ...b,
+            invoice_id: b.invoice_id || b.id,
+            tds_minor: b.tds_minor ?? b.withheld_minor ?? 0,
+          }));
           livePayments = payRes && payRes.ok ? await payRes.json() : [];
           liveWork = (workRes.ok ? await workRes.json() : []).filter((x: any) => allowedProj(x.project_id));
           liveFiles = (fileRes.ok ? await fileRes.json() : []).filter((x: any) => !x.project_id || allowedProj(x.project_id));
-          liveEmployees = Array.isArray(empRows) ? empRows : [];
+          liveEmployees = (Array.isArray(empRawRows) ? empRawRows : []).map((e: any) => ({
+            ...e,
+            full_name: e.full_name || e.name || 'Team Member',
+            role: e.role || e.designation || e.department || 'Team',
+          }));
           liveAudit = audRes.ok ? await audRes.json() : [];
 
           const empNameById = new Map(liveEmployees.map((e: any) => [e.user_id, `${e.full_name} (${e.role || e.department || 'Team'})`]));
           const defaultAm = liveEmployees.find((e: any) => /account/i.test(String(e.role || e.department || '')))?.full_name || 'Assigned Account Manager';
-          const todayIso = asOfTimestamp.slice(0, 10);
+          const todayIso = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
           const canonFin = canViewFinance
             ? computeCanonicalFinance({
               contracts: liveContracts,
@@ -1909,7 +1918,12 @@ export function createAccountHandler(
             : null;
           const canonDeliv = computeCanonicalDelivery(liveWork, [], todayIso);
 
-          enrichedContext.reporting_period = `${todayIso.slice(0, 7)}-01 to ${todayIso}`;
+          const activePeriod = (enrichedContext.reportingPeriod && typeof enrichedContext.reportingPeriod === 'object')
+            ? (enrichedContext.reportingPeriod as Record<string, any>)
+            : null;
+          enrichedContext.reporting_period = activePeriod?.from && activePeriod?.to
+            ? `${activePeriod.from} to ${activePeriod.to}`
+            : `${todayIso.slice(0, 7)}-01 to ${todayIso}`;
           enrichedContext.last_updated_at = asOfTimestamp;
           if (canViewFinance && canonFin) {
             enrichedContext.financial_totals_inr_before_tax = {
@@ -1925,17 +1939,19 @@ export function createAccountHandler(
               overdue_gross_inr: Math.round(canonFin.overdueMinor / 100),
               unbilled_retainer_inr: Math.round(canonFin.unbilledMinor / 100),
             };
-            const cf60 = buildCashflowForecastAndTdsChecks({
-              schedules: liveSchedules.map((s: any) => ({ ...s, project_name: (projMap.get(s.project_id) as any)?.name || '' })),
-              invoices: liveInvoices.map((i: any) => ({ ...i, project_name: (projMap.get(i.project_id) as any)?.name || '' })),
-              balances: liveBalances,
-              today: todayIso,
-            });
-            enrichedContext.cashflow_60d = {
-              days_1_to_30_inr: Math.round(cf60.forecast.days1to30.totalExpectedInflowMinor / 100),
-              days_31_to_60_inr: Math.round(cf60.forecast.days31to60.totalExpectedInflowMinor / 100),
-              discrepancies_count: cf60.discrepancies.length,
-            };
+            try {
+              const cf60 = buildCashflowForecastAndTdsChecks({
+                schedules: liveSchedules.map((s: any) => ({ ...s, project_name: (projMap.get(s.project_id) as any)?.name || '' })),
+                invoices: liveInvoices.map((i: any) => ({ ...i, project_name: (projMap.get(i.project_id) as any)?.name || '' })),
+                balances: liveBalances,
+                today: todayIso,
+              });
+              enrichedContext.cashflow_60d = {
+                days_1_to_30_inr: Math.round(cf60.forecast.days1to30.totalExpectedInflowMinor / 100),
+                days_31_to_60_inr: Math.round(cf60.forecast.days31to60.totalExpectedInflowMinor / 100),
+                discrepancies_count: cf60.discrepancies.length,
+              };
+            } catch { /* non-blocking forecast */ }
           }
           enrichedContext.delivery_totals = {
             monthly_scope: canonDeliv.committed,
@@ -1951,6 +1967,15 @@ export function createAccountHandler(
             const cPids = new Set((Array.isArray(projs) ? projs : []).filter((p: any) => p.client_id === c.id).map((p: any) => p.id));
             const cw = liveWork.filter((w: any) => cPids.has(w.project_id));
             const cd = computeCanonicalDelivery(cw, [], todayIso);
+            const effectiveHealth = cd.committed === 0
+              ? 'Insufficient Data'
+              : cd.overdue > 0 && cd.deliveryHealth.label === 'At Risk'
+                ? 'At Risk'
+                : cd.overdue > 0 || cd.deliveryHealth.label === 'Needs Attention' || cd.clientApprovals > 0
+                  ? 'Needs Attention'
+                  : cd.deliveryHealth.label === 'On Schedule'
+                    ? 'On Track'
+                    : cd.deliveryHealth.label;
             const cf = canViewFinance
               ? computeCanonicalFinance({
                 contracts: liveContracts.filter((x: any) => cPids.has(x.project_id)),
@@ -1962,7 +1987,7 @@ export function createAccountHandler(
               })
               : null;
             const teamNames = Array.from(
-              new Set(cw.map((w: any) => empNameById.get(w.assigned_to)).filter(Boolean)),
+              new Set(cw.map((w: any) => empNameById.get(w.assignee)).filter(Boolean)),
             ).slice(0, 4);
             return {
               name: c.name,
@@ -1981,7 +2006,8 @@ export function createAccountHandler(
               scope: cd.committed,
               completed: cd.verified,
               pending: Math.max(0, cd.committed - cd.verified),
-              delivery_health: cd.deliveryHealth.label,
+              overdue_tasks: cd.overdue,
+              delivery_health: effectiveHealth,
               delivery_pct: cd.deliveryHealth.pct,
             };
           });
@@ -1995,8 +2021,8 @@ export function createAccountHandler(
           }));
           enrichedContext.stored_documents = liveFiles.slice(0, 20).map((f: any) => ({
             client: liveClients.find((cl: any) => cl.id === (projMap.get(f.project_id) as any)?.client_id)?.name || 'Agency',
-            name: f.name,
-            kind: f.kind,
+            name: f.object_key || f.name || 'Document',
+            kind: f.category || f.kind || 'file',
             created_at: f.created_at,
           }));
           const bMap = new Map((Array.isArray(liveBalances) ? liveBalances : []).map((b: any) => [b.invoice_id, b]));
@@ -2064,7 +2090,7 @@ export function createAccountHandler(
               kind: w.kind,
               stage,
               due_on: w.due_on,
-              assigned_to: w.assigned_to || undefined,
+              assigned_to: w.assignee || undefined,
               score: w.details?.ai_quality?.overall_score ?? w.details?.qc_score,
               ...(w.details?.next_team ? { next_team: w.details.next_team } : {}),
             };
@@ -2119,8 +2145,8 @@ export function createAccountHandler(
             at: a.created_at,
             summary: a.snapshot?.title || a.snapshot?.external_no || a.snapshot?.state || a.entity,
           }));
-        } catch {
-          // Keep existing context if lean query fails
+        } catch (ctxErr) {
+          console.error('[ask/sutram context error]', ctxErr instanceof Error ? ctxErr.message : ctxErr);
         }
 
         const result = await runAskSutram({
@@ -2256,7 +2282,8 @@ export function createAccountHandler(
         const { agencyId, clientName = 'New Client', websiteUrl = '', sowText = '' } = body as Record<string, any>;
         if (!UUID.test(String(agencyId || ''))) return getError(400, 'Choose a valid agency.');
         if (!await approved(user, String(agencyId)) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
-        const empRows = await rows(`employees?agency_id=eq.${agencyId}&active=eq.true&select=user_id,full_name,role,department`);
+        const empRaw = await rows(`employee_directory?agency_id=eq.${agencyId}&select=user_id,name,designation,department`).catch(() => []);
+        const empRows = empRaw.map((e: any) => ({ ...e, full_name: e.name, role: e.designation || e.department }));
         const out = await autoOnboardWebsiteAndSow({
           agencyId: String(agencyId),
           userId: user.id,
@@ -2287,7 +2314,7 @@ export function createAccountHandler(
         const canAccess = await approved(user, String(agencyId)) || await isPlatformOwner(user.id);
         if (!canAccess) {
           // Also check direct client portal membership
-          const cu = await rows(`client_users?agency_id=eq.${agencyId}&client_id=eq.${clientId}&user_id=eq.${user.id}&select=id`);
+          const cu = await rows(`client_memberships?agency_id=eq.${agencyId}&client_id=eq.${clientId}&user_id=eq.${user.id}&status=eq.active&select=id`);
           if (!cu.length) return getError(403, 'Client workspace access denied.');
         }
         const allClientRows = await rows(`clients?agency_id=eq.${agencyId}&status=eq.Active&select=id,name`);
@@ -2441,7 +2468,7 @@ export function createAccountHandler(
         const [clientRows, projRes, empRows] = await Promise.all([
           rows(`clients?id=eq.${clientId}&agency_id=eq.${agencyId}&select=id,name`),
           supabase(`/rest/v1/op_projects?agency_id=eq.${agencyId}&client_id=eq.${clientId}&status=eq.active&select=id,name`, { method: 'GET' }, user.token),
-          rows(`employees?agency_id=eq.${agencyId}&active=eq.true&select=user_id,full_name,role`),
+          rows(`employee_directory?agency_id=eq.${agencyId}&select=user_id,name,designation,department`).then((list) => list.map((e: any) => ({ ...e, full_name: e.name, role: e.designation || e.department }))).catch(() => []),
         ]);
         if (!clientRows.length) return getError(404, 'Client not found.');
         const projects = projRes.ok ? await projRes.json() : [];

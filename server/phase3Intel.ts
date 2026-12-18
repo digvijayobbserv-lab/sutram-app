@@ -904,14 +904,23 @@ function deterministicAskSutramFallback(
   }
 
   // Client Health & Churn Radar
-  if (/at risk|risk|attention|churn|health/.test(ql)) {
-    const risky = clients.filter((c) => /risk|attention/i.test(String(c.delivery_health || '')) || (canViewFinance && c.overdue_net_inr > 0));
+  if (/at risk|on risk|risk|attention|churn|health/.test(ql)) {
+    const risky = clients
+      .filter((c) => /risk|attention/i.test(String(c.delivery_health || '')) || Number(c.overdue_tasks || 0) > 0 || (canViewFinance && Number(c.overdue_net_inr || 0) > 0))
+      .sort((a, b) => {
+        const ra = /at risk/i.test(String(a.delivery_health || '')) ? 2 : /attention/i.test(String(a.delivery_health || '')) ? 1 : 0;
+        const rb = /at risk/i.test(String(b.delivery_health || '')) ? 2 : /attention/i.test(String(b.delivery_health || '')) ? 1 : 0;
+        if (rb !== ra) return rb - ra;
+        return Number(b.overdue_tasks || 0) - Number(a.overdue_tasks || 0);
+      });
+    const atRiskNames = risky.filter((c) => /at risk/i.test(String(c.delivery_health || ''))).map((c) => c.name);
+    const attentionNames = risky.filter((c) => !/at risk/i.test(String(c.delivery_health || ''))).map((c) => c.name);
     return {
       answer: risky.length
-        ? `${risky.length} client(s) require attention or are at risk (Period ${period}) due to expected-to-date delivery pacing${canViewFinance ? ' or overdue receivables' : ''}.`
+        ? `${risky.length} client(s) out of ${clients.length} require attention or are at risk (Period ${period}): ${atRiskNames.length ? `${atRiskNames.join(', ')} At Risk` : ''}${atRiskNames.length && attentionNames.length ? '; ' : ''}${attentionNames.length ? `${attentionNames.join(', ')} Needs Attention` : ''}.`
         : `All ${clients.length} active clients are currently On Track (Period ${period}).`,
       highlights: (risky.length ? risky : clients).map(
-        (c) => `${c.name}: ${c.delivery_health} (${c.completed}/${c.scope} completed${canViewFinance && c.overdue_net_inr > 0 ? `, ${fmt(c.overdue_net_inr)} overdue` : ''})`,
+        (c) => `${c.name}: ${c.delivery_health} (${c.completed}/${c.scope} completed${Number(c.overdue_tasks || 0) > 0 ? `, ${c.overdue_tasks} overdue` : ''}${canViewFinance && c.overdue_net_inr > 0 ? `, ${fmt(c.overdue_net_inr)} overdue` : ''})`,
       ),
       followUps: risky[0] ? [`Show pending deliverables for ${risky[0].name}.`, `Who is managing ${risky[0].name}?`] : [],
     };
