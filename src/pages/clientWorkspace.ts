@@ -48,10 +48,10 @@ const fmtMoney = (currency: string | undefined, minor: unknown) => {
 const healthOf = (expected: number, verified: number) => {
   if (!expected) return { label: 'Not Yet Due', tone: 'gray', score: null as number | null };
   const s = Math.round((verified / expected) * 100);
-  if (s >= 100) return { label: 'Target Achieved', tone: 'green', score: s };
+  if (s >= 100) return { label: 'On Schedule', tone: 'green', score: s };
   if (s >= 80) return { label: 'On Track', tone: 'green', score: s };
   if (s >= 50) return { label: 'Needs Attention', tone: 'amber', score: s };
-  return { label: 'Critical Risk', tone: 'red', score: s };
+  return { label: 'At Risk', tone: 'red', score: s };
 };
 
 async function loadClientWorkspace(agencyId: string, clientId: string, userId: string) {

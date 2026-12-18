@@ -1,17 +1,24 @@
 import {compareDelivery,money} from './operationalAnswers.ts';
+import {computeCanonicalDelivery,resolvePurchasedServices} from './canonicalMetrics.ts';
 
 type Row=Record<string,any>;
 
 export function summarize(projects:Row[],from:string,to:string,today:string){
- const active=projects.filter(p=>p.status==='active'),views=active.map(p=>p.view);
- const work=views.flatMap(v=>v.work||[]).filter(t=>t.kind==='task'&&!['approved','cancelled'].includes(t.state));
+ const active=projects.filter(p=>p.status==='active'),views=active.map(p=>p.view).filter(Boolean);
+ const allWork=views.flatMap(v=>v.work||[]);
+ const work=allWork.filter(t=>t.kind==='task'&&!['approved','cancelled'].includes(t.state));
  const tasks=work.filter(t=>!t.due||t.due>=from&&t.due<=to);
  const delivery=views.flatMap(v=>v.delivery||[]);
- const [period]=compareDelivery(delivery,from,to);
+ const canonical=computeCanonicalDelivery(allWork,delivery,today);
+ const [rawPeriod]=compareDelivery(delivery,from,to);
+ const period = rawPeriod.contracted > 0
+   ? rawPeriod
+   : { from, to, contracted: canonical.expectedToDate, verified: canonical.verifiedToDate, completed: canonical.verified };
  const late=tasks.filter(t=>t.due&&t.due<today);
  const approvals=delivery.filter(d=>d.verified&&!d.accepted);
+ const pendingApprovalsCount = Math.max(approvals.length, canonical.clientApprovals);
  const pipeline=views.flatMap(v=>v.pipeline||[]).filter(g=>!['won','lost'].includes(g.state));
- const services=[...new Set(views.flatMap(v=>v.purchased||[]))];
+ const services=resolvePurchasedServices(active,[],views.flatMap(v=>v.purchased||[]));
  const finance=views.filter(v=>v.finance);
  const totals:string[][]=[];
  for(const currency of new Set(finance.map(v=>v.currency))){
@@ -21,5 +28,5 @@ export function summarize(projects:Row[],from:string,to:string,today:string){
    const sum=(rows:Row[],field:string)=>rows.some(v=>v[field]==null)?'Unavailable':money(currency,rows.reduce((n,v)=>n+Number(v[field]),0));
    totals.push(['Confirmed fee',sum(list,'fee')],['Scheduled revenue',sum(list,'expected')],['Invoiced',sum(inPeriod,'gross_minor')],['Collected on these invoices',sum(inPeriod,'collected')],['Outstanding · all invoices',sum(issued,'balance')]);
  }
- return {active,tasks,late,period,approvals,pipeline,services,totals};
+ return {active,tasks,late,period,approvals,pendingApprovalsCount,canonical,pipeline,services,totals};
 }

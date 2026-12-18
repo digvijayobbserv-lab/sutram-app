@@ -5,6 +5,13 @@ import { operationalRepository } from '../data/operations.ts';
 import { accountApi } from '../data/authClient.ts';
 import { viewState, rerender } from '../app/core.ts';
 import { buildFounderPdfBytes, downloadFounderPdf, classifyClientHealth, classifyDeliveryHealth, type FounderPdfData } from '../core/founderPdf.ts';
+import {
+  resolveContractRetainerMinor,
+  resolvePurchasedServices,
+  computeCanonicalDelivery,
+  computeCanonicalFinance,
+  computeCanonicalClientHealth,
+} from '../core/canonicalMetrics.ts';
 export { classifyClientHealth, classifyDeliveryHealth };
 import type { Collection, OperationRow } from '../core/operations.ts';
 
@@ -131,79 +138,60 @@ export function foundersReportPage(opts: {
   const clientRows = scopedClients.map((c) => {
     const cProjs = projects.filter((p) => p.client_id === c.id);
     const pids = new Set(cProjs.map((p) => p.id));
-    const ctr = contracts.find((ct) => pids.has(ct.project_id) && (!ct.effective_on || String(ct.effective_on).slice(0, 10) <= asOf));
-    const retainer = Number(ctr?.terms?.retainer_minor || 0);
-    const service = String(ctr?.terms?.service || cProjs[0]?.name || 'Retainer');
-
+    const cContracts = contracts.filter((ct) => pids.has(ct.project_id) && (!ct.effective_on || String(ct.effective_on).slice(0, 10) <= asOf));
     const cScheds = schedules.filter((s) => pids.has(s.project_id) && (!s.service_on || String(s.service_on).slice(0, 10) <= asOf));
-    const expectedBilling = cScheds.reduce((a, s) => a + Number(s.base_minor || 0), 0) || retainer;
-
     const cInvoices = invoices.filter((i) => pids.has(i.project_id) && i.state !== 'draft' && (!i.invoice_on || String(i.invoice_on).slice(0, 10) <= asOf));
-    const invoiced = cInvoices.reduce((a, i) => a + Number(i.base_minor || 0), 0);
     const invIds = new Set(cInvoices.map((i) => i.id));
     const cPayments = payments.filter((p) => invIds.has(p.invoice_id) && (!p.paid_on || String(p.paid_on).slice(0, 10) <= asOf));
-    const collected = cPayments.reduce((a, p) => a + Number(p.cash_minor || 0) + Number(p.tds_minor || 0), 0);
-    const outstanding = Math.max(0, invoiced - collected);
-    const overdue = cInvoices
-      .filter((i) => i.due_on && String(i.due_on).slice(0, 10) < asOf)
-      .reduce((a, i) => {
-        const iPaid = cPayments.filter((p) => p.invoice_id === i.id).reduce((s, p) => s + Number(p.cash_minor || 0) + Number(p.tds_minor || 0), 0);
-        return a + Math.max(0, Number(i.base_minor || 0) - iPaid);
-      }, 0);
-    const unbilled = Math.max(0, expectedBilling - invoiced);
 
-    const cTasks = tasks.filter((t) => pids.has(t.project_id) && (!t.due_on || String(t.due_on).slice(0, 10) <= asOf));
-    const verifiedCount = cTasks.filter((t) => t.state === 'approved').length;
-    const expectedCount = cTasks.length;
-    const deliv = classifyDeliveryHealth(verifiedCount, expectedCount);
+    const fin = computeCanonicalFinance({
+      contracts: cContracts,
+      schedules: cScheds,
+      invoices: cInvoices,
+      payments: cPayments,
+      today: asOf,
+    });
+    const retainer = fin.mrrMinor || cContracts.reduce((a, ct) => a + resolveContractRetainerMinor(ct, cScheds), 0);
+    const service = resolvePurchasedServices(cProjs, cContracts).join(' + ') || 'Retainer';
 
-    // Multidimensional Health Score (separate from Delivery Health)
-    let healthScore: number | null = null;
-    let reason = 'Progressing within agreed expectations';
+    const cWork = tasks.filter((t) => pids.has(t.project_id));
+    const delivMetrics = computeCanonicalDelivery(cWork, [], asOf);
+    const deliv = delivMetrics.deliveryHealth;
+
+    const healthCalc = computeCanonicalClientHealth({
+      delivery: delivMetrics,
+      retainerMinor: retainer,
+      overdueMinor: fin.overdueMinor,
+      invoicedGrossMinor: fin.invoicedGrossMinor,
+      weights: state.weights,
+    });
+    const healthScore = healthCalc.score;
+    const overall = classifyClientHealth(healthScore);
+    let reason = healthCalc.drivers[0] || 'Progressing within agreed expectations';
     let nextAction = 'Maintain monthly delivery cadence';
-
-    if (!cTasks.length && retainer === 0) {
-      healthScore = null;
-      reason = 'Insufficient delivery and commercial records';
-      nextAction = 'Complete scope and schedule configuration';
-    } else {
-      const delScore = deliv.pct !== null ? Math.min(100, deliv.pct) : 75;
-      const commScore = overdue > 0 ? 45 : unbilled > 0 ? 60 : 95;
-      const perfScore = unbilled > 0 && overdue === 0 ? 40 : overdue > 0 ? 68 : 88;
-      const engScore = overdue > 0 ? 72 : unbilled > 0 ? 45 : 90;
-      const depScore = unbilled > 0 ? 40 : overdue > 0 ? 65 : 90;
-      healthScore = Math.round(
-        (delScore * state.weights.delivery +
-          perfScore * state.weights.performance +
-          engScore * state.weights.engagement +
-          commScore * state.weights.commercial +
-          depScore * state.weights.dependencies) / wSum,
-      );
-      if (healthScore < 50) {
-        reason = 'Unbilled commitment + delayed deliverables & dependencies';
-        nextAction = 'Immediate leadership recovery & billing review';
-      } else if (healthScore < 65) {
-        reason = 'Material delivery deviation requiring structured recovery';
-        nextAction = 'Assign Service Lead recovery plan';
-      } else if (healthScore < 80) {
-        reason = overdue > 0 ? `Overdue receivable (${fmtInr(overdue)}) & pending approvals` : 'Early warning signs on delivery pace';
-        nextAction = overdue > 0 ? 'Finance + AM collection follow-up' : 'Resolve pending client approvals';
-      }
+    if (healthCalc.label === 'At Risk') {
+      reason = healthCalc.drivers.join(' · ') || 'Material delivery or billing risk';
+      nextAction = 'Immediate leadership recovery & billing review';
+    } else if (healthCalc.label === 'Off Track') {
+      reason = healthCalc.drivers.join(' · ') || 'Material delivery deviation requiring structured recovery';
+      nextAction = 'Assign Service Lead recovery plan';
+    } else if (healthCalc.label === 'Needs Attention') {
+      reason = fin.overdueMinor > 0 ? `Overdue receivable (${fmtInr(fin.overdueMinor)}) & pending approvals` : healthCalc.drivers.join(' · ');
+      nextAction = fin.overdueMinor > 0 ? 'Finance + AM collection follow-up' : 'Resolve pending client approvals';
     }
 
-    const overall = classifyClientHealth(healthScore);
     return {
       c,
       name: c.name,
       service,
       am: empName(c.account_manager_id),
       retainer,
-      expectedBilling,
-      invoiced,
-      collected,
-      outstanding,
-      overdue,
-      unbilled,
+      expectedBilling: fin.expectedBillingMinor,
+      invoiced: fin.invoicedGrossMinor,
+      collected: fin.collectedTotalMinor,
+      outstanding: fin.outstandingMinor,
+      overdue: fin.overdueMinor,
+      unbilled: fin.unbilledMinor,
       deliveryPct: deliv.pct,
       deliveryLabel: deliv.label,
       deliveryTone: deliv.tone,

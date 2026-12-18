@@ -8,6 +8,7 @@ import { viewState, rerender } from '../app/core.ts';
 import { askWorkspace } from '../core/operationalAnswers.ts';
 import { renderWorkspaceAskSutram } from '../components/askSutramHelper.ts';
 import { pulseCsv } from '../core/pulse.ts';
+import { computeCanonicalFinance } from '../core/canonicalMetrics.ts';
 
 type Row = Record<string, any>;
 
@@ -98,7 +99,7 @@ export function financeWorkspacePage(opts: {
   if (res.status === 'loading' || !res.data) {
     return {
       title: `${agencyName} · Finance Workspace`,
-      page: html`<div class="page">${card('Finance Workspace', res.error ? alertBox('error', 'Unable to load authorized ledger records.') : html`<p class="muted" role="status">Loading financial command centre…</p>`)}</div>`,
+      page: html`<div class="page">${card('Finance Workspace', res.error ? html`${alertBox('error', 'Unable to load authorized ledger records.')}<div style="margin-top:10px"><button class="btn btn-sm btn-primary" data-act="acct.refresh" data-prefix="${key}">Retry Loading Ledger</button></div>` : html`<p class="muted" role="status">Loading financial command centre…</p>`)}</div>`,
     };
   }
 
@@ -124,12 +125,19 @@ export function financeWorkspacePage(opts: {
 
   const issuedInvoices = invoices.filter((i) => i.state === 'historical' || i.state === 'issued');
   const draftInvoices = invoices.filter((i) => i.state === 'draft');
-  const totalInvoiced = sumBig(balances, 'gross_minor');
-  const totalCollected = sumBig(balances, 'received_minor');
-  const totalTds = sumBig(balances, 'withheld_minor');
-  const totalOutstanding = sumBig(balances, 'outstanding_minor');
-  const mrr = scopedViews.reduce((acc, x) => acc + (toBigInt(x.view.fee) ?? 0n), 0n);
-  const scheduledTotal = sumBig(schedules, 'base_minor');
+  const canonFin = computeCanonicalFinance({
+    schedules,
+    invoices,
+    balances,
+    viewFees: scopedViews.map((x) => Number(x.view.fee || 0)).filter((n) => n > 0),
+    today,
+  });
+  const totalInvoiced = BigInt(canonFin.invoicedGrossMinor);
+  const totalCollected = BigInt(canonFin.collectedCashMinor);
+  const totalTds = BigInt(canonFin.collectedTdsMinor);
+  const totalOutstanding = BigInt(canonFin.outstandingMinor);
+  const mrr = BigInt(canonFin.mrrMinor);
+  const scheduledTotal = BigInt(canonFin.expectedBillingMinor);
 
   const daysOverdue = (due?: string) => {
     if (!due || due >= today) return 0;

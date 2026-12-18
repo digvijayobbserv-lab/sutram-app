@@ -2,6 +2,7 @@ import { html } from '../ui/html.ts';
 import type { Raw } from '../ui/html.ts';
 import { card, empty, badge, progress, alertBox } from '../ui/components.ts';
 import { operationalRepository } from '../data/operations.ts';
+import { computeCanonicalDelivery, isTaskVerified } from '../core/canonicalMetrics.ts';
 import { accountApi } from '../data/authClient.ts';
 import { viewState, rerender } from '../app/core.ts';
 import { askWorkspace } from '../core/operationalAnswers.ts';
@@ -73,10 +74,11 @@ async function loadExecutionWorkspace(agencyId: string, role: string) {
     ).catch(() => []),
     new Promise<Row[]>((resolve) => setTimeout(() => resolve([]), 1300)),
   ]);
-  const [projects, clientsRes, tasks, evidence, qaDecisions, reports, views] = await Promise.all([
+  const [projects, clientsRes, tasks, dependencies, evidence, qaDecisions, reports, views] = await Promise.all([
     projectsPromise,
     accountApi<{ clients: Row[] }>(`/clients?agencyId=${agencyId}`).catch(() => ({ clients: [] })),
     read('work', 'task', !review).catch(() => []),
+    read('work', 'dependency', false).catch(() => []),
     read('work', 'evidence', false).catch(() => []),
     read('work', 'qa', false).catch(() => []),
     read('work', 'report', false).catch(() => []),
@@ -85,7 +87,7 @@ async function loadExecutionWorkspace(agencyId: string, role: string) {
   const activeProjects = projects.filter((x) => x.status === 'active');
   const assignedClientIds = new Set(activeProjects.map((p) => p.client_id).filter(Boolean));
   const clients = (clientsRes.clients || []).filter((c) => !['Archived', 'Inactive'].includes(String(c.status || '')) && assignedClientIds.has(c.id));
-  return { projects: activeProjects, clients, views, tasks, evidence, qaDecisions, reports };
+  return { projects: activeProjects, clients, views, tasks, dependencies, evidence, qaDecisions, reports };
 }
 
 export function executionWorkspacePage(opts: {
@@ -115,7 +117,7 @@ export function executionWorkspacePage(opts: {
     };
   }
 
-  const { projects, clients, views, tasks, evidence, qaDecisions, reports } = res.data as Awaited<ReturnType<typeof loadExecutionWorkspace>>;
+  const { projects, clients, views, tasks, dependencies = [], evidence, qaDecisions, reports } = res.data as Awaited<ReturnType<typeof loadExecutionWorkspace>>;
   const selectedClient = clients.find((c) => c.id === state.clientId);
   const scopedProjects = selectedClient ? projects.filter((p) => p.client_id === selectedClient.id) : projects;
   const scopedPids = new Set(scopedProjects.map((p) => p.id));
@@ -133,16 +135,19 @@ export function executionWorkspacePage(opts: {
   const projectOf = (pid: string) => projects.find((x) => x.id === pid)?.name || 'Project';
 
   const allDelivery: Row[] = scopedViews.flatMap((x) => (x.view.delivery || []).map((d: Row) => ({ ...d, projectName: x.project.name, projectId: x.project.id, clientName: clientOf(x.project.id) })));
-  const allDeps: Row[] = scopedViews.flatMap((x) => (x.view.work || []).filter((w: Row) => w.kind === 'dependency').map((d: Row) => ({ ...d, projectName: x.project.name, projectId: x.project.id, clientName: clientOf(x.project.id) })));
+  const depsFromWork = dependencies.filter((d) => scopedPids.has(d.project_id) && !isTaskVerified(d)).map((d) => ({ ...d, projectName: projectOf(d.project_id), projectId: d.project_id, clientName: clientOf(d.project_id) }));
+  const depsFromViews = scopedViews.flatMap((x) => (x.view.work || []).filter((w: Row) => w.kind === 'dependency' && !isTaskVerified(w)).map((d: Row) => ({ ...d, projectName: x.project.name, projectId: x.project.id, clientName: clientOf(x.project.id) })));
+  const allDeps: Row[] = depsFromWork.length ? depsFromWork : depsFromViews;
 
+  const canonExec = computeCanonicalDelivery(visibleTasks, allDelivery, today);
   const dueToday = visibleTasks.filter((t) => t.due_on === today && t.state !== 'approved');
   const overdueTasks = visibleTasks.filter((t) => t.due_on && t.due_on < today && t.state !== 'approved');
   const inProgress = visibleTasks.filter((t) => t.state === 'open');
   const inReview = visibleTasks.filter((t) => t.state === 'complete');
   const revisions = visibleTasks.filter((t) => t.state === 'rework');
   const verifiedTasks = visibleTasks.filter((t) => t.state === 'approved');
-  const dueToDate = allDelivery.filter((d) => !d.due || d.due <= today).reduce((s, d) => s + Number(d.quantity || 1), 0);
-  const verifiedToDate = allDelivery.filter((d) => d.verified && (!d.due || d.due <= today)).reduce((s, d) => s + Number(d.quantity || 1), 0);
+  const dueToDate = canonExec.expectedToDate;
+  const verifiedToDate = canonExec.verifiedToDate;
   const dh = deliveryHealth(dueToDate, verifiedToDate);
   const firstPassPct = verifiedTasks.length + revisions.length ? Math.round((verifiedTasks.length / (verifiedTasks.length + revisions.length)) * 100) : 100;
 

@@ -53,12 +53,13 @@ BEGIN
     ('30000000-0000-4000-8000-000000000004', v_agency, 'Zestora Foods', 'Zestora Consumer Foods Pvt Ltd', 'https://zestorafoods.in', 'FMCG & D2C Foods', 'India', 'Active'),
     ('30000000-0000-4000-8000-000000000005', v_agency, 'Nirmaan Infra', 'Nirmaan Infrastructure & Materials Ltd', 'https://nirmaaninfra.in', 'Infrastructure & B2B', 'India', 'Active');
 
-  -- 4. Seed Service Projects
+  -- 4. Seed Service Projects (including multi-service Aranya Wellness: Reddit + GEO/AEO)
   INSERT INTO public.op_projects (id, agency_id, client_id, name, status, slot)
   VALUES
     ('40000000-0000-4000-8000-000000000001', v_agency, '30000000-0000-4000-8000-000000000001', 'Reddit Marketing (Tier 1)', 'active', 1),
     ('40000000-0000-4000-8000-000000000002', v_agency, '30000000-0000-4000-8000-000000000002', 'Reddit Marketing (Tier 2)', 'active', 1),
     ('40000000-0000-4000-8000-000000000003', v_agency, '30000000-0000-4000-8000-000000000003', 'Reddit Marketing (Tier 3)', 'active', 1),
+    ('40000000-0000-4000-8000-000000000006', v_agency, '30000000-0000-4000-8000-000000000003', 'GEO / AEO Optimization', 'active', 2),
     ('40000000-0000-4000-8000-000000000004', v_agency, '30000000-0000-4000-8000-000000000004', 'SEO Retainer', 'active', 1),
     ('40000000-0000-4000-8000-000000000005', v_agency, '30000000-0000-4000-8000-000000000005', 'SEO + Content Strategy', 'active', 1);
 
@@ -74,15 +75,15 @@ BEGIN
   INSERT INTO public.op_contracts (id, agency_id, project_id, file_id, effective_on, ends_on, terms)
   VALUES
     ('60000000-0000-4000-8000-000000000001', v_agency, '40000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-000000000001', '2026-09-01', '2027-08-31',
-      '{"title":"Kaveri Mobility - Reddit Tier 1 SOW","tenure_months":4,"monthly_retainer_inr":120000,"scope":"2 Reddit Threads + 10 Reddit Comments per month","summary":"4-month tenure (Sep-Dec 2026). Organic EV community engagement across r/CarsIndia and r/IndianEVs. Excludes SEO."}'::jsonb),
+      '{"classification":"sample","service":"Reddit Marketing (Tier 1)","retainer_minor":12000000,"title":"Kaveri Mobility - Reddit Tier 1 SOW","tenure_months":4,"monthly_retainer_inr":120000,"scope":"2 Reddit Threads + 10 Reddit Comments per month","summary":"4-month tenure (Sep-Dec 2026). Organic EV community engagement across r/CarsIndia and r/IndianEVs. Excludes SEO."}'::jsonb),
     ('60000000-0000-4000-8000-000000000002', v_agency, '40000000-0000-4000-8000-000000000002', '50000000-0000-4000-8000-000000000002', '2026-10-01', '2027-09-30',
-      '{"title":"Vardaan FinTech - Reddit Tier 2 SOW","tenure_months":3,"monthly_retainer_inr":180000,"scope":"5 Reddit Threads + 25 Reddit Comments per month","summary":"3-month tenure (Oct-Dec 2026). Personal finance education across r/IndiaInvestments and r/CreditCardsIndia. Excludes Blog/Content Strategy."}'::jsonb),
+      '{"classification":"sample","service":"Reddit Marketing (Tier 2)","retainer_minor":18000000,"title":"Vardaan FinTech - Reddit Tier 2 SOW","tenure_months":3,"monthly_retainer_inr":180000,"scope":"5 Reddit Threads + 25 Reddit Comments per month","summary":"3-month tenure (Oct-Dec 2026). Personal finance education across r/IndiaInvestments and r/CreditCardsIndia. Excludes Blog/Content Strategy."}'::jsonb),
     ('60000000-0000-4000-8000-000000000003', v_agency, '40000000-0000-4000-8000-000000000003', '50000000-0000-4000-8000-000000000003', '2026-11-01', '2027-10-31',
-      '{"title":"Aranya Wellness - Reddit Tier 3 SOW","tenure_months":2,"monthly_retainer_inr":260000,"scope":"10 Reddit Threads + 50 Reddit Comments per month","summary":"2-month tenure (Nov-Dec 2026). High-volume Ayurvedic & skincare community threads across r/IndianSkincareAddicts."}'::jsonb),
+      '{"classification":"sample","service":"Reddit Marketing (Tier 3) + GEO/AEO","retainer_minor":26000000,"title":"Aranya Wellness - Reddit Tier 3 + GEO/AEO SOW","tenure_months":2,"monthly_retainer_inr":260000,"scope":"10 Reddit Threads + 50 Reddit Comments + 4 AI Answer Assets per month","summary":"2-month tenure (Nov-Dec 2026). Multi-service Ayurvedic community threads across r/IndianSkincareAddicts plus GEO/AEO optimization."}'::jsonb),
     ('60000000-0000-4000-8000-000000000004', v_agency, '40000000-0000-4000-8000-000000000004', '50000000-0000-4000-8000-000000000004', '2026-10-01', '2027-09-30',
-      '{"title":"Zestora Foods - SEO Retainer SOW","tenure_months":3,"monthly_retainer_inr":175000,"scope":"6 SEO Articles + 10 On-Page Optimizations per month","summary":"3-month tenure (Oct-Dec 2026). Technical & organic search growth for D2C snacks. Excludes Reddit & Community Marketing."}'::jsonb),
+      '{"classification":"sample","service":"SEO Retainer","retainer_minor":17500000,"title":"Zestora Foods - SEO Retainer SOW","tenure_months":3,"monthly_retainer_inr":175000,"scope":"6 SEO Articles + 10 On-Page Optimizations per month","summary":"3-month tenure (Oct-Dec 2026). Technical & organic search growth for D2C snacks. Excludes Reddit & Community Marketing."}'::jsonb),
     ('60000000-0000-4000-8000-000000000005', v_agency, '40000000-0000-4000-8000-000000000005', '50000000-0000-4000-8000-000000000005', '2026-11-01', '2027-10-31',
-      '{"title":"Nirmaan Infra - SEO + Content SOW","tenure_months":2,"monthly_retainer_inr":240000,"scope":"4 SEO Articles + 8 Technical SEO Fixes per month","summary":"2-month tenure (Nov-Dec 2026). B2B construction procurement SEO. Excludes Reddit & Full Blog Strategy."}'::jsonb);
+      '{"classification":"sample","service":"SEO + Content Strategy","retainer_minor":24000000,"title":"Nirmaan Infra - SEO + Content SOW","tenure_months":2,"monthly_retainer_inr":240000,"scope":"4 SEO Articles + 8 Technical SEO Fixes per month","summary":"2-month tenure (Nov-Dec 2026). B2B construction procurement SEO. Excludes Reddit & Full Blog Strategy."}'::jsonb);
 
   -- 6. Seed Schedules & Invoices (Pending & Overdue for Finance + AskSutram PDF)
   INSERT INTO public.op_schedules (id, agency_id, project_id, contract_id, service_on, bill_on, phase, installment, base_minor, gst_bps, tds_bps, credit_days, currency)
@@ -138,9 +139,11 @@ BEGIN
     ('90000000-0000-4000-8000-000000000005', v_agency, '40000000-0000-4000-8000-000000000002', 'task', 'Reddit Thread: Tax-saving ELSS vs NPS comparison for FY 2026-27', '2026-12-01', '2026-12-14', 'approved',
       '{"service":"Reddit Marketing (Tier 2)","deliverable_type":"Reddit Thread","workflow_stage":"Released to Client","qc_score":91,"ai_approved_internal":true}'::jsonb, v_actor),
 
-    -- Aranya Wellness (1 Awaiting Client Approval + 1 Released to Client)
+    -- Aranya Wellness (Multi-Service: Reddit Tier 3 + GEO/AEO)
     ('90000000-0000-4000-8000-000000000011', v_agency, '40000000-0000-4000-8000-000000000003', 'task', 'Reddit Thread: Winter barrier-repair routine for sensitive Indian skin types', '2026-12-01', '2026-12-21', 'complete',
       '{"service":"Reddit Marketing (Tier 3)","deliverable_type":"Reddit Thread","workflow_stage":"Awaiting Client Approval","current_version":1,"qc_score":96,"ai_approved_internal":true,"qc_auto_advanced":true,"ai_quality":{"overall_score":96,"client_quality_summary":"Passed all skincare compliance & non-promotional community tone checks.","decision_rationale":"Strong educational framing with zero hard-sell claims."}}'::jsonb, v_actor),
+    ('90000000-0000-4000-8000-000000000013', v_agency, '40000000-0000-4000-8000-000000000006', 'task', 'GEO/AEO Asset: Structured Q&A entity schema for Ayurvedic ceramide formulations', '2026-12-01', '2026-12-18', 'open',
+      '{"service":"GEO / AEO Optimization","deliverable_type":"AI Answer Asset","workflow_stage":"In Progress"}'::jsonb, v_actor),
     ('90000000-0000-4000-8000-000000000006', v_agency, '40000000-0000-4000-8000-000000000003', 'task', 'Reddit Thread: Ingredient checklist for sensitive skin barrier repair', '2026-12-01', '2026-12-19', 'approved',
       '{"service":"Reddit Marketing (Tier 3)","deliverable_type":"Reddit Thread","workflow_stage":"Released to Client","qc_score":95,"ai_approved_internal":true}'::jsonb, v_actor),
 

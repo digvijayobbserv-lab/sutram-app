@@ -206,9 +206,9 @@ export function operationsWorkspacePage(opts: {
 
       const cInvoices = invoices.filter((i) => i.client_id === c.id || cProjIds.has(i.project_id));
       const cScheds = schedules.filter((s) => s.client_id === c.id || cProjIds.has(s.project_id));
-      const expectedBill = cScheds.reduce((a, s) => a + Number(s.amount_minor || s.taxable_minor || 0), 0);
+      const expectedBill = cScheds.reduce((a, s) => a + Number(s.base_minor || s.amount_minor || s.taxable_minor || 0), 0);
       const raisedBill = cInvoices.reduce((a, i) => a + Number(i.gross_minor || i.amount_minor || 0), 0);
-      const paidBill = payments.filter((p) => cInvoices.some((i) => i.id === p.invoice_id)).reduce((a, p) => a + Number(p.amount_minor || 0), 0);
+      const paidBill = payments.filter((p) => cInvoices.some((i) => i.id === p.invoice_id)).reduce((a, p) => a + Number(p.cash_minor || 0) + Number(p.tds_minor || 0) + Number(p.amount_minor || 0), 0);
       const billStatus = expectedBill > 0 && raisedBill === 0 ? 'Pending Generation' : Math.abs(expectedBill - raisedBill) > 100 && expectedBill > 0 ? 'Discrepancy Identified' : raisedBill > 0 ? 'Validated' : 'Not Yet Due';
 
       const cReports = reports.filter((r) => r.client_id === c.id || cProjIds.has(r.project_id));

@@ -8,6 +8,7 @@ import {operationalRepository} from '../data/operations.ts';
 import {businessSummary} from '../ui/research.ts';
 import {deliveryPulse,pulseCsv} from '../core/pulse.ts';
 import {summarize} from '../core/portfolioMetrics.ts';
+import {classifyCanonicalDeliveryHealth,isTaskAwaitingClientApproval,isTaskVerified} from '../core/canonicalMetrics.ts';
 
 type Row=Record<string,any>;
 const root=(a:string)=>'agency:'+a+':operations:portfolio';
@@ -158,12 +159,12 @@ export function portfolio(a:string,resource:any,tab:string,clientId='',part='Ove
    }
    const cols=[
      {title:'In Progress',items:queue.filter(t=>t.kind==='task'&&t.state==='open'&&t.ready!==false)},
-     {title:'Blocked by Dependency',items:queue.filter(t=>t.kind==='dependency'||(t.kind==='task'&&t.state==='open'&&t.ready===false))},
+     {title:'Blocked by Dependency',items:queue.filter(t=>(t.kind==='dependency'&&!isTaskVerified(t))||(t.kind==='task'&&t.state==='open'&&t.ready===false))},
      {title:'Awaiting Quality Review',items:queue.filter(t=>t.kind==='task'&&t.state==='complete')},
      {title:'Revision Required',items:queue.filter(t=>t.kind==='task'&&t.state==='rework')},
      {title:'Approved',items:queue.filter(t=>t.kind==='task'&&t.state==='approved')},
    ];
-   const clientApprovals=allDelivery.filter(d=>d.verified&&!d.accepted).length;
+   const clientApprovals=Math.max(allDelivery.filter(d=>d.verified&&!d.accepted).length,queue.filter(isTaskAwaitingClientApproval).length);
    const stages=[
      ['1. Scope & Setup',activeScoped.length,'navy'],
      ['2. In Execution',cols[0].items.length,'blue'],
@@ -238,13 +239,13 @@ export function portfolio(a:string,resource:any,tab:string,clientId='',part='Ove
  if(clientId&&!client)return alertBox('error','Client unavailable.');
  const scoped=selectedClient?projects.filter(p=>p.client_id===selectedClient.id):projects;
  const m=summarize(scoped,from,to,today);
- const delivPct=m.period.contracted?Math.round((m.period.verified/m.period.contracted)*100):0;
+ const delivPct=m.period.contracted?Math.round((m.period.verified/m.period.contracted)*100):null;
  const overview=html`<div class="kpi-strip">
    ${client?'':html`<div class="kpi-strip-item"><small>Active Clients</small><strong>${clients.filter(c=>c.status==='Active').length}</strong><span>${team.length} team members</span></div>`}
    <div class="kpi-strip-item"><small>Active Projects</small><strong>${m.active.length}</strong><span>${scoped.length} total</span></div>
-   <div class="kpi-strip-item"><small>Verified Delivery</small><strong>${delivPct}%</strong><span>${m.period.verified} / ${m.period.contracted} units</span></div>
+   <div class="kpi-strip-item"><small>Verified Delivery</small><strong>${delivPct==null?'Not Yet Due':`${delivPct}%`}</strong><span>${m.period.verified} / ${m.period.contracted} units</span></div>
    <div class="kpi-strip-item"><small>Overdue Work</small><strong style="color:${m.late.length?'var(--red)':'inherit'}">${m.late.length}</strong><span>${m.tasks.length} open tasks</span></div>
-   <div class="kpi-strip-item"><small>Client Approvals</small><strong>${m.approvals.length}</strong><span>Awaiting acceptance</span></div>
+   <div class="kpi-strip-item"><small>Client Approvals</small><strong>${m.pendingApprovalsCount}</strong><span>Awaiting acceptance</span></div>
    <div class="kpi-strip-item"><small>Growth Opportunities</small><strong>${m.pipeline.length}</strong><span>Active pipeline</span></div>
  </div>`;
  const projectList=scoped.length?html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Project</th><th>Status</th><th>Delivery Progress</th><th>Overdue</th><th>Client Approvals</th><th></th></tr></thead><tbody>
@@ -335,10 +336,11 @@ export function portfolio(a:string,resource:any,tab:string,clientId='',part='Ove
    const portfolioTable=card('Client Portfolio',visiblePortfolioClients.length?html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Client</th><th>Service</th><th style="text-align:right">Expected</th><th style="text-align:right">Verified</th><th>Client Health</th><th style="text-align:right">Pending Approvals</th><th>Action</th></tr></thead><tbody>
    ${visiblePortfolioClients.map(c=>{
      const cm=summarize(projects.filter(p=>p.client_id===c.id),from,to,today);
-     const pct=cm.period.contracted?Math.round((cm.period.verified/cm.period.contracted)*100):0;
-     const health=!cm.active.length?'Insufficient Data':cm.late.length?'Critical Risk':cm.approvals.length?'Needs Attention':'On Track';
-     const tone=health==='On Track'?'green':health==='Needs Attention'?'amber':health==='Critical Risk'?'red':'gray';
-     return html`<tr><td class="strong">${c.name}</td><td class="small">${cm.services.join(', ')||'—'}</td><td style="text-align:right">${cm.period.contracted}</td><td style="text-align:right">${cm.period.verified} (${pct}%)</td><td>${badge(health,tone)}</td><td style="text-align:right">${cm.approvals.length}</td><td><a class="btn btn-sm" href="${base}/${c.id}">Client 360 →</a></td></tr>`;
+     const dh=cm.active.length?classifyCanonicalDeliveryHealth(cm.period.verified,cm.period.contracted):{label:'Insufficient Data',tone:'gray',pct:null};
+     const pct=dh.pct??0;
+     const health=!cm.active.length?'Insufficient Data':cm.late.length?'At Risk':dh.label==='At Risk'?'At Risk':dh.label==='Needs Attention'?'Needs Attention':cm.pendingApprovalsCount?'Needs Attention':'On Track';
+     const tone=health==='On Track'?'green':health==='Needs Attention'?'amber':health==='At Risk'?'red':'gray';
+     return html`<tr><td class="strong">${c.name}</td><td class="small">${cm.services.join(', ')||'—'}</td><td style="text-align:right">${cm.period.contracted}</td><td style="text-align:right">${cm.period.verified}${dh.pct==null?'':' ('+pct+'%)'}</td><td>${badge(health,tone)}</td><td style="text-align:right">${cm.pendingApprovalsCount}</td><td><a class="btn btn-sm" href="${base}/${c.id}">Client 360 →</a></td></tr>`;
    })}</tbody></table></div>`:empty('No clients yet','Onboard your first client to track delivery.'),{actions:html`<a class="btn btn-sm btn-primary" href="${base}">All Clients</a>`});
    const finCard=m.totals.length?card('Business Performance',html`<div class="kpi-strip">${m.totals.map(([k,v])=>html`<div class="kpi-strip-item"><small>${k}</small><strong>${v}</strong></div>`)}</div>`):'';
    return html`${filter}${overview}${intelPanel}${portfolioTable}${charts3}${charts2}
