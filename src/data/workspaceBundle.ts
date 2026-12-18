@@ -171,19 +171,21 @@ export function synthesizeProjectViews(raw: Omit<WorkspaceBundle, 'views'>): Arr
           quantity: 1,
         }));
 
-      const normInvoices = pInvoices.map((inv: Row) => {
-        const bal = balMap.get(inv.id);
-        const gross = Number(inv.gross_minor || Number(inv.base_minor || 0) + Number(inv.gst_minor || 0));
-        const received = Number(bal?.received_minor ?? 0);
-        const tds = Number(bal?.tds_minor ?? 0);
-        const balance = Number(bal?.outstanding_minor ?? Math.max(0, gross - received - tds));
-        return {
-          ...inv,
-          currency: inv.currency || currency,
-          collected: received + tds,
-          balance,
-        };
-      });
+      const normInvoices = pInvoices
+        .filter((inv: Row) => !['draft', 'cancelled', 'void'].includes(String(inv.state || '').toLowerCase()))
+        .map((inv: Row) => {
+          const bal = balMap.get(inv.id);
+          const gross = Number(inv.gross_minor || Number(inv.base_minor || 0) + Number(inv.gst_minor || 0));
+          const received = Number(bal?.received_minor ?? 0);
+          const tds = Number(bal?.tds_minor ?? 0);
+          const balance = Number(bal?.outstanding_minor ?? Math.max(0, gross - received - tds));
+          return {
+            ...inv,
+            currency: inv.currency || currency,
+            collected: received + tds,
+            balance,
+          };
+        });
 
       const pipeline = pContracts.flatMap((c: Row) =>
         Array.isArray(c.terms?.growth_opportunities)

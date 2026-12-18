@@ -168,12 +168,25 @@ export function financeWorkspacePage(opts: {
   const currency = balances[0]?.currency || invoices[0]?.currency || schedules[0]?.currency || 'INR';
 
   const issuedInvoices = invoices.filter((i) => i.state === 'historical' || i.state === 'issued');
+  const issuedIds = new Set(issuedInvoices.map((i) => i.id));
   const draftInvoices = invoices.filter((i) => i.state === 'draft');
+  const activeBalances = balances.filter((b) => issuedIds.has(b.id));
+  const yr = Number(today.slice(0, 4));
+  const mo = Number(today.slice(5, 7));
+  const prevM = mo === 1 ? 12 : mo - 1;
+  const prevY = mo === 1 ? yr - 1 : yr;
+  const prevLastDay = new Date(Date.UTC(prevY, prevM, 0)).toISOString().slice(0, 10);
+  const fyStart = mo >= 4 ? `${yr}-04-01` : `${yr - 1}-04-01`;
+  const pFrom = state.period === 'current' ? `${today.slice(0, 7)}-01` : state.period === 'prev' ? `${prevY}-${String(prevM).padStart(2, '0')}-01` : state.period === 'fy' ? fyStart : undefined;
+  const pTo = state.period === 'current' || state.period === 'fy' ? today : state.period === 'prev' ? prevLastDay : undefined;
   const canonFin = computeCanonicalFinance({
+    contracts: ledger.contracts.filter((ct) => pids.has(ct.project_id)),
     schedules,
-    invoices,
-    balances,
+    invoices: issuedInvoices,
+    balances: activeBalances,
     viewFees: scopedViews.map((x) => Number(x.view.fee || 0)).filter((n) => n > 0),
+    periodFrom: pFrom,
+    periodTo: pTo,
     today,
   });
   const totalInvoicedNet = BigInt(canonFin.invoicedBaseMinor);
@@ -257,7 +270,7 @@ export function financeWorkspacePage(opts: {
     const clientSummary = (selectedClient ? [selectedClient] : clients).map((c) => {
       const cp = new Set(ledger.projects.filter((p) => p.client_id === c.id).map((p) => p.id));
       const cv = views.filter((x) => cp.has(x.project.id));
-      const cb = ledger.balances.filter((b) => cp.has(b.project_id));
+      const cb = ledger.balances.filter((b) => cp.has(b.project_id) && issuedIds.has(b.id));
       const ci = ledger.invoices.filter((i) => cp.has(i.project_id) && (i.state === 'historical' || i.state === 'issued'));
       const viewRet = cv.reduce((acc, x) => acc + (toBigInt(x.view.fee) ?? 0n), 0n);
       const schedRet = ledger.schedules.filter((s) => cp.has(s.project_id) && s.phase !== 'setup').reduce((acc, s) => acc + (toBigInt(s.base_minor) ?? 0n), 0n);
@@ -484,7 +497,7 @@ export function financeWorkspacePage(opts: {
           <thead><tr><th>Client</th><th style="text-align:right">Invoiced Revenue</th><th>Direct Delivery Costs</th><th>Gross Margin</th></tr></thead>
           <tbody>${(selectedClient ? [selectedClient] : clients).map((c) => {
             const cp = new Set(ledger.projects.filter((p) => p.client_id === c.id).map((p) => p.id));
-            const inv = sumBig(ledger.balances.filter((b) => cp.has(b.project_id)), 'gross_minor');
+            const inv = sumBig(ledger.balances.filter((b) => cp.has(b.project_id) && issuedIds.has(b.id)), 'gross_minor');
             return html`<tr><td class="strong">${c.name}</td><td style="text-align:right">${fmtMoney(currency, inv)}</td><td>${badge('Insufficient Cost Data', 'gray')}</td><td class="muted small">Configure employee &amp; vendor cost rates</td></tr>`;
           })}</tbody>
         </table></div>` : empty('Insufficient Cost Data'))}

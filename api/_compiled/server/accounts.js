@@ -4828,6 +4828,11 @@ export function createAccountHandler(
           const empNameById = new Map(liveEmployees.map((e     ) => [e.user_id, `${e.full_name} (${e.role || e.department || 'Team'})`]));
           const defaultAm = liveEmployees.find((e     ) => /account/i.test(String(e.role || e.department || '')))?.full_name || 'Assigned Account Manager';
           const todayIso = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+          const activePeriod = (enrichedContext.reportingPeriod && typeof enrichedContext.reportingPeriod === 'object')
+            ? (enrichedContext.reportingPeriod                       )
+            : null;
+          const pFrom = String(activePeriod?.from || `${todayIso.slice(0, 7)}-01`).slice(0, 10);
+          const pTo = String(activePeriod?.to || todayIso).slice(0, 10);
           const canonFin = canViewFinance
             ? computeCanonicalFinance({
               contracts: liveContracts,
@@ -4835,17 +4840,14 @@ export function createAccountHandler(
               invoices: liveInvoices,
               payments: livePayments,
               balances: liveBalances,
+              periodFrom: pFrom,
+              periodTo: pTo,
               today: todayIso,
             })
             : null;
           const canonDeliv = computeCanonicalDelivery(liveWork, [], todayIso);
 
-          const activePeriod = (enrichedContext.reportingPeriod && typeof enrichedContext.reportingPeriod === 'object')
-            ? (enrichedContext.reportingPeriod                       )
-            : null;
-          enrichedContext.reporting_period = activePeriod?.from && activePeriod?.to
-            ? `${activePeriod.from} to ${activePeriod.to}`
-            : `${todayIso.slice(0, 7)}-01 to ${todayIso}`;
+          enrichedContext.reporting_period = `${pFrom} to ${pTo}`;
           enrichedContext.last_updated_at = asOfTimestamp;
           if (canViewFinance && canonFin) {
             enrichedContext.financial_totals_inr_before_tax = {

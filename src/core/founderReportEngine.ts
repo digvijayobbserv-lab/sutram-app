@@ -361,24 +361,22 @@ export function buildFounderReportSnapshot(params: {
     const cContracts = (params.contracts || []).filter((ct) => pids.has(ct.project_id) && (!ct.effective_on || String(ct.effective_on).slice(0, 10) <= asOf));
     const cScheds = (params.schedules || []).filter((s) => pids.has(s.project_id) && (!s.service_on || String(s.service_on).slice(0, 10) <= range.to));
 
-    // Invoices in active period OR open prior balances relevant as of range.to
-    const allClientInvoices = (params.invoices || []).filter((i) => pids.has(i.project_id) && i.state !== 'draft');
-    const periodInvoices = allClientInvoices.filter((i) => {
-      const invOn = String(i.invoice_on || '').slice(0, 10);
-      if (!invOn) return true;
-      return invOn >= range.from && invOn <= range.to;
-    });
-    const invScope = periodInvoices.length > 0 || range.preset !== 'this_month' ? periodInvoices : allClientInvoices.filter((i) => String(i.invoice_on || '').slice(0, 10) <= asOf);
-    const invIds = new Set(invScope.map((i) => i.id));
-    const cPayments = (params.payments || []).filter((p) => invIds.has(p.invoice_id) && (!p.paid_on || String(p.paid_on).slice(0, 10) <= range.to));
-    const cBalances = (params.balances || []).filter((b) => invIds.has(b.invoice_id || b.id));
+    // Unified Single Source of Truth financial calculation for exact [range.from, range.to] period
+    const allClientInvoices = (params.invoices || []).filter(
+      (i) => pids.has(i.project_id) && !['draft', 'cancelled', 'void'].includes(String(i.state || '').toLowerCase()),
+    );
+    const allClientInvIds = new Set(allClientInvoices.map((i) => i.id));
+    const cPayments = (params.payments || []).filter((p) => allClientInvIds.has(p.invoice_id));
+    const cBalances = (params.balances || []).filter((b) => allClientInvIds.has(b.invoice_id || b.id));
 
     const fin = computeCanonicalFinance({
       contracts: cContracts,
       schedules: cScheds,
-      invoices: invScope,
+      invoices: allClientInvoices,
       payments: cPayments,
       balances: cBalances,
+      periodFrom: range.from,
+      periodTo: range.to,
       today: asOf,
     });
     const retainer = fin.mrrMinor || cContracts.reduce((a, ct) => a + resolveContractRetainerMinor(ct, cScheds), 0);

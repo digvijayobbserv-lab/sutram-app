@@ -52,6 +52,7 @@ export interface CanonicalDeliveryMetrics {
 export interface CanonicalFinanceMetrics {
   currency: string;
   mrrMinor: number;
+  newRetainerMinor: number;
   oneTimeMinor: number;
   expectedBillingMinor: number;
   invoicedBaseMinor: number;
@@ -62,6 +63,7 @@ export interface CanonicalFinanceMetrics {
   collectedCashMinor: number;
   collectedTdsMinor: number;
   collectedTotalMinor: number;
+  creditNoteMinor: number;
   outstandingBaseMinor: number;
   outstandingMinor: number;
   overdueBaseMinor: number;
@@ -319,25 +321,50 @@ export function computeCanonicalFinance(opts: {
   payments?: Row[];
   balances?: Row[];
   viewFees?: number[];
+  periodFrom?: string;
+  periodTo?: string;
   today?: string;
 }): CanonicalFinanceMetrics {
   const today = opts.today || new Date().toISOString().slice(0, 10);
+  const pFrom = opts.periodFrom ? String(opts.periodFrom).slice(0, 10) : '';
+  const pTo = opts.periodTo ? String(opts.periodTo).slice(0, 10) : '';
+  const hasPeriod = Boolean(pFrom && pTo);
+  const asOf = pTo && pTo < today ? pTo : today;
+
   const contracts = opts.contracts || [];
-  const schedules = opts.schedules || [];
-  const invoices = (opts.invoices || []).filter((i) => i.state !== 'draft');
-  const payments = opts.payments || [];
+  const allSchedules = opts.schedules || [];
+  const periodSchedules = hasPeriod
+    ? allSchedules.filter((s) => {
+        const svcOn = String(s.service_on || '').slice(0, 10);
+        return !svcOn || (svcOn >= pFrom && svcOn <= pTo);
+      })
+    : allSchedules;
+
+  // Exclude Draft, Cancelled, and Void invoices permanently from raised/collected/outstanding/overdue
+  const validInvoices = (opts.invoices || []).filter(
+    (i) => !['draft', 'cancelled', 'void'].includes(String(i.state || '').toLowerCase()),
+  );
+  const allPayments = opts.payments || [];
   const balances = opts.balances || [];
 
-  const currency = balances[0]?.currency || invoices[0]?.currency || schedules[0]?.currency || 'INR';
+  const currency = balances[0]?.currency || validInvoices[0]?.currency || allSchedules[0]?.currency || 'INR';
 
-  // MRR from active contracts, falling back to schedules or view fees
+  // Active recurring MRR from non-expired contracts effective on/before asOf
   const projectMap = new Map<string, number>();
+  let newRetainerMinor = 0;
   for (const c of contracts) {
     const pid = String(c.project_id || '');
-    const m = resolveContractRetainerMinor(c, schedules.filter((s) => s.project_id === pid));
-    if (pid && m > 0) projectMap.set(pid, m);
+    const effOn = String(c.effective_on || '').slice(0, 10);
+    const endsOn = String(c.ends_on || '').slice(0, 10);
+    if (effOn && effOn > asOf) continue;
+    if (endsOn && endsOn < (pFrom || today)) continue;
+    const m = resolveContractRetainerMinor(c, allSchedules.filter((s) => s.project_id === pid));
+    if (pid && m > 0 && !projectMap.has(pid)) {
+      projectMap.set(pid, m);
+      if (hasPeriod && effOn && effOn >= pFrom && effOn <= pTo) newRetainerMinor += m;
+    }
   }
-  for (const s of schedules) {
+  for (const s of periodSchedules) {
     const pid = String(s.project_id || '');
     if (pid && !projectMap.has(pid)) {
       const m = Number(s.base_minor ?? s.amount_minor ?? 0);
@@ -349,72 +376,134 @@ export function computeCanonicalFinance(opts: {
     mrrMinor = opts.viewFees.reduce((a, b) => a + (Number.isFinite(b) ? b : 0), 0);
   }
 
-  const oneTimeMinor = schedules
+  const oneTimeMinor = periodSchedules
     .filter((s) => s.phase === 'setup' || s.phase === 'one_time')
     .reduce((a, s) => a + Number(s.base_minor ?? 0), 0);
 
-  const expectedBillingMinor =
-    schedules.reduce((a, s) => a + Number(s.base_minor ?? s.amount_minor ?? 0), 0) || mrrMinor;
+  const expectedBillingMinor = allSchedules.length > 0
+    ? periodSchedules.reduce((a, s) => a + Number(s.base_minor ?? s.amount_minor ?? 0), 0)
+    : mrrMinor;
 
   const balByInv = new Map(balances.map((b) => [b.id || b.invoice_id, b]));
+  const invById = new Map(validInvoices.map((i) => [i.id, i]));
+
   let invoicedBaseMinor = 0;
   let invoicedGstMinor = 0;
   let invoicedGrossMinor = 0;
   let expectedTdsMinor = 0;
+  let servicePeriodInvoicedBaseMinor = 0;
   let collectedBaseMinor = 0;
   let collectedCashMinor = 0;
   let collectedTdsMinor = 0;
+  let creditNoteMinor = 0;
   let outstandingBaseMinor = 0;
   let outstandingMinor = 0;
   let overdueBaseMinor = 0;
   let overdueMinor = 0;
 
-  for (const inv of invoices) {
+  // 1. Invoices Raised + Unbilled Revenue + Point-in-Time Open Receivables (Outstanding & Overdue)
+  for (const inv of validInvoices) {
     const base = Number(inv.base_minor || 0);
     const gst = Number(inv.gst_minor || 0);
     const gross = Number(inv.gross_minor || base + gst);
     const expTds = Number(inv.expected_tds_minor || 0);
+    const creditNote = Number(inv.credit_note_minor || 0);
+    const adjustments = Number(inv.adjustment_minor || 0);
+    creditNoteMinor += creditNote;
 
-    invoicedBaseMinor += base;
-    invoicedGstMinor += gst;
-    invoicedGrossMinor += gross;
-    expectedTdsMinor += expTds;
+    const invOn = String(inv.invoice_on || inv.created_at || '').slice(0, 10);
+    const svcOn = String(inv.service_on || invOn).slice(0, 10);
+    const inPeriodIssue = !hasPeriod || !invOn || (invOn >= pFrom && invOn <= pTo);
+    const inPeriodService = !hasPeriod || !svcOn || (svcOn >= pFrom && svcOn <= pTo);
 
-    const bal = balByInv.get(inv.id);
-    let recCash = 0;
-    let recTds = 0;
-    let out = gross;
-
-    if (bal && bal.outstanding_minor != null) {
-      recCash = Number(bal.received_minor || 0);
-      recTds = Number(bal.withheld_minor ?? bal.tds_minor ?? 0);
-      out = Math.max(0, Number(bal.outstanding_minor));
-    } else {
-      const invPays = payments.filter((p) => p.invoice_id === inv.id);
-      recCash = invPays.reduce((a, p) => a + Number(p.cash_minor || 0), 0);
-      recTds = invPays.reduce((a, p) => a + Number(p.tds_minor || 0), 0);
-      out = Math.max(0, gross - (recCash + recTds));
+    if (inPeriodIssue) {
+      invoicedBaseMinor += base;
+      invoicedGstMinor += gst;
+      invoicedGrossMinor += gross;
+      expectedTdsMinor += expTds;
+    }
+    if (inPeriodService) {
+      servicePeriodInvoicedBaseMinor += base;
     }
 
-    const totalRec = recCash + recTds;
-    const paidRatio = gross > 0 ? Math.min(1, totalRec / gross) : 0;
-    const colBase = out === 0 ? base : Math.round(base * paidRatio);
-    const outBase = Math.max(0, base - colBase);
+    // Open receivable calculation across ALL valid issued invoices as of cutoff
+    if (invOn && hasPeriod && invOn > asOf) continue;
+    const bal = balByInv.get(inv.id);
+    const invPaysToAsOf = allPayments.filter((p) => p.invoice_id === inv.id && (!hasPeriod || !p.paid_on || String(p.paid_on).slice(0, 10) <= asOf));
+    let recCashAll = 0;
+    let recTdsAll = 0;
+    let out = gross;
 
-    collectedBaseMinor += colBase;
-    collectedCashMinor += recCash;
-    collectedTdsMinor += recTds;
+    if (invPaysToAsOf.length > 0 || !bal || bal.outstanding_minor == null) {
+      recCashAll = invPaysToAsOf.reduce((a, p) => a + Number(p.cash_minor || 0), 0);
+      recTdsAll = invPaysToAsOf.reduce((a, p) => a + Number(p.tds_minor || 0), 0);
+      // Fallback to bal only when payment rows are absent
+      if (!invPaysToAsOf.length && bal && bal.outstanding_minor != null) {
+        recCashAll = Number(bal.received_minor || 0);
+        recTdsAll = Number(bal.withheld_minor ?? bal.tds_minor ?? 0);
+        out = Math.max(0, Number(bal.outstanding_minor));
+      } else {
+        out = Math.max(0, gross - recCashAll - recTdsAll - creditNote - adjustments);
+      }
+    } else {
+      recCashAll = Number(bal.received_minor || 0);
+      recTdsAll = Number(bal.withheld_minor ?? bal.tds_minor ?? 0);
+      out = Math.max(0, Number(bal.outstanding_minor));
+    }
+
+    const totalSettled = recCashAll + recTdsAll + creditNote + adjustments;
+    const paidRatio = gross > 0 ? Math.min(1, totalSettled / gross) : 0;
+    const settledBase = out === 0 ? base : Math.round(base * paidRatio);
+    const outBase = Math.max(0, base - settledBase);
+
     outstandingBaseMinor += outBase;
     outstandingMinor += out;
     if (out > 0 && inv.due_on && String(inv.due_on).slice(0, 10) < today) {
       overdueBaseMinor += outBase;
       overdueMinor += out;
     }
+
+    // Period collections fallback if payments array is omitted (balances-only caller)
+    if (allPayments.length === 0 && inPeriodIssue) {
+      collectedCashMinor += recCashAll;
+      collectedTdsMinor += recTdsAll;
+      collectedBaseMinor += settledBase;
+    }
+  }
+
+  // 2. Collections strictly by payment receipt date within [periodFrom, periodTo]
+  if (allPayments.length > 0) {
+    const periodPays = hasPeriod
+      ? allPayments.filter((p) => {
+          const dt = String(p.paid_on || p.created_at || '').slice(0, 10);
+          return dt >= pFrom && dt <= pTo;
+        })
+      : allPayments;
+    for (const p of periodPays) {
+      const inv = invById.get(p.invoice_id);
+      if (!inv) continue; // Never count payments against draft/cancelled/voided invoices
+      const cash = Number(p.cash_minor || 0);
+      const tds = Number(p.tds_minor || 0);
+      const invBase = Number(inv.base_minor || 0);
+      const invGross = Number(inv.gross_minor || invBase + Number(inv.gst_minor || 0));
+      const invExpTds = Number(inv.expected_tds_minor || 0);
+      const settled = cash + tds;
+      const netRatio = invGross > 0 ? Math.min(1, settled / invGross) : 1;
+      const colBase = settled > 0 && invGross > 0 && Math.abs(settled - (invGross - invExpTds)) <= 100 && tds === 0
+        ? invBase
+        : invGross > 0
+          ? Math.round(invBase * netRatio)
+          : settled;
+      collectedCashMinor += cash;
+      collectedTdsMinor += tds;
+      collectedBaseMinor += colBase;
+    }
   }
 
   return {
     currency,
     mrrMinor,
+    newRetainerMinor,
     oneTimeMinor,
     expectedBillingMinor,
     invoicedBaseMinor,
@@ -425,10 +514,11 @@ export function computeCanonicalFinance(opts: {
     collectedCashMinor,
     collectedTdsMinor,
     collectedTotalMinor: collectedCashMinor + collectedTdsMinor,
+    creditNoteMinor,
     outstandingBaseMinor,
     outstandingMinor,
     overdueBaseMinor,
     overdueMinor,
-    unbilledMinor: Math.max(0, expectedBillingMinor - invoicedBaseMinor),
+    unbilledMinor: Math.max(0, expectedBillingMinor - servicePeriodInvoicedBaseMinor),
   };
 }

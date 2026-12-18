@@ -407,25 +407,33 @@ export function portfolio(a:string,resource:any,tab:string,clientId='',part='Ove
      invoices:(bundle.invoices||[]).filter(i=>scopedProjIds.has(i.project_id)),
      payments:(bundle.payments||[]).filter(pay=>scopedProjIds.has(pay.project_id)),
      balances:bundle.balances||[],
+     periodFrom:from,
+     periodTo:to,
      today,
    }):null;
-   const periodInvs=(bundle?.invoices||[]).filter(i=>scopedProjIds.has(i.project_id)&&i.state!=='draft'&&(!i.invoice_on||(i.invoice_on>=from&&i.invoice_on<=to)));
-   const periodInvMinor=periodInvs.reduce((s:number,i:Row)=>s+Number(i.base_minor||0),0);
-   const periodPays=(bundle?.payments||[]).filter(pay=>scopedProjIds.has(pay.project_id)&&pay.paid_on>=from&&pay.paid_on<=to);
-   const periodColMinor=periodPays.reduce((s:number,p:Row)=>s+Number(p.cash_minor||0)+Number(p.tds_minor||0),0);
+   const periodInvMinor=canonFin?.invoicedBaseMinor||0;
+   const periodColMinor=canonFin?.collectedBaseMinor||0;
    let compNote='';
    if(comparisonRange&&bundle){
-     const prevInvs=(bundle.invoices||[]).filter(i=>scopedProjIds.has(i.project_id)&&i.state!=='draft'&&i.invoice_on>=comparisonRange.from&&i.invoice_on<=comparisonRange.to);
+     const prevFin=computeCanonicalFinance({
+       contracts:(bundle.contracts||[]).filter(c=>scopedProjIds.has(c.project_id)),
+       schedules:(bundle.schedules||[]).filter(s=>scopedProjIds.has(s.project_id)),
+       invoices:(bundle.invoices||[]).filter(i=>scopedProjIds.has(i.project_id)),
+       payments:(bundle.payments||[]).filter(pay=>scopedProjIds.has(pay.project_id)),
+       balances:bundle.balances||[],
+       periodFrom:comparisonRange.from,
+       periodTo:comparisonRange.to,
+       today,
+     });
      const prevDelivs=allWork.filter(t=>t.due&&t.due>=comparisonRange.from&&t.due<=comparisonRange.to);
-     const hasHist=prevInvs.length>0||prevDelivs.length>0;
-     const prevInvMinor=prevInvs.reduce((s:number,i:Row)=>s+Number(i.base_minor||0),0);
-     const delta=computePeriodDelta(periodInvMinor,hasHist&&prevInvs.length?prevInvMinor:null,hasHist&&prevInvs.length>0,comparisonRange.label);
+     const hasHist=prevFin.invoicedBaseMinor>0||prevDelivs.length>0;
+     const delta=computePeriodDelta(periodInvMinor,hasHist&&prevFin.invoicedBaseMinor?prevFin.invoicedBaseMinor:null,hasHist&&prevFin.invoicedBaseMinor>0,comparisonRange.label);
      compNote=delta.label;
    }
-   const finCard=canonFin?card('Financial Overview (Before Tax · Point-in-Time vs Period)',html`<div class="kpi-strip">
+   const finCard=canonFin?card('Financial Overview (Before Tax · Reconciled Source of Truth)',html`<div class="kpi-strip">
      <div class="kpi-strip-item"><small>Monthly Retainer</small><strong>${canonFin.mrrMinor>0?formatStandardInr(canonFin.mrrMinor):'Unavailable'}</strong><span>Point-in-time active</span></div>
      <div class="kpi-strip-item"><small>Invoice Raised (${range.label})</small><strong>${formatStandardInr(periodInvMinor)}</strong><span>${compNote||'Based on invoice issue date'}</span></div>
-     <div class="kpi-strip-item"><small>Amount Collected (${range.label})</small><strong>${formatStandardInr(periodColMinor)}</strong><span>Based on payment date</span></div>
+     <div class="kpi-strip-item"><small>Amount Collected (${range.label})</small><strong>${formatStandardInr(periodColMinor)}</strong><span>Net before tax · Cash+TDS ${formatStandardInr(canonFin.collectedTotalMinor)}</span></div>
      <div class="kpi-strip-item"><small>Outstanding (All Open)</small><strong>${formatStandardInr(canonFin.outstandingBaseMinor)}</strong><span>Point-in-time net balance</span></div>
      <div class="kpi-strip-item"><small>Overdue Exposure</small><strong style="color:${canonFin.overdueBaseMinor>0?'var(--red)':'inherit'}">${formatStandardInr(canonFin.overdueBaseMinor)}</strong><span>Past contractual due date</span></div>
      <div class="kpi-strip-item"><small>Unbilled Retainer</small><strong>${formatStandardInr(canonFin.unbilledMinor)}</strong><span>Yet to be invoiced</span></div>

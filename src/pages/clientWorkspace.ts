@@ -11,6 +11,8 @@ import { resolveStage } from '../core/workflowEngine.ts';
 import { fetchWorkspaceBundle, synthesizeProjectViews, type WorkspaceBundle } from '../data/workspaceBundle.ts';
 import { DashboardHeader, dashboardSkeleton, getResolvedWorkspaceRange } from '../components/DashboardHeader.ts';
 import { renderClientDocumentCentre } from '../components/ClientDocumentCentre.ts';
+import { getAskSutramSuggestedPrompts } from '../core/askSutramPrompts.ts';
+import { computeCanonicalFinance } from '../core/canonicalMetrics.ts';
 
 type Row = Record<string, any>;
 
@@ -75,7 +77,7 @@ async function loadClientWorkspace(agencyId: string, clientId: string, userId: s
           (r.details?.meta?.audience === 'client' && r.details?.meta?.clientApproved)),
     );
     const contracts = (bundle.contracts || []).filter((c: any) => pids.has(c.project_id));
-    const invoices = (bundle.invoices || []).filter((i: any) => pids.has(i.project_id) && i.state !== 'draft');
+    const invoices = (bundle.invoices || []).filter((i: any) => pids.has(i.project_id) && !['draft', 'cancelled', 'void'].includes(String(i.state || '').toLowerCase()));
     const balances = (bundle.balances || []).filter((b: any) => pids.has(b.project_id) && invoices.some((i: any) => i.id === b.id));
     const views = synthesizeProjectViews(bundle, clientId) as Row[];
     return { projects, tasks, dependencies, contracts, views, reports, invoices, balances, userId, bundle };
@@ -191,12 +193,21 @@ export function clientWorkspacePage(opts: {
   const health = healthOf(dueToDate, verifiedToDate);
   const pendingActions = allDeps.filter((d) => d.state !== 'approved' && d.state !== 'complete');
   const currency = v?.currency || invoices[0]?.currency || 'INR';
-  const totalInvoiced = balances.reduce((s, b) => s + Number(b.gross_minor || 0), 0);
-  const totalPaid = balances.reduce((s, b) => s + Number(b.received_minor || 0), 0);
-  const totalOutstanding = balances.reduce((s, b) => s + Number(b.outstanding_minor || 0), 0);
+  const clientFin = computeCanonicalFinance({
+    contracts: contracts as Row[],
+    schedules: ((bundle?.schedules || []) as Row[]).filter((s) => projects.some((p) => p.id === s.project_id)),
+    invoices: invoices as Row[],
+    payments: ((bundle?.payments || []) as Row[]).filter((p) => invoices.some((i) => i.id === p.invoice_id)),
+    balances: balances as Row[],
+    today,
+  });
+  const totalInvoiced = clientFin.invoicedGrossMinor;
+  const totalPaid = clientFin.collectedTotalMinor;
+  const totalOutstanding = clientFin.outstandingMinor;
   const overdueInvoices = invoices.filter((i) => {
     const bal = balances.find((b) => b.id === i.id);
-    return Number(bal?.outstanding_minor || 0) > 0 && i.due_on && i.due_on < today;
+    const out = bal ? Number(bal.outstanding_minor || 0) : Math.max(0, Number(i.gross_minor || 0));
+    return out > 0 && i.due_on && i.due_on < today;
   });
 
   const actionForm = (projectId: string, cmd: string, label: string, content: any = '', id = '') =>
@@ -496,6 +507,7 @@ export function clientWorkspacePage(opts: {
 
   // 9. ASK SUTRAM
   if (tab === 'ask') {
+    const clientPrompts = getAskSutramSuggestedPrompts('client', { isCommercial, clientName });
     const answerClientQuestion = (q: string): string => {
       const ql = q.trim().toLowerCase();
       if (!ql) return '';
@@ -557,7 +569,7 @@ export function clientWorkspacePage(opts: {
           clientId,
           userName: userName || clientName,
           greetingSummary: `${verifiedUnits} of ${committedUnits} deliverables verified · ${pendingApprovals.length} approval(s) pending · ${pendingActions.length} client action(s) pending.`,
-          suggestedPrompts: prompts,
+          suggestedPrompts: clientPrompts,
           context: { isCommercial, copilotContext, reportingPeriod: activeRange },
           fallbackFn: answerClientQuestion,
           cardsFn: (q) => {

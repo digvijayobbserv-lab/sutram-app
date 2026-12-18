@@ -59,13 +59,15 @@ export function liveFinance(agencyId:string,resource:any):Raw {
   const {projects,schedules,invoices,balances,gates,dependencies}:Awaited<ReturnType<typeof loadLedger>>=response.data;
   const names=new Map(projects.map(p=>[p.id,p.name]));
   const billed=new Map(invoices.map(i=>[i.schedule_id,i]));
-  const receipts=new Map(balances.map(b=>[b.id,b]));
+  const blockedIds=new Set(invoices.filter(i=>['draft','cancelled','void'].includes(String(i.state||'').toLowerCase())).map(i=>i.id));
+  const publishedBalances=balances.filter(b=>!blockedIds.has(b.id));
+  const receipts=new Map(publishedBalances.map(b=>[b.id,b]));
   const milestones=new Map(dependencies.map(d=>[d.id,d]));
-  const currencies=[...new Set(balances.map(b=>b.currency))];
+  const currencies=[...new Set(publishedBalances.map(b=>b.currency))];
   return html`${card('Finance',html`
     <p class="muted small" style="margin-bottom:12px">Read-only · Issued and historical invoices with verified payments only in totals. Drafts and schedules carry no receivable.</p>
     ${currencies.length?currencies.map(currency=>{
-      const group=balances.filter(b=>b.currency===currency);
+      const group=publishedBalances.filter(b=>b.currency===currency);
       const out=total(group,'outstanding_minor');
       return html`<div class="kpi-strip">
         <div class="kpi-strip-item"><small>Total Invoiced</small><strong>${money(currency,total(group,'gross_minor'))}</strong><span>Issued &amp; historical</span></div>
