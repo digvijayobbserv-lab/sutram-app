@@ -316,11 +316,16 @@ export function clientWorkspacePage(opts: {
             html`<button class="btn ${sub === id ? 'btn-primary' : ''}" data-act="portal.subTab" data-agency="${agencyId}" data-client="${clientId}" data-sub="${id}">${lbl}</button>`)}
         </nav>
         ${sub === 'library' ? card('Report Library', reports.length ? html`<div class="table-wrap"><table class="data-table">
-          <thead><tr><th>Report Name</th><th>Reporting Period</th><th>Status</th><th>Download</th></tr></thead>
+          <thead><tr><th>Report Name</th><th>Reporting Period</th><th>Status</th><th>Preview &amp; Download</th></tr></thead>
           <tbody>${reports.map((r) => html`<tr><td class="strong">${r.title}</td><td>${fmtDate(r.period_start)}</td><td>${badge('Published', 'green')}</td>
             <td>${r.details?.report_kind === 'growth_intelligence_pdf'
               ? html`<button class="btn btn-sm btn-primary" type="button" data-act="gi.downloadClientReport" data-agency="${agencyId}" data-client="${clientId}" data-report-id="${r.id}">Download PDF</button>`
-              : '—'}</td></tr>`)}</tbody>
+              : r.details?.report_kind === 'client_performance_pdf'
+                ? html`<div class="page-actions" style="gap:4px">
+                    <button class="btn btn-sm" type="button" data-act="creport.preview" data-agency="${agencyId}" data-client="${clientId}" data-role="client" data-id="${r.id}">Preview PDF</button>
+                    <button class="btn btn-sm btn-primary" type="button" data-act="creport.download" data-agency="${agencyId}" data-client="${clientId}" data-role="client" data-id="${r.id}">Download PDF</button>
+                  </div>`
+                : '—'}</td></tr>`)}</tbody>
         </table></div>` : empty('No published reports', 'Your performance reports will appear here once shared by your agency.'))
         : sub === 'service' ? card('Service Performance', services.length ? html`<div class="table-wrap"><table class="data-table">
           <thead><tr><th>Subscribed Service</th><th style="text-align:right">Expected to Date</th><th style="text-align:right">Verified Delivery</th><th>Delivery Health</th></tr></thead>
@@ -331,7 +336,7 @@ export function clientWorkspacePage(opts: {
           <div class="kpi-strip-item"><small>Verified Deliverables</small><strong>${verifiedToDate} / ${dueToDate}</strong><span>Expected to date</span></div>
           <div class="kpi-strip-item"><small>Published Reports</small><strong>${reports.length}</strong><span>Available in library</span></div>
         </div>
-        ${card('Performance Insights', reports.length ? html`<div class="list">${reports.map((r) => html`<div class="list-row"><span class="list-main"><strong>${r.title}</strong><span class="muted small"> · ${fmtDate(r.period_start)}</span></span>${badge('Published', 'green')}</div>`)}</div>` : empty('No published reports', 'Your performance reports will appear here once shared by your agency.'), { pad: false })}`}
+        ${card('Performance Insights', reports.length ? html`<div class="list">${reports.map((r) => html`<div class="list-row"><span class="list-main"><strong>${r.title}</strong><span class="muted small"> · ${fmtDate(r.period_start)}</span></span><span class="page-actions" style="gap:6px">${badge('Published', 'green')}${r.details?.report_kind === 'client_performance_pdf' ? html`<button class="btn btn-sm" type="button" data-act="creport.preview" data-agency="${agencyId}" data-client="${clientId}" data-role="client" data-id="${r.id}">Preview</button><button class="btn btn-sm btn-primary" type="button" data-act="creport.download" data-agency="${agencyId}" data-client="${clientId}" data-role="client" data-id="${r.id}">Download PDF</button>` : ''}</span></div>`)}</div>` : empty('No published reports', 'Your performance reports will appear here once shared by your agency.'), { pad: false })}`}
       </div>`,
     };
   }
@@ -449,14 +454,15 @@ export function clientWorkspacePage(opts: {
       ...reports.map((r) => ({
         id: r.id,
         isGrowthPdf: r.details?.report_kind === 'growth_intelligence_pdf',
+        isClientPerfPdf: r.details?.report_kind === 'client_performance_pdf',
         name: r.title,
         category: r.details?.report_kind === 'growth_intelligence_pdf' ? 'Growth Opportunity Reports' : 'Performance Reports',
         date: r.period_start,
         projectId: '',
         fileId: '',
       })),
-      ...allDelivery.filter((d) => d.proof).map((d) => ({ id: '', isGrowthPdf: false, name: d.title + ' (Proof of Work)', category: 'Deliverables & Evidence', date: d.verified, projectId: d.projectId, fileId: d.proof })),
-      ...invoices.filter((i) => i.file_id).map((i) => ({ id: '', isGrowthPdf: false, name: i.external_no || i.phase, category: 'Agreements & Scope', date: i.invoice_on, projectId: i.project_id, fileId: i.file_id })),
+      ...allDelivery.filter((d) => d.proof).map((d) => ({ id: '', isGrowthPdf: false, isClientPerfPdf: false, name: d.title + ' (Proof of Work)', category: 'Deliverables & Evidence', date: d.verified, projectId: d.projectId, fileId: d.proof })),
+      ...invoices.filter((i) => i.file_id).map((i) => ({ id: '', isGrowthPdf: false, isClientPerfPdf: false, name: i.external_no || i.phase, category: 'Agreements & Scope', date: i.invoice_on, projectId: i.project_id, fileId: i.file_id })),
     ];
     return {
       title: `${clientName} · Documents`,
@@ -467,7 +473,12 @@ export function clientWorkspacePage(opts: {
           <tbody>${docs.map((doc) => html`<tr><td class="strong">${doc.name}</td><td>${badge(doc.category, doc.isGrowthPdf ? 'blue' : 'gray')}</td><td>${fmtDate(doc.date)}</td>
             <td>${doc.isGrowthPdf
               ? html`<button class="btn btn-sm btn-primary" type="button" data-act="gi.downloadClientReport" data-agency="${agencyId}" data-client="${clientId}" data-report-id="${doc.id}">Download PDF</button>`
-              : doc.fileId ? actionForm(doc.projectId, doc.category === 'Agreements & Scope' ? 'invoice' : 'evidence', 'Download', '', doc.fileId) : '—'}</td></tr>`)}</tbody>
+              : doc.isClientPerfPdf
+                ? html`<div class="page-actions" style="gap:4px">
+                    <button class="btn btn-sm" type="button" data-act="creport.preview" data-agency="${agencyId}" data-client="${clientId}" data-role="client" data-id="${doc.id}">Preview</button>
+                    <button class="btn btn-sm btn-primary" type="button" data-act="creport.download" data-agency="${agencyId}" data-client="${clientId}" data-role="client" data-id="${doc.id}">Download PDF</button>
+                  </div>`
+                : doc.fileId ? actionForm(doc.projectId, doc.category === 'Agreements & Scope' ? 'invoice' : 'evidence', 'Download', '', doc.fileId) : '—'}</td></tr>`)}</tbody>
         </table></div>` : empty('No shared documents yet', 'Approved reports, evidence and agreements will appear here.'))}
         ${card('Engagement Reference Pack (Downloadable PDFs)', html`
           <p class="muted small" style="margin-bottom:10px">Download structured engagement documents for review or offline archiving.</p>

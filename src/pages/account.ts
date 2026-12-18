@@ -30,6 +30,7 @@ import { dashHeaderActions, getResolvedWorkspaceRange } from '../components/Dash
 import { renderGrowthIntelligencePage } from '../components/GrowthIntelligenceView.ts';
 import { growthActions, growthSubmits } from '../components/growthActions.ts';
 import { renderTeamsSmartDigestSettings, teamsUiActions, teamsUiSubmits } from '../components/TeamsSettingsPanel.ts';
+import { clientReportActions, clientReportSubmits } from '../components/ClientReportPublisher.ts';
 import { clientDirActions } from '../components/ClientOverviewCards.ts';
 import { invalidateClientBundle, cancelWorkspaceBundleRequests } from '../data/workspaceBundle.ts';
 import {sutramVoice} from '../voice/sutramVoiceController.ts';
@@ -2743,6 +2744,7 @@ actions({
   ...sutramActions,
   ...growthActions,
   ...teamsUiActions,
+  ...clientReportActions,
   ...dashHeaderActions,
   ...clientDirActions,
   'acct.signout': async () => {
@@ -3017,4 +3019,5 @@ actions({
   ...sutramSubmits,
   ...growthSubmits,
   ...teamsUiSubmits,
+  ...clientReportSubmits,
 });

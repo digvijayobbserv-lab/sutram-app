@@ -12,6 +12,7 @@ import { ClientOverviewDirectory, type ClientOverviewCardData } from '../compone
 import { computeCanonicalDelivery, computeCanonicalFinance, resolvePurchasedServices } from '../core/canonicalMetrics.ts';
 import { renderGrowthIntelligencePage } from '../components/GrowthIntelligenceView.ts';
 import { renderTeamsSmartDigestSettings } from '../components/TeamsSettingsPanel.ts';
+import { renderPublishClientReportSection } from '../components/ClientReportPublisher.ts';
 import type { Collection, OperationRow } from '../core/operations.ts';
 import { resolveStage, stageLabel, stageTone } from '../core/workflowEngine.ts';
 
@@ -364,7 +365,6 @@ export function accountWorkspacePage(opts: {
 
   // 4. PERFORMANCE & REPORTS
   if (tab === 'reports') {
-    const primaryView = scopedViews[0];
     return {
       title: `${agencyName} · Performance & Reports`,
       page: html`<div class="page">
@@ -375,11 +375,13 @@ export function accountWorkspacePage(opts: {
           <div class="kpi-strip-item"><small>Verified Deliverables</small><strong>${verifiedUnits} / ${committedUnits}</strong><span>Total committed</span></div>
           <div class="kpi-strip-item"><small>Published Reports</small><strong>${scopedReports.length}</strong><span>Visible in Client Workspace</span></div>
         </div>
-        ${primaryView ? card('Publish Client Report', html`<p class="muted small">Publish verified period delivery to the Client Workspace once internal QA is complete.</p>
-          ${deskForm(primaryView.project.id, 'report', 'Publish Client Report', html`<label>From<input type="date" name="from" required value="${today.slice(0, 8) + '01'}"></label><label>Through<input type="date" name="to" required value="${today}"></label>`)}`) : ''}
-        ${card('Report Management', scopedReports.length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Report Title</th><th>Period</th><th>Status</th></tr></thead><tbody>
-          ${scopedReports.map((r) => html`<tr><td class="strong">${r.title}</td><td>${fmtDate(r.period_start)}</td><td>${badge(r.state === 'published' ? 'Published' : 'In Preparation', r.state === 'published' ? 'green' : 'amber')}</td></tr>`)}
-        </tbody></table></div>` : empty('No reports recorded yet'))}
+        ${renderPublishClientReportSection({
+          agencyId,
+          role: 'account_manager',
+          clients,
+          projects,
+          scopedClientId: state.clientId || '',
+        })}
       </div>`,
     };
   }

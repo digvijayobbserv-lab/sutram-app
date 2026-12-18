@@ -80,6 +80,12 @@ import {
   sendTeamsAdaptiveCard,
 } from './teamsIntel.ts';
 import {
+  buildClientPerformancePdfBytes,
+  type ClientReportPdfData,
+  type ClientReportType,
+} from '../src/core/clientReportPdf.ts';
+import { generateClientPerformanceReport } from './clientReportIntel.ts';
+import {
   runRuleBasedQualityCheck,
   generateCrossSellPitch,
   autoOnboardWebsiteAndSow,
@@ -2310,6 +2316,417 @@ export function createAccountHandler(
         });
       } catch (e) {
         return getError(500, e instanceof Error ? e.message : 'Expansion deck generation failed.');
+      }
+    }
+
+    if (pathname === '/api/reports/client/list' && req.method === 'GET') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const agencyId = String(url.searchParams.get('agencyId') || '');
+        const reqClientId = String(url.searchParams.get('clientId') || '');
+        const reqRole = String(url.searchParams.get('role') || 'account_manager');
+        if (!UUID.test(agencyId)) return getError(400, 'Choose a valid agency.');
+        const isAgencyMember = await approved(user, agencyId) || await isPlatformOwner(user.id);
+        let isClientMember = false;
+        if (!isAgencyMember) {
+          if (!UUID.test(reqClientId)) return getError(403, 'Workspace access denied.');
+          const cu = await rows(`client_memberships?agency_id=eq.${agencyId}&client_id=eq.${reqClientId}&user_id=eq.${user.id}&status=eq.active&select=id`);
+          if (!cu.length) return getError(403, 'Client workspace access denied.');
+          isClientMember = true;
+        }
+        const effectiveRole = isClientMember ? 'client' : reqRole;
+
+        const workRes = await supabase(
+          `/rest/v1/op_work?agency_id=eq.${agencyId}&kind=eq.report&select=id,project_id,title,state,period_start,details,created_at&order=created_at.desc&limit=300`,
+          { method: 'GET' },
+          user.token,
+        );
+        const rowsList = workRes.ok ? await workRes.json() : [];
+        const items: any[] = [];
+        for (const w of Array.isArray(rowsList) ? rowsList : []) {
+          if (w.details?.report_kind !== 'client_performance_pdf' || !w.details?.meta) continue;
+          const meta = w.details.meta;
+          if (UUID.test(reqClientId) && meta.clientId !== reqClientId) continue;
+          const status = meta.status || (w.state === 'published' ? 'Published' : w.state === 'rework' ? 'Failed' : 'Draft');
+          if (effectiveRole === 'client' && status !== 'Published') continue;
+          items.push({
+            id: w.id,
+            reportName: w.title,
+            clientId: meta.clientId,
+            clientName: meta.clientName,
+            projectId: w.project_id,
+            projectName: meta.projectName,
+            reportingPeriod: `${meta.periodFrom} to ${meta.periodTo}`,
+            periodFrom: meta.periodFrom,
+            periodTo: meta.periodTo,
+            reportType: meta.reportType || 'Monthly',
+            createdBy: meta.createdBy || '',
+            status,
+            publishedAt: meta.publishedAt || null,
+            publishedBy: meta.publishedBy || null,
+            version: Number(meta.version || 1),
+            filename: meta.filename,
+            hasValidPdf: Boolean(w.details?.pdfBase64 && String(w.details.pdfBase64).length > 100),
+            errorMessage: meta.errorMessage || null,
+            insights: w.details?.pdfData?.insights || null,
+            additionalNotes: w.details?.pdfData?.additionalNotes || '',
+            createdAt: w.created_at,
+          });
+        }
+        return response(200, { ok: true, reports: items });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'Could not load client reports.');
+      }
+    }
+
+    if (pathname === '/api/reports/client/generate' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 32768);
+        if (body instanceof Response) return body;
+        const {
+          agencyId,
+          clientId,
+          projectId = '',
+          reportType = 'Monthly',
+          fromDate,
+          toDate,
+          additionalInsights = '',
+          role = 'account_manager',
+        } = body as Record<string, any>;
+        if (!UUID.test(String(agencyId || '')) || !UUID.test(String(clientId || ''))) {
+          return getError(400, 'Select a valid agency and client.');
+        }
+        if (!await approved(user, String(agencyId)) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
+        if (['client', 'execution', 'content'].includes(String(role))) {
+          return getError(403, 'Account Manager or Agency Admin role required to generate client reports.');
+        }
+
+        const pFrom = String(fromDate || `${new Date().toISOString().slice(0, 7)}-01`).slice(0, 10);
+        const pTo = String(toDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(pFrom) || !/^\d{4}-\d{2}-\d{2}$/.test(pTo) || pFrom > pTo) {
+          return getError(400, 'Choose a valid From and Through date range.');
+        }
+        const safeType: ClientReportType = reportType === 'Weekly' || reportType === 'Custom' ? reportType : 'Monthly';
+
+        const [agRows, clientRows, projRes, conRes, workRes] = await Promise.all([
+          rows(`agencies?id=eq.${agencyId}&select=name`).catch(() => []),
+          rows(`clients?agency_id=eq.${agencyId}&id=eq.${clientId}&select=id,name,industry,website`).catch(() => []),
+          supabase(`/rest/v1/op_projects?agency_id=eq.${agencyId}&client_id=eq.${clientId}&select=id,client_id,name,status`, { method: 'GET' }, user.token),
+          supabase(`/rest/v1/op_contracts?agency_id=eq.${agencyId}&select=id,project_id,terms`, { method: 'GET' }, user.token),
+          supabase(`/rest/v1/op_work?agency_id=eq.${agencyId}&kind=in.(task,dependency,report)&select=id,project_id,kind,title,state,due_on,period_start,details,created_at&order=created_at.desc&limit=1000`, { method: 'GET' }, user.token),
+        ]);
+        const client = clientRows[0];
+        if (!client) return getError(404, 'Client record not found.');
+        const projects = projRes.ok ? await projRes.json() : [];
+        const activeProj = (Array.isArray(projects) ? projects : []).filter((p: any) => p.status === 'active');
+        const targetProj = UUID.test(String(projectId || ''))
+          ? activeProj.find((p: any) => p.id === projectId) || projects.find((p: any) => p.id === projectId)
+          : activeProj[0] || projects[0];
+        if (!targetProj?.id) return getError(404, 'No project/service engagement found for this client.');
+
+        const contracts = conRes.ok ? await conRes.json() : [];
+        const workRows = workRes.ok ? await workRes.json() : [];
+
+        // Find prior reports for version numbering & previous completion comparison
+        const priorClientReports = (Array.isArray(workRows) ? workRows : []).filter(
+          (w: any) => w.kind === 'report' && w.details?.report_kind === 'client_performance_pdf' && w.details?.meta?.clientId === clientId,
+        );
+        const version = priorClientReports.length + 1;
+        const previousPct = priorClientReports[0]?.details?.pdfData?.completionPct ?? null;
+
+        try {
+          const gen = await generateClientPerformanceReport({
+            input: {
+              agencyId: String(agencyId),
+              agencyName: agRows[0]?.name || 'Opositive',
+              clientId: client.id,
+              clientName: client.name,
+              clientIndustry: client.industry || 'Digital',
+              clientWebsite: client.website || '',
+              projectId: UUID.test(String(projectId || '')) ? String(projectId) : undefined,
+              projectName: UUID.test(String(projectId || '')) ? targetProj.name : undefined,
+              reportType: safeType,
+              periodFrom: pFrom,
+              periodTo: pTo,
+              accountManagerName: user.applicant || user.email,
+              version,
+              projects: Array.isArray(projects) ? projects : [],
+              workRows: Array.isArray(workRows) ? workRows : [],
+              contracts: Array.isArray(contracts) ? contracts : [],
+              previousReportPct: previousPct,
+              additionalNotes: String(additionalInsights || '').trim().slice(0, 600),
+            },
+            userId: user.id,
+            env,
+            onTelemetry: recordAiTelemetry,
+          });
+
+          const headerStr = new TextDecoder().decode(gen.pdfBytes.slice(0, 8));
+          if (!headerStr.startsWith('%PDF-')) {
+            throw new Error('Generated PDF header failed verification.');
+          }
+          const pdfBase64 = Buffer.from(gen.pdfBytes).toString('base64');
+          const meta = {
+            clientId: client.id,
+            clientName: client.name,
+            projectId: targetProj.id,
+            projectName: gen.pdfData.projectName,
+            reportType: safeType,
+            periodFrom: pFrom,
+            periodTo: pTo,
+            version,
+            filename: gen.filename,
+            createdBy: user.email,
+            modelUsed: gen.modelUsed,
+            status: 'Draft',
+            generatedAt: new Date().toISOString(),
+          };
+          const reportTitle = `${client.name} · ${safeType} Performance Report (${pFrom} to ${pTo}) v${version}`;
+          const ins = await supabase(`/rest/v1/op_work`, {
+            method: 'POST',
+            headers: { Prefer: 'return=representation' },
+            body: JSON.stringify({
+              agency_id: agencyId,
+              project_id: targetProj.id,
+              kind: 'report',
+              title: reportTitle,
+              period_start: pFrom,
+              state: 'complete',
+              created_by: user.id,
+              details: {
+                report_kind: 'client_performance_pdf',
+                client_id: client.id,
+                meta,
+                pdfData: gen.pdfData,
+                pdfBase64,
+              },
+            }),
+          }, user.token);
+          if (!ins.ok) return getError(500, 'Could not persist generated report draft.');
+          const saved = await ins.json();
+          const savedId = Array.isArray(saved) && saved[0]?.id ? saved[0].id : '';
+          invalidateWorkspaceBundleCache(String(agencyId));
+
+          return response(200, {
+            ok: true,
+            report: {
+              id: savedId,
+              reportName: reportTitle,
+              ...meta,
+              reportingPeriod: `${pFrom} to ${pTo}`,
+              hasValidPdf: true,
+              insights: gen.pdfData.insights,
+              additionalNotes: gen.pdfData.additionalNotes || '',
+            },
+            filename: gen.filename,
+            mimeType: 'application/pdf',
+            base64: pdfBase64,
+          });
+        } catch (genErr) {
+          const msg = genErr instanceof Error ? genErr.message : 'PDF rendering failed';
+          const failMeta = {
+            clientId: client.id,
+            clientName: client.name,
+            projectId: targetProj.id,
+            projectName: targetProj.name,
+            reportType: safeType,
+            periodFrom: pFrom,
+            periodTo: pTo,
+            version,
+            filename: `${client.name.replace(/[^a-zA-Z0-9]+/g, '_')}_Performance_Report.pdf`,
+            createdBy: user.email,
+            status: 'Failed',
+            errorMessage: msg,
+          };
+          await supabase(`/rest/v1/op_work`, {
+            method: 'POST',
+            headers: { Prefer: 'return=minimal' },
+            body: JSON.stringify({
+              agency_id: agencyId,
+              project_id: targetProj.id,
+              kind: 'report',
+              title: `${client.name} · ${safeType} Performance Report (Failed v${version})`,
+              period_start: pFrom,
+              state: 'rework',
+              created_by: user.id,
+              details: { report_kind: 'client_performance_pdf', client_id: client.id, meta: failMeta },
+            }),
+          }, user.token).catch(() => {});
+          return getError(500, `Report generation failed: ${msg}`);
+        }
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'Report generation failed.');
+      }
+    }
+
+    if (pathname === '/api/reports/client/download' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 16384);
+        if (body instanceof Response) return body;
+        const { agencyId, clientId = '', reportId, role = 'account_manager' } = body as Record<string, any>;
+        if (!UUID.test(String(agencyId || '')) || !reportId) {
+          return getError(400, 'Valid agencyId and reportId are required.');
+        }
+        const isAgencyMember = await approved(user, String(agencyId)) || await isPlatformOwner(user.id);
+        let isClientMember = false;
+        if (!isAgencyMember) {
+          if (!UUID.test(String(clientId || ''))) return getError(403, 'Workspace access denied.');
+          const cu = await rows(`client_memberships?agency_id=eq.${agencyId}&client_id=eq.${clientId}&user_id=eq.${user.id}&status=eq.active&select=id`);
+          if (!cu.length) return getError(403, 'Client workspace access denied.');
+          isClientMember = true;
+        }
+        const effectiveRole = isClientMember ? 'client' : String(role || 'account_manager');
+
+        const rRes = await supabase(
+          `/rest/v1/op_work?id=eq.${reportId}&agency_id=eq.${agencyId}&select=id,project_id,title,state,details`,
+          { method: 'GET' },
+          user.token,
+        );
+        const rRows = rRes.ok ? await rRes.json() : [];
+        const row = Array.isArray(rRows) ? rRows[0] : null;
+        if (!row || row.details?.report_kind !== 'client_performance_pdf') {
+          return getError(404, 'Stored client report not found.');
+        }
+        const meta = row.details.meta || {};
+        const status = meta.status || (row.state === 'published' ? 'Published' : 'Draft');
+        if (effectiveRole === 'client' && (status !== 'Published' || (UUID.test(String(clientId || '')) && meta.clientId !== clientId) || (!UUID.test(String(clientId || '')) && isClientMember))) {
+          return getError(403, 'Access restricted: clients may download only published reports for their own workspace.');
+        }
+        if (!row.details.pdfBase64) return getError(409, 'No valid generated PDF is stored for this report.');
+
+        return response(200, {
+          ok: true,
+          cachedPdf: true,
+          filename: meta.filename || 'Client_Performance_Report.pdf',
+          mimeType: 'application/pdf',
+          base64: row.details.pdfBase64,
+          meta: { ...meta, id: row.id, status },
+        });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'Report download failed.');
+      }
+    }
+
+    if (pathname === '/api/reports/client/publish' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 32768);
+        if (body instanceof Response) return body;
+        const { agencyId, reportId, role = 'account_manager', editedInsights, additionalNotes } = body as Record<string, any>;
+        if (!UUID.test(String(agencyId || '')) || !reportId) {
+          return getError(400, 'Valid agencyId and reportId are required.');
+        }
+        if (!await approved(user, String(agencyId)) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
+        if (['client', 'execution', 'content'].includes(String(role))) {
+          return getError(403, 'Account Manager or Agency Admin approval is required to publish client reports.');
+        }
+
+        const rRes = await supabase(
+          `/rest/v1/op_work?id=eq.${reportId}&agency_id=eq.${agencyId}&select=id,project_id,title,state,details`,
+          { method: 'GET' },
+          user.token,
+        );
+        const rRows = rRes.ok ? await rRes.json() : [];
+        const row = Array.isArray(rRows) ? rRows[0] : null;
+        if (!row || row.details?.report_kind !== 'client_performance_pdf') {
+          return getError(404, 'Client performance report draft not found.');
+        }
+
+        let pdfBase64 = String(row.details.pdfBase64 || '');
+        let pdfData = row.details.pdfData as ClientReportPdfData | undefined;
+        const meta = { ...(row.details.meta || {}) };
+
+        // If Account Manager edited insights before publishing, re-render fresh 5-page PDF
+        if (pdfData && (editedInsights || additionalNotes !== undefined)) {
+          pdfData = {
+            ...pdfData,
+            ...(editedInsights ? { insights: { ...pdfData.insights, ...editedInsights } } : {}),
+            ...(additionalNotes !== undefined ? { additionalNotes: String(additionalNotes || '') } : {}),
+          };
+          const bytes = buildClientPerformancePdfBytes(pdfData);
+          pdfBase64 = Buffer.from(bytes).toString('base64');
+        }
+
+        if (!pdfBase64 || pdfBase64.length < 100) {
+          return getError(400, 'Cannot publish: generate a valid 5-page PDF report first.');
+        }
+        const decodedPrefix = Buffer.from(pdfBase64.slice(0, 16), 'base64').toString('ascii');
+        if (!decodedPrefix.startsWith('%PDF-')) {
+          return getError(400, 'Cannot publish: stored PDF failed binary validation.');
+        }
+
+        // Persist reference inside op_files storage registry
+        let fileId = row.details.file_id || null;
+        if (!fileId && row.project_id) {
+          const objKey = `reports/${meta.clientId || agencyId}/${String(meta.filename || 'report.pdf').replace(/[^a-zA-Z0-9._-]+/g, '_')}-${Date.now().toString(36)}`;
+          const fRes = await supabase(`/rest/v1/op_files`, {
+            method: 'POST',
+            headers: { Prefer: 'return=representation' },
+            body: JSON.stringify({
+              agency_id: agencyId,
+              project_id: row.project_id,
+              category: 'evidence',
+              object_key: objKey,
+              uploader: user.id,
+            }),
+          }, user.token).catch(() => null);
+          if (fRes && fRes.ok) {
+            const fRows = await fRes.json();
+            fileId = Array.isArray(fRows) ? fRows[0]?.id : null;
+          }
+        }
+
+        const publishedAt = new Date().toISOString();
+        const publishedBy = user.applicant || user.email;
+        const nextMeta = {
+          ...meta,
+          status: 'Published',
+          publishedAt,
+          publishedBy,
+          fileId,
+        };
+        const updRes = await supabase(`/rest/v1/op_work?id=eq.${reportId}&agency_id=eq.${agencyId}`, {
+          method: 'PATCH',
+          headers: { Prefer: 'return=minimal' },
+          body: JSON.stringify({
+            state: 'published',
+            ...(fileId ? { file_id: fileId } : {}),
+            details: { ...row.details, pdfData, pdfBase64, file_id: fileId, status: 'Published', meta: nextMeta },
+          }),
+        }, user.token);
+        if (!updRes.ok) return getError(500, 'Could not mark client report as Published.');
+        invalidateWorkspaceBundleCache(String(agencyId));
+
+        // Notify Client & Account Manager via Microsoft Teams Smart Digest + optional Resend Email
+        void emitCriticalTeamsEvent({
+          agencyId: String(agencyId),
+          eventType: 'monthly_report_ready',
+          clientId: meta.clientId,
+          clientName: String(meta.clientName || 'Client'),
+          projectName: String(meta.projectName || 'Engagement'),
+          itemTitle: String(row.title || meta.filename || 'Performance Report'),
+          reason: `Published by ${publishedBy} (${meta.periodFrom} to ${meta.periodTo})`,
+          entityId: String(reportId),
+          actorId: user.id,
+          token: user.token,
+          targetRoles: ['client', 'account_manager'],
+        });
+
+        return response(200, {
+          ok: true,
+          published: true,
+          report: { id: reportId, reportName: row.title, ...nextMeta, base64: pdfBase64 },
+          filename: nextMeta.filename,
+          base64: pdfBase64,
+        });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'Report publication failed.');
       }
     }
 
