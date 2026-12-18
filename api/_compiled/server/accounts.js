@@ -93,6 +93,8 @@ import {
                               
 } from './showdownIntel.js';
 import { generateDocument, getAgencyBranding } from '../src/core/documentEngine.js';
+import { buildProfessionalInvoicePdf, getOrganizationBillingProfile } from '../src/core/invoiceEngine.js';
+import { collectClientDocuments, inferDocFileMeta } from './clientDocuments.js';
 import { getPublicPricingPayload } from '../src/core/pricingPlans.js';
 import {
   computeCanonicalFinance,
@@ -2730,6 +2732,372 @@ export function createAccountHandler(
       }
     }
 
+    // -------------------------------------------------------------------------
+    // CLIENT DOCUMENT CENTRE: UNIFIED LIST, LAZY BINARY DOWNLOAD & SHARE/RECOVERY
+    // -------------------------------------------------------------------------
+    if (pathname === '/api/client/documents' && req.method === 'GET') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const agencyId = String(url.searchParams.get('agencyId') || '');
+        const clientId = String(url.searchParams.get('clientId') || '');
+        const requestedRole = String(url.searchParams.get('role') || 'client');
+        if (!UUID.test(agencyId) || !UUID.test(clientId)) return getError(400, 'Choose a valid agency and client.');
+
+        const [clientRows, isAgencyMember] = await Promise.all([
+          rows(`clients?id=eq.${clientId}&agency_id=eq.${agencyId}&select=id,name,industry`),
+          approved(user, agencyId).then(async (ok) => ok || await isPlatformOwner(user.id)),
+        ]);
+        const clientRow = Array.isArray(clientRows) ? clientRows[0] : null;
+        if (!clientRow) return getError(404, 'Client workspace not found in this agency.');
+
+        let membershipRole = '';
+        if (!isAgencyMember) {
+          const cm = await rows(
+            `client_memberships?agency_id=eq.${agencyId}&client_id=eq.${clientId}&user_id=eq.${user.id}&status=eq.active&select=id,role`,
+          );
+          if (!Array.isArray(cm) || !cm.length) return getError(403, 'Access denied to this client workspace.');
+          membershipRole = String(cm[0]?.role || 'client_viewer');
+        }
+
+        const isCommercialAllowed =
+          (isAgencyMember && requestedRole !== 'client_viewer') ||
+          (!isAgencyMember && membershipRole !== 'client_viewer');
+
+        const projRes = await supabase(
+          `/rest/v1/op_projects?agency_id=eq.${agencyId}&client_id=eq.${clientId}&select=id,client_id,name,status`,
+          { method: 'GET' },
+          user.token,
+        );
+        const projects        = projRes.ok ? await projRes.json() : [];
+        const pidList = (Array.isArray(projects) ? projects : []).map((p) => p.id).filter(Boolean);
+        const pidFilter = pidList.length ? `&project_id=in.(${pidList.join(',')})` : `&project_id=eq.00000000-0000-0000-0000-000000000000`;
+
+        const [contractsRes, invRes, payRes, workRes, filesRes] = await Promise.all([
+          supabase(`/rest/v1/op_contracts?agency_id=eq.${agencyId}${pidFilter}&select=*`, { method: 'GET' }, user.token),
+          isCommercialAllowed
+            ? supabase(`/rest/v1/op_invoices?agency_id=eq.${agencyId}${pidFilter}&select=*`, { method: 'GET' }, user.token)
+            : Promise.resolve(null),
+          isCommercialAllowed
+            ? supabase(`/rest/v1/op_payments?agency_id=eq.${agencyId}${pidFilter}&select=*`, { method: 'GET' }, user.token)
+            : Promise.resolve(null),
+          supabase(
+            `/rest/v1/op_work?agency_id=eq.${agencyId}${pidFilter}&select=id,project_id,kind,state,title,period_start,period_end,due_on,completed_on,verified_on,file_id,details,created_at,updated_at&limit=350`,
+            { method: 'GET' },
+            user.token,
+          ),
+          supabase(
+            `/rest/v1/op_files?agency_id=eq.${agencyId}${pidFilter}&select=id,project_id,category,object_key,created_at&limit=200`,
+            { method: 'GET' },
+            user.token,
+          ),
+        ]);
+
+        const contracts = contractsRes?.ok ? await contractsRes.json() : [];
+        const invoices = invRes?.ok ? await invRes.json() : [];
+        const payments = payRes?.ok ? await payRes.json() : [];
+        const workItems = workRes?.ok ? await workRes.json() : [];
+        const files = filesRes?.ok ? await filesRes.json() : [];
+
+        const collected = collectClientDocuments({
+          agencyId,
+          clientId,
+          clientName: clientRow.name,
+          projects: Array.isArray(projects) ? projects : [],
+          contracts: Array.isArray(contracts) ? contracts : [],
+          invoices: Array.isArray(invoices) ? invoices : [],
+          payments: Array.isArray(payments) ? payments : [],
+          workItems: Array.isArray(workItems) ? workItems : [],
+          files: Array.isArray(files) ? files : [],
+        });
+
+        const visibleDocs = isCommercialAllowed
+          ? collected.documents
+          : collected.documents.filter((d) => d.category !== 'Billing & Invoices');
+
+        return response(200, {
+          ok: true,
+          clientId,
+          clientName: clientRow.name,
+          documents: visibleDocs,
+          recoveryFlags: isAgencyMember ? collected.recoveryFlags : [],
+          summary: collected.summary,
+        });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'Failed to load client documents.');
+      }
+    }
+
+    if (pathname === '/api/client/documents/download' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 32768);
+        if (body instanceof Response) return body;
+        const { agencyId, clientId, documentId } = body       ;
+        if (!UUID.test(String(agencyId || '')) || !UUID.test(String(clientId || '')) || !documentId) {
+          return getError(400, 'Provide agencyId, clientId, and documentId.');
+        }
+
+        const [clientRows, isAgencyMember] = await Promise.all([
+          rows(`clients?id=eq.${clientId}&agency_id=eq.${agencyId}&select=id,name`),
+          approved(user, String(agencyId)).then(async (ok) => ok || await isPlatformOwner(user.id)),
+        ]);
+        const clientRow = Array.isArray(clientRows) ? clientRows[0] : null;
+        if (!clientRow) return getError(404, 'Client workspace not found.');
+
+        let membershipRole = '';
+        if (!isAgencyMember) {
+          const cm = await rows(
+            `client_memberships?agency_id=eq.${agencyId}&client_id=eq.${clientId}&user_id=eq.${user.id}&status=eq.active&select=id,role`,
+          );
+          if (!Array.isArray(cm) || !cm.length) return getError(403, 'Access denied to this client document.');
+          membershipRole = String(cm[0]?.role || 'client_viewer');
+        }
+
+        const projRes = await supabase(
+          `/rest/v1/op_projects?agency_id=eq.${agencyId}&client_id=eq.${clientId}&select=id,client_id,name,status`,
+          { method: 'GET' },
+          user.token,
+        );
+        const projects        = projRes.ok ? await projRes.json() : [];
+        const pidList = (Array.isArray(projects) ? projects : []).map((p) => p.id).filter(Boolean);
+        const pidFilter = pidList.length ? `&project_id=in.(${pidList.join(',')})` : `&project_id=eq.00000000-0000-0000-0000-000000000000`;
+
+        const [contractsRes, invRes, payRes, workRes, filesRes] = await Promise.all([
+          supabase(`/rest/v1/op_contracts?agency_id=eq.${agencyId}${pidFilter}&select=*`, { method: 'GET' }, user.token),
+          supabase(`/rest/v1/op_invoices?agency_id=eq.${agencyId}${pidFilter}&select=*`, { method: 'GET' }, user.token),
+          supabase(`/rest/v1/op_payments?agency_id=eq.${agencyId}${pidFilter}&select=*`, { method: 'GET' }, user.token),
+          supabase(
+            `/rest/v1/op_work?agency_id=eq.${agencyId}${pidFilter}&select=id,project_id,kind,state,title,period_start,period_end,due_on,completed_on,verified_on,file_id,details,created_at,updated_at&limit=350`,
+            { method: 'GET' },
+            user.token,
+          ),
+          supabase(
+            `/rest/v1/op_files?agency_id=eq.${agencyId}${pidFilter}&select=id,project_id,category,object_key,created_at&limit=200`,
+            { method: 'GET' },
+            user.token,
+          ),
+        ]);
+
+        const collected = collectClientDocuments({
+          agencyId: String(agencyId),
+          clientId: String(clientId),
+          clientName: clientRow.name,
+          projects: Array.isArray(projects) ? projects : [],
+          contracts: contractsRes?.ok ? await contractsRes.json() : [],
+          invoices: invRes?.ok ? await invRes.json() : [],
+          payments: payRes?.ok ? await payRes.json() : [],
+          workItems: workRes?.ok ? await workRes.json() : [],
+          files: filesRes?.ok ? await filesRes.json() : [],
+        });
+
+        const doc = collected.documents.find((d) => d.id === String(documentId));
+        if (!doc) return getError(404, 'Document not found or not shared with this client.');
+        if (!isAgencyMember && membershipRole === 'client_viewer' && doc.category === 'Billing & Invoices') {
+          return getError(403, 'Billing documents require commercial stakeholder access.');
+        }
+
+        // 1. Resolve inline binary stored in linked op_work record
+        const workList        = workRes?.ok ? await (async () => {
+          // Use exact single-record lookup when sourceWorkId is known so details are fresh
+          if (!doc.sourceWorkId) return [];
+          const wr = await supabase(`/rest/v1/op_work?id=eq.${doc.sourceWorkId}&agency_id=eq.${agencyId}&select=id,details`, { method: 'GET' }, user.token);
+          return wr.ok ? await wr.json() : [];
+        })() : [];
+        const srcWork = Array.isArray(workList) ? workList[0] : null;
+        const inlineBase64 = srcWork?.details?.pdfBase64 || srcWork?.details?.fileBase64;
+        if (typeof inlineBase64 === 'string' && inlineBase64.length > 20) {
+          return response(200, {
+            ok: true,
+            documentId: doc.id,
+            filename: doc.filename,
+            mimeType: doc.mimeType,
+            fileExt: doc.fileExt,
+            base64: inlineBase64,
+          });
+        }
+
+        // 2. Fallback: fetch binary from Supabase Storage sutram-operations bucket
+        if (doc.storageKey) {
+          const storageRes = await supabase(
+            `/storage/v1/object/authenticated/sutram-operations/${doc.storageKey}`,
+            { method: 'GET' },
+            user.token,
+          );
+          if (storageRes.ok) {
+            const bytes = Buffer.from(await storageRes.arrayBuffer());
+            if (bytes.length > 0) {
+              return response(200, {
+                ok: true,
+                documentId: doc.id,
+                filename: doc.filename,
+                mimeType: doc.mimeType,
+                fileExt: doc.fileExt,
+                base64: bytes.toString('base64'),
+              });
+            }
+          }
+        }
+
+        // 3. External approved deliverable link
+        if (doc.externalUrl) {
+          return response(200, {
+            ok: true,
+            documentId: doc.id,
+            filename: doc.filename,
+            mimeType: doc.mimeType,
+            fileExt: doc.fileExt,
+            externalUrl: doc.externalUrl,
+          });
+        }
+
+        // Zero fake file fabrication: explicitly report missing binary for Admin recovery
+        return response(404, {
+          ok: false,
+          missingFile: true,
+          documentId: doc.id,
+          error: 'Stored document file is missing or unavailable. Agency Administrator has been flagged for document recovery.',
+        });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'Document download failed.');
+      }
+    }
+
+    if (pathname === '/api/client/documents/share' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 6 * 1024 * 1024);
+        if (body instanceof Response) return body;
+        const {
+          agencyId,
+          clientId,
+          projectId,
+          title,
+          filename,
+          mimeType,
+          fileBase64,
+          category = 'Strategy & Deliverables',
+          service,
+          period,
+          recoveryInvoiceId,
+          recoveryContractId,
+        } = body       ;
+
+        if (!UUID.test(String(agencyId || '')) || !UUID.test(String(clientId || ''))) {
+          return getError(400, 'Select a valid agency and client.');
+        }
+        const isAgencyMember = await approved(user, String(agencyId)) || await isPlatformOwner(user.id);
+        if (!isAgencyMember) return getError(403, 'Only authorized agency team members can share or recover client documents.');
+
+        if (typeof fileBase64 !== 'string' || fileBase64.length < 16) {
+          return getError(400, 'Attach a valid document file to share.');
+        }
+
+        let targetProjectId = String(projectId || '');
+        if (!UUID.test(targetProjectId)) {
+          const pr = await supabase(`/rest/v1/op_projects?agency_id=eq.${agencyId}&client_id=eq.${clientId}&select=id&limit=1`, { method: 'GET' }, user.token);
+          const pRows = pr.ok ? await pr.json() : [];
+          targetProjectId = Array.isArray(pRows) && pRows[0]?.id ? String(pRows[0].id) : '';
+        }
+        if (!UUID.test(targetProjectId)) return getError(400, 'Client has no active project to attach this document.');
+
+        const meta = inferDocFileMeta(filename || title, mimeType, 'pdf');
+        const safeCategory = [
+          'Contracts & Agreements',
+          'Billing & Invoices',
+          'Performance Reports',
+          'Strategy & Deliverables',
+          'Meeting Documents',
+        ].includes(String(category))
+          ? String(category)
+          : 'Strategy & Deliverables';
+        const storageCat =
+          safeCategory === 'Contracts & Agreements' ? 'contract'
+          : safeCategory === 'Billing & Invoices' ? 'invoice'
+          : safeCategory === 'Meeting Documents' ? 'meeting'
+          : 'deliverable';
+        const cleanFilename = String(filename || `${title || 'Document'}.${meta.fileExt}`).trim().slice(0, 140);
+
+        const fRes = await supabase(`/rest/v1/op_files`, {
+          method: 'POST',
+          headers: { Prefer: 'return=representation' },
+          body: JSON.stringify({
+            agency_id: agencyId,
+            project_id: targetProjectId,
+            category: storageCat,
+            object_key: `${storageCat}/${Date.now()}-${cleanFilename.toLowerCase().replace(/[^a-z0-9.-]+/g, '-')}`,
+            uploader: user.id,
+          }),
+        }, user.token);
+        const fRows = fRes.ok ? await fRes.json() : [];
+        const fileId = Array.isArray(fRows) ? fRows[0]?.id || null : null;
+
+        const kind = safeCategory === 'Contracts & Agreements' ? 'sow' : 'report';
+        const reportKind =
+          safeCategory === 'Meeting Documents' ? 'meeting_doc'
+          : safeCategory === 'Billing & Invoices' ? 'invoice_pdf'
+          : safeCategory === 'Performance Reports' ? 'client_shared_report'
+          : undefined;
+
+        const wRes = await supabase(`/rest/v1/op_work`, {
+          method: 'POST',
+          headers: { Prefer: 'return=representation' },
+          body: JSON.stringify({
+            agency_id: agencyId,
+            project_id: targetProjectId,
+            kind,
+            state: 'published',
+            title: String(title || cleanFilename).slice(0, 160),
+            ...(fileId ? { file_id: fileId } : {}),
+            details: {
+              doc_category: safeCategory,
+              ...(reportKind ? { report_kind: reportKind } : {}),
+              ...(recoveryInvoiceId ? { invoice_pdf_for: recoveryInvoiceId } : {}),
+              ...(recoveryContractId ? { contract_id: recoveryContractId } : {}),
+              client_shared: true,
+              approved_for_client: true,
+              filename: cleanFilename,
+              mimeType: meta.mimeType,
+              fileExt: meta.fileExt,
+              service: String(service || '').slice(0, 80) || undefined,
+              period: String(period || '').slice(0, 80) || undefined,
+              sharedOn: new Date().toISOString().slice(0, 10),
+              sharedBy: user.applicant || user.email,
+              file_id: fileId,
+              fileBase64,
+            },
+          }),
+        }, user.token);
+        if (!wRes.ok) {
+          const err = await wRes.json().catch(() => ({}));
+          return getError(409, err.message || 'Could not save shared client document.');
+        }
+
+        if (recoveryInvoiceId && fileId && UUID.test(String(recoveryInvoiceId))) {
+          await supabase(`/rest/v1/op_invoices?id=eq.${recoveryInvoiceId}&agency_id=eq.${agencyId}`, {
+            method: 'PATCH',
+            headers: { Prefer: 'return=minimal' },
+            body: JSON.stringify({ file_id: fileId }),
+          }, user.token).catch(() => {});
+        }
+
+        const createdWork = await wRes.json();
+        invalidateWorkspaceBundleCache(String(agencyId));
+        return response(200, {
+          ok: true,
+          shared: true,
+          workId: Array.isArray(createdWork) ? createdWork[0]?.id : createdWork?.id,
+          fileId,
+          category: safeCategory,
+          filename: cleanFilename,
+        });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'Sharing document failed.');
+      }
+    }
+
     if (pathname === '/api/intelligence/churn-radar' && (req.method === 'GET' || req.method === 'POST')) {
       try {
         const user = await requireUser(req);
@@ -4841,6 +5209,60 @@ export function createAccountHandler(
           return getError(409, err.message || 'Could not raise invoice.');
         }
         const updated = await updRes.json();
+        // Also persist real Tax Invoice PDF bytes linked to this invoice so Finance & Client Document Centre serve the same genuine PDF
+        try {
+          const projRows = await rows(`op_projects?id=eq.${inv.project_id}&agency_id=eq.${agencyId}&select=name,client_id`);
+          const proj = Array.isArray(projRows) ? projRows[0] : null;
+          const clientRows = proj?.client_id ? await rows(`clients?id=eq.${proj.client_id}&agency_id=eq.${agencyId}&select=name`) : [];
+          const agRows = await rows(`agencies?id=eq.${agencyId}&select=name`);
+          const org = getOrganizationBillingProfile(String(agencyId), agRows?.[0]?.name || 'Sutram Partner Agency');
+          const clientName = String(clientRows?.[0]?.name || 'Client');
+          const issueDate = String(invoiceOn || inv.invoice_on || todayIso);
+          const dueDate = String(dueOn || inv.due_on || new Date(Date.now() + 15 * 86400000).toISOString().slice(0, 10));
+          const pdfBytes = buildProfessionalInvoicePdf({
+            org,
+            client: { legalName: clientName, brandName: clientName },
+            invoice: {
+              number: cleanNo,
+              issueDate,
+              dueDate,
+              period: String(inv.phase && inv.phase !== 'pre' ? inv.phase : issueDate.slice(0, 7)),
+              currency: String(inv.currency || 'INR'),
+              supplyType: 'Intra-State (CGST + SGST)',
+              tdsMinor,
+              paymentStatus: 'Issued',
+            },
+            lines: [{
+              description: `${proj?.name || 'Agency Retainer Services'} (${cleanNo})`,
+              hsnSac: '998314',
+              qty: 1,
+              rateMinor: baseMinor,
+              taxRateBps: safeGstBps,
+            }],
+          });
+          await supabase(`/rest/v1/op_work`, {
+            method: 'POST',
+            headers: { Prefer: 'return=minimal' },
+            body: JSON.stringify({
+              agency_id: agencyId,
+              project_id: inv.project_id,
+              kind: 'report',
+              state: 'published',
+              title: `${cleanNo} — Tax Invoice`,
+              file_id: fileId,
+              details: {
+                report_kind: 'invoice_pdf',
+                invoice_pdf_for: invoiceId,
+                file_id: fileId,
+                filename: `${cleanNo}.pdf`,
+                mimeType: 'application/pdf',
+                pdfBase64: Buffer.from(pdfBytes).toString('base64'),
+              },
+            }),
+          }, user.token);
+        } catch {
+          // Non-blocking: invoice row and file reference already updated cleanly
+        }
         await supabase(`/rest/v1/op_audit`, {
           method: 'POST',
           headers: { Prefer: 'return=minimal' },

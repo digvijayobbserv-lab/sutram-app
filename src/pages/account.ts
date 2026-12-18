@@ -31,6 +31,7 @@ import { renderGrowthIntelligencePage } from '../components/GrowthIntelligenceVi
 import { growthActions, growthSubmits } from '../components/growthActions.ts';
 import { renderTeamsSmartDigestSettings, teamsUiActions, teamsUiSubmits } from '../components/TeamsSettingsPanel.ts';
 import { clientReportActions, clientReportSubmits } from '../components/ClientReportPublisher.ts';
+import { clientDocActions, clientDocSubmits } from '../components/ClientDocumentCentre.ts';
 import { clientDirActions } from '../components/ClientOverviewCards.ts';
 import { invalidateClientBundle, cancelWorkspaceBundleRequests } from '../data/workspaceBundle.ts';
 import {sutramVoice} from '../voice/sutramVoiceController.ts';
@@ -2745,6 +2746,7 @@ actions({
   ...growthActions,
   ...teamsUiActions,
   ...clientReportActions,
+  ...clientDocActions,
   ...dashHeaderActions,
   ...clientDirActions,
   'acct.signout': async () => {
@@ -3020,4 +3022,5 @@ actions({
   ...growthSubmits,
   ...teamsUiSubmits,
   ...clientReportSubmits,
+  ...clientDocSubmits,
 });

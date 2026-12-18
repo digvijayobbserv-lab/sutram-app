@@ -10,6 +10,7 @@ import type { Collection, OperationRow } from '../core/operations.ts';
 import { resolveStage } from '../core/workflowEngine.ts';
 import { fetchWorkspaceBundle, synthesizeProjectViews, type WorkspaceBundle } from '../data/workspaceBundle.ts';
 import { DashboardHeader, dashboardSkeleton, getResolvedWorkspaceRange } from '../components/DashboardHeader.ts';
+import { renderClientDocumentCentre } from '../components/ClientDocumentCentre.ts';
 
 type Row = Record<string, any>;
 
@@ -448,52 +449,18 @@ export function clientWorkspacePage(opts: {
     };
   }
 
-  // 7. DOCUMENTS
+  // 7. DOCUMENTS (CLIENT DOCUMENT CENTRE)
   if (tab === 'documents') {
-    const docs = [
-      ...reports.map((r) => ({
-        id: r.id,
-        isGrowthPdf: r.details?.report_kind === 'growth_intelligence_pdf',
-        isClientPerfPdf: r.details?.report_kind === 'client_performance_pdf',
-        name: r.title,
-        category: r.details?.report_kind === 'growth_intelligence_pdf' ? 'Growth Opportunity Reports' : 'Performance Reports',
-        date: r.period_start,
-        projectId: '',
-        fileId: '',
-      })),
-      ...allDelivery.filter((d) => d.proof).map((d) => ({ id: '', isGrowthPdf: false, isClientPerfPdf: false, name: d.title + ' (Proof of Work)', category: 'Deliverables & Evidence', date: d.verified, projectId: d.projectId, fileId: d.proof })),
-      ...invoices.filter((i) => i.file_id).map((i) => ({ id: '', isGrowthPdf: false, isClientPerfPdf: false, name: i.external_no || i.phase, category: 'Agreements & Scope', date: i.invoice_on, projectId: i.project_id, fileId: i.file_id })),
-    ];
     return {
       title: `${clientName} · Documents`,
-      page: html`<div class="page">
-        <div class="page-head"><div><h1 style="margin:0">Documents</h1><p class="muted">Everything shared during your engagement, organized in one secure workspace.</p></div></div>
-        ${card('Shared Document Repository', docs.length ? html`<div class="table-wrap"><table class="data-table">
-          <thead><tr><th>Document Name</th><th>Category</th><th>Updated On</th><th>Action</th></tr></thead>
-          <tbody>${docs.map((doc) => html`<tr><td class="strong">${doc.name}</td><td>${badge(doc.category, doc.isGrowthPdf ? 'blue' : 'gray')}</td><td>${fmtDate(doc.date)}</td>
-            <td>${doc.isGrowthPdf
-              ? html`<button class="btn btn-sm btn-primary" type="button" data-act="gi.downloadClientReport" data-agency="${agencyId}" data-client="${clientId}" data-report-id="${doc.id}">Download PDF</button>`
-              : doc.isClientPerfPdf
-                ? html`<div class="page-actions" style="gap:4px">
-                    <button class="btn btn-sm" type="button" data-act="creport.preview" data-agency="${agencyId}" data-client="${clientId}" data-role="client" data-id="${doc.id}">Preview</button>
-                    <button class="btn btn-sm btn-primary" type="button" data-act="creport.download" data-agency="${agencyId}" data-client="${clientId}" data-role="client" data-id="${doc.id}">Download PDF</button>
-                  </div>`
-                : doc.fileId ? actionForm(doc.projectId, doc.category === 'Agreements & Scope' ? 'invoice' : 'evidence', 'Download', '', doc.fileId) : '—'}</td></tr>`)}</tbody>
-        </table></div>` : empty('No shared documents yet', 'Approved reports, evidence and agreements will appear here.'))}
-        ${card('Engagement Reference Pack (Downloadable PDFs)', html`
-          <p class="muted small" style="margin-bottom:10px">Download structured engagement documents for review or offline archiving.</p>
-          <div class="page-actions" style="flex-wrap:wrap;gap:8px">
-            ${[
-              ['statement_of_work', 'Scope of Work (SOW)', 'pdf'],
-              ['client_agreement', 'Service Agreement', 'pdf'],
-              ['content_brief', 'Reddit & SEO Content Brief', 'pdf'],
-              ['performance_report', 'Monthly Performance Report', 'pdf'],
-              ['meeting_summary', 'Meeting Summary & Action Plan', 'pdf'],
-              ['quality_assessment', 'SEO/GEO Audit & QC Report', 'pdf'],
-            ].map(([tpl, lbl, fmt]) => html`<button class="btn btn-sm" type="button" data-act="doc.generate" data-agency="${agencyId}" data-client="${clientId}" data-cname="${clientName}" data-role="${role}" data-audience="client" data-tpl="${tpl}" data-fmt="${fmt}" data-title="${clientName} — ${lbl}">Download ${lbl}</button>`)}
-          </div>
-        `)}
-      </div>`,
+      page: renderClientDocumentCentre({
+        agencyId,
+        clientId,
+        clientName,
+        role,
+        isCommercial,
+        projects: projects.map((p) => ({ id: p.id, name: p.name })),
+      }),
     };
   }
 
@@ -520,7 +487,7 @@ export function clientWorkspacePage(opts: {
             const st = out === 0 ? badge('Paid', 'green') : i.due_on && i.due_on < today ? badge('Overdue', 'red') : Number(bal?.received_minor || 0) > 0 ? badge('Partially Paid', 'amber') : badge('Issued', 'blue');
             return html`<tr><td class="strong">${i.external_no || i.phase}</td><td>${fmtDate(i.invoice_on)}</td><td>${fmtDate(i.due_on)}</td>
               <td style="text-align:right">${fmtMoney(i.currency, i.gross_minor)}</td><td style="text-align:right">${fmtMoney(i.currency, out)}</td><td>${st}</td>
-              <td>${i.file_id ? actionForm(i.project_id, 'invoice', 'Download Invoice', '', i.file_id) : '—'}</td></tr>`;
+              <td>${i.file_id ? html`<button class="btn btn-sm btn-primary" type="button" data-act="cdoc.download" data-id="invoice:${i.id}" data-agency="${agencyId}" data-client="${clientId}">Download Invoice</button>` : '—'}</td></tr>`;
           })}</tbody>
         </table></div>` : empty("You're up to date with your payments", 'Issued invoices will appear here.'))}
       </div>`,
