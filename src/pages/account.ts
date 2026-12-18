@@ -681,7 +681,7 @@ function agencyAdminPage(me: AccountMe, agency: AgencyAccess, tab: string, clien
       navFn:(q)=>{
         const ql=q.toLowerCase();
         const links:{label:string;href:string}[]=[];
-        if(/client|health|attention|vistara/.test(ql))links.push({label:'Open Clients',href:`${base}/clients`});
+        if(/client|health|attention|vardaan|aranya|kaveri|nirmaan|zestora/.test(ql))links.push({label:'Open Clients',href:`${base}/clients`});
         if(/mrr|invoic|pay|overdue|financ/.test(ql))links.push({label:'Open Finance',href:`${base}/finance`});
         if(/founder|report/.test(ql))links.push({label:'Founder\'s Report',href:`${base}/reports`});
         if(/qc|quality|approv/.test(ql))links.push({label:'Quality Centre',href:`${base}/qa-centre`});

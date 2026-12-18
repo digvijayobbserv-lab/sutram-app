@@ -527,7 +527,7 @@ export function executionWorkspacePage(opts: {
           greetingSummary: `Track pending submissions, content dependencies, QC queue, and due dates across your assigned deliverables.`,
           suggestedPrompts: [
             'What do I need to submit today?',
-            'What work is pending for Vistara Living?',
+            'What work is pending for Vardaan FinTech?',
             'Which tasks are blocked by content?',
             'Which of my tasks are overdue?',
           ],

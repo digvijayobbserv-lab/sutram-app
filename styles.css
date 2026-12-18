@@ -1017,7 +1017,7 @@ input:disabled, select:disabled, textarea:disabled { background: var(--gray-50);
 :root[data-theme="dark"] .account-app .progress { background: #1f293d; }
 :root[data-theme="dark"] .account-app .hbar-track { background: #1f293d; }
 
-/* ---------------- Ask Sutram Interactive Voice Assistant & SVG Avatar ---------------- */
+/* ---------------- Ask Sutram Interactive Voice Assistant & Avatar Portrait ---------------- */
 .ask-sutram-shell { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 12px; background: var(--surface, #fff); overflow: hidden; }
 .ask-sutram-shell.is-minimized .ask-sutram-body { display: none; }
 .ask-sutram-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 16px; background: #101010; color: #fff; border-bottom: 1px solid #262626; }
@@ -1028,66 +1028,83 @@ input:disabled, select:disabled, textarea:disabled { background: var(--gray-50);
 .ask-sutram-hcontrols .btn { background: #1f1f1f; color: #fff; border-color: #333; }
 .ask-sutram-hcontrols .btn.is-active { background: #E60000; border-color: #E60000; color: #fff; }
 
-.ask-sutram-avatar-band { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 14px; padding: 12px 16px 0; background: var(--bg, #F7F7F8); border-bottom: 1px solid var(--border); }
-.ask-sutram-greeting { flex: 1; min-width: 220px; padding-bottom: 12px; }
-.ask-sutram-greeting strong { display: block; font-size: 0.95rem; margin-bottom: 4px; }
-.ask-sutram-greeting p { margin: 0; font-size: 0.84rem; color: var(--muted, #667085); }
+.ask-sutram-avatar-band { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 18px; padding: 16px 20px; background: var(--bg, #F7F7F8); border-bottom: 1px solid var(--border); transition: padding 0.25s ease; }
+.ask-sutram-avatar-band.is-compact { padding: 10px 16px; gap: 14px; }
+.ask-sutram-greeting { flex: 1; min-width: 220px; }
+.ask-sutram-greeting strong { display: block; font-size: 1.05rem; font-weight: 700; margin-bottom: 4px; color: var(--text, #101010); }
+.ask-sutram-greeting p { margin: 0; font-size: 0.85rem; line-height: 1.45; color: var(--muted, #667085); }
+.ask-sutram-insights { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.ask-sutram-insight-pill { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px; font-size: 0.74rem; font-weight: 600; background: var(--surface, #fff); border: 1px solid var(--border); color: var(--text, #101010); cursor: pointer; transition: border-color 0.15s ease; }
+.ask-sutram-insight-pill:hover { border-color: #E60000; color: #E60000; }
+.ask-sutram-insight-pill.tone-red { border-color: rgba(230, 0, 0, 0.35); color: #b91c1c; }
+.ask-sutram-insight-pill.tone-amber { border-color: rgba(217, 119, 6, 0.4); color: #92400e; }
 
-.sutram-av-wrap { display: flex; flex-direction: column; align-items: center; width: 176px; flex-shrink: 0; }
-.sutram-av-compact { width: 120px; }
-.sutram-av-stage { width: 100%; line-height: 0; }
-.sutram-av-svg { width: 100%; height: auto; display: block; overflow: visible; }
-.sutram-av-status { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; margin: -2px 0 8px; border-radius: 999px; font-size: 0.74rem; font-weight: 600; background: var(--surface, #fff); border: 1px solid var(--border); color: var(--text, #171717); }
-.sutram-av-dot { width: 7px; height: 7px; border-radius: 50%; background: #22c55e; }
+.sutram-av-wrap { display: flex; flex-direction: column; align-items: center; width: 122px; flex-shrink: 0; transition: width 0.25s ease; }
+.sutram-av-compact { width: 80px; }
+.sutram-av-stage { position: relative; display: flex; justify-content: center; width: 100%; }
+.sutram-av-portrait-shell { position: relative; width: 96px; height: 96px; display: flex; align-items: center; justify-content: center; transition: width 0.25s ease, height 0.25s ease; }
+.sutram-av-compact .sutram-av-portrait-shell { width: 64px; height: 64px; }
+
+.sutram-av-circle { position: relative; z-index: 2; width: 100%; height: 100%; border-radius: 50%; overflow: hidden; border: 3px solid #E60000; box-shadow: 0 0 0 3px #FFFFFF, 0 8px 20px rgba(16, 16, 16, 0.14); background: #fff; animation: sutram-breathe 4.2s ease-in-out infinite; }
+.sutram-av-img { width: 100%; height: 100%; object-fit: cover; object-position: center 18%; display: block; border-radius: 50%; user-select: none; }
+
+.sutram-av-aura { position: absolute; inset: -6px; border-radius: 50%; background: radial-gradient(circle, rgba(230, 0, 0, 0.16) 45%, transparent 72%); opacity: 0.7; z-index: 0; animation: sutram-aura 3.6s ease-in-out infinite; pointer-events: none; }
+.sutram-av-think-ring { position: absolute; inset: -5px; border-radius: 50%; border: 2px solid transparent; border-top-color: #E60000; border-right-color: rgba(230, 0, 0, 0.35); opacity: 0; z-index: 1; pointer-events: none; }
+.sutram-av-mic-ring { position: absolute; inset: -7px; border-radius: 50%; border: 2px solid rgba(230, 0, 0, 0.55); opacity: 0; z-index: 1; pointer-events: none; }
+
+.sutram-av-wave-bars { position: absolute; bottom: -2px; right: -4px; z-index: 3; display: flex; align-items: flex-end; gap: 2px; padding: 3px 6px; border-radius: 999px; background: #101010; border: 1.5px solid #FFFFFF; opacity: 0; transform: scale(0.9); transition: opacity 0.2s ease, transform 0.2s ease; pointer-events: none; }
+.sutram-av-wave-bars span { width: 2.5px; height: 6px; border-radius: 2px; background: #E60000; }
+
+.sutram-av-status { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; margin-top: 8px; border-radius: 999px; font-size: 0.72rem; font-weight: 600; white-space: nowrap; background: var(--surface, #fff); border: 1px solid var(--border); color: var(--text, #171717); box-shadow: 0 2px 6px rgba(16, 16, 16, 0.05); }
+.sutram-av-compact .sutram-av-status { font-size: 0.68rem; padding: 2px 7px; margin-top: 6px; }
+.sutram-av-dot { width: 7px; height: 7px; border-radius: 50%; background: #22c55e; flex-shrink: 0; }
+
+/* Portrait Avatar States */
 .sutram-av-listening .sutram-av-dot { background: #E60000; animation: sutram-pulse 1s ease-in-out infinite; }
-.sutram-av-thinking .sutram-av-dot { background: #f59e0b; animation: sutram-pulse 1.2s ease-in-out infinite; }
-.sutram-av-speaking .sutram-av-dot { background: #E60000; animation: sutram-pulse 0.8s ease-in-out infinite; }
+.sutram-av-listening .sutram-av-mic-ring { opacity: 1; animation: sutram-ring-pulse 1.25s ease-out infinite; }
+.sutram-av-listening .sutram-av-wave-bars { opacity: 1; transform: scale(1); }
+.sutram-av-listening .sutram-av-wave-bars span { background: #fff; animation: sutram-bar 0.85s ease-in-out infinite; }
+.sutram-av-listening .sutram-av-wave-bars span:nth-child(2) { animation-delay: 0.15s; }
+.sutram-av-listening .sutram-av-wave-bars span:nth-child(3) { animation-delay: 0.3s; }
+.sutram-av-listening .sutram-av-wave-bars span:nth-child(4) { animation-delay: 0.12s; }
+.sutram-av-listening .sutram-av-wave-bars span:nth-child(5) { animation-delay: 0.25s; }
+
+.sutram-av-thinking .sutram-av-dot { background: #f59e0b; animation: sutram-pulse 1s ease-in-out infinite; }
+.sutram-av-thinking .sutram-av-think-ring { opacity: 1; animation: sutram-spin 1.1s linear infinite; }
+.sutram-av-thinking .sutram-av-aura { opacity: 0.95; }
+
+.sutram-av-speaking .sutram-av-dot { background: #E60000; animation: sutram-pulse 0.75s ease-in-out infinite; }
+.sutram-av-speaking .sutram-av-aura { opacity: 1; animation: sutram-aura 1.1s ease-in-out infinite; }
+.sutram-av-speaking .sutram-av-wave-bars { opacity: 1; transform: scale(1); }
+.sutram-av-speaking .sutram-av-wave-bars span { background: #E60000; animation: sutram-bar 0.55s ease-in-out infinite; }
+.sutram-av-speaking .sutram-av-wave-bars span:nth-child(2) { animation-delay: 0.1s; }
+.sutram-av-speaking .sutram-av-wave-bars span:nth-child(3) { animation-delay: 0.22s; }
+.sutram-av-speaking .sutram-av-wave-bars span:nth-child(4) { animation-delay: 0.08s; }
+.sutram-av-speaking .sutram-av-wave-bars span:nth-child(5) { animation-delay: 0.18s; }
+
 .sutram-av-error .sutram-av-dot { background: #6b7280; }
-
-/* SVG Avatar State Animations */
-.sutram-av-eyelids { opacity: 0; animation: sutram-blink 5.2s infinite; }
-.sutram-av-upper { transform-origin: 110px 140px; animation: sutram-breathe 4.2s ease-in-out infinite; }
-.sutram-av-head { transform-origin: 110px 88px; transition: transform 0.25s ease; }
-.sutram-av-mouth-talk { opacity: 0; transform-origin: 110px 77.5px; }
-.sutram-av-waves { opacity: 0; transition: opacity 0.2s ease; }
-.sutram-av-aura { opacity: 0.15; transform-origin: 110px 68px; transition: opacity 0.25s ease; }
-.sutram-av-dots { opacity: 0; }
-
-.sutram-av-listening .sutram-av-head { transform: rotate(-3deg) translateY(-1px); }
-.sutram-av-listening .sutram-av-waves { opacity: 1; animation: sutram-waves 1.1s ease-in-out infinite; }
-.sutram-av-listening .sutram-av-aura { opacity: 0.6; animation: sutram-aura 1.4s ease-in-out infinite; }
-
-.sutram-av-thinking .sutram-av-head { transform: rotate(2deg); }
-.sutram-av-thinking .sutram-av-eyebrows { transform: translateY(-1.5px); }
-.sutram-av-thinking .sutram-av-dots { opacity: 1; animation: sutram-pulse 1s ease-in-out infinite; }
-.sutram-av-thinking .sutram-av-aura { opacity: 0.45; }
-
-.sutram-av-speaking .sutram-av-head { animation: sutram-nod 1.6s ease-in-out infinite; }
-.sutram-av-speaking .sutram-av-mouth-rest { opacity: 0; }
-.sutram-av-speaking .sutram-av-mouth-talk { opacity: 1; animation: sutram-talk 0.34s ease-in-out infinite; }
-.sutram-av-speaking .sutram-av-waves { opacity: 0.85; animation: sutram-waves 0.9s ease-in-out infinite; }
-.sutram-av-speaking .sutram-av-aura { opacity: 0.55; }
+.sutram-av-error .sutram-av-circle { animation: none; }
 
 .sutram-av-reduced *, .sutram-av-reduced { animation: none !important; transition: none !important; }
 @media (prefers-reduced-motion: reduce) {
   .sutram-av-wrap *, .sutram-av-dot { animation: none !important; transition: none !important; }
 }
 
-@keyframes sutram-breathe { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-1.5px); } }
-@keyframes sutram-blink { 0%, 92%, 100% { opacity: 0; } 95%, 97% { opacity: 1; } }
-@keyframes sutram-pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.92); } }
-@keyframes sutram-waves { 0%, 100% { opacity: 0.35; transform: scale(0.97); } 50% { opacity: 1; transform: scale(1.03); } }
-@keyframes sutram-aura { 0%, 100% { transform: scale(0.98); opacity: 0.35; } 50% { transform: scale(1.05); opacity: 0.75; } }
-@keyframes sutram-nod { 0%, 100% { transform: rotate(0deg); } 35% { transform: rotate(-1.5deg) translateY(1px); } 70% { transform: rotate(1.2deg); } }
-@keyframes sutram-talk { 0%, 100% { transform: scaleY(0.55); } 50% { transform: scaleY(1.28); } }
+@keyframes sutram-breathe { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.02); } }
+@keyframes sutram-pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.9); } }
+@keyframes sutram-aura { 0%, 100% { transform: scale(0.97); opacity: 0.45; } 50% { transform: scale(1.06); opacity: 0.85; } }
+@keyframes sutram-ring-pulse { 0% { transform: scale(0.98); opacity: 0.85; } 100% { transform: scale(1.22); opacity: 0; } }
+@keyframes sutram-spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+@keyframes sutram-bar { 0%, 100% { height: 4px; } 50% { height: 12px; } }
 
-.ask-sutram-messages { display: flex; flex-direction: column; gap: 12px; padding: 16px; max-height: 440px; overflow-y: auto; }
+.ask-sutram-messages { display: flex; flex-direction: column; gap: 12px; padding: 16px; max-height: 460px; overflow-y: auto; }
 .ask-sutram-msg { max-width: 88%; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg, #F7F7F8); }
 .ask-sutram-msg.is-user { align-self: flex-end; background: #101010; color: #fff; border-color: #262626; }
 .ask-sutram-msg.is-assistant { align-self: flex-start; border-left: 3px solid #E60000; }
 .ask-sutram-msg.is-speaking { box-shadow: 0 0 0 2px rgba(230, 0, 0, 0.25); }
-.ask-sutram-msg-meta { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 8px; font-size: 0.75rem; color: var(--muted, #667085); }
+.ask-sutram-msg-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-top: 8px; font-size: 0.75rem; color: var(--muted, #667085); }
 .ask-sutram-msg.is-user .ask-sutram-msg-meta { color: #a3a3a3; }
+.ask-sutram-followups { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border); }
 
 .ask-sutram-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin-top: 10px; }
 .ask-sutram-rcard { border: 1px solid var(--border); border-radius: 8px; padding: 10px; background: var(--surface, #fff); }
@@ -1103,10 +1120,12 @@ input:disabled, select:disabled, textarea:disabled { background: var(--gray-50);
 :root[data-theme="dark"] .ask-sutram-shell,
 :root[data-theme="dark"] .ask-sutram-input-bar,
 :root[data-theme="dark"] .ask-sutram-rcard,
-:root[data-theme="dark"] .sutram-av-status { background: #111827; border-color: #273244; color: #f1f5f9; }
+:root[data-theme="dark"] .sutram-av-status,
+:root[data-theme="dark"] .ask-sutram-insight-pill { background: #111827; border-color: #273244; color: #f1f5f9; }
 :root[data-theme="dark"] .ask-sutram-avatar-band,
 :root[data-theme="dark"] .ask-sutram-msg.is-assistant,
 :root[data-theme="dark"] .ask-sutram-settings { background: #0d1320; border-color: #273244; color: #f1f5f9; }
+:root[data-theme="dark"] .ask-sutram-greeting strong { color: #f8fafc; }
 :root[data-theme="dark"] .ask-sutram-notice { background: #292011; color: #fde68a; border-color: #453519; }
 
 @media (min-width: 961px) {
@@ -1115,6 +1134,7 @@ input:disabled, select:disabled, textarea:disabled { background: var(--gray-50);
 
 @media (max-width: 640px) {
   .ask-sutram-avatar-band { flex-direction: column; align-items: center; text-align: center; }
-  .sutram-av-wrap { width: 132px; }
+  .ask-sutram-insights { justify-content: center; }
+  .sutram-av-wrap { width: 112px; }
   .ask-sutram-msg { max-width: 96%; }
 }

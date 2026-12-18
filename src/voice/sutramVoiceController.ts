@@ -137,14 +137,14 @@ class SutramVoiceController {
       if (labelEl) {
         labelEl.textContent =
           next === 'listening'
-            ? 'Listening... Speak now'
+            ? 'Status: Listening to you'
             : next === 'thinking'
-              ? detail || 'Preparing your response'
+              ? `Status: ${detail || 'Analysing your workspace data'}`
               : next === 'speaking'
-                ? 'Sutram is speaking'
+                ? 'Status: Responding'
                 : next === 'error'
                   ? 'Text mode active'
-                  : 'Ready to assist you';
+                  : 'Status: Ready to assist you';
       }
     }
     this.callbacks.onStateChange?.(next, detail);

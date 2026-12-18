@@ -114,6 +114,8 @@ export function sanitizeForSpeech(rawText: string): string {
   text = text.replace(/<[^>]+>/g, ' ');
   text = text.replace(/\[([^\]]+)\]\((?:https?:\/\/|\/|#)[^)]+\)/g, '$1');
   text = text.replace(/https?:\/\/\S+/g, '');
+  text = text.replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '');
+  text = text.replace(/\b(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\b/g, '$1');
 
   text = text.replace(/(?:^\|.*\|\s*\r?\n)+/gm, (tbl) => {
     const lines = tbl.trim().split(/\r?\n/).filter((l) => !/^\|[\s:-]+\|$/.test(l.replace(/\|/g, '|').trim()));

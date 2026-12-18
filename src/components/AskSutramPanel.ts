@@ -10,6 +10,12 @@ import type {
   WorkspaceRoleKey,
 } from '../voice/speech.types.ts';
 
+export interface ProactiveInsight {
+  label: string;
+  query: string;
+  tone?: 'red' | 'amber' | 'neutral';
+}
+
 export interface AskSutramPanelProps {
   workspaceKey: string;
   role: WorkspaceRoleKey;
@@ -18,19 +24,13 @@ export interface AskSutramPanelProps {
   userName: string;
   greetingSummary: string;
   suggestedPrompts: string[];
+  proactiveInsights?: ProactiveInsight[];
   messages: SutramChatMessage[];
   draftText: string;
   showSettings: boolean;
   minimized: boolean;
   notice: string | null;
   thinkingDetail?: string;
-}
-
-function timeGreeting(): string {
-  const hr = new Date().getHours();
-  if (hr < 12) return 'Good morning';
-  if (hr < 17) return 'Good afternoon';
-  return 'Good evening';
 }
 
 export function AskSutramPanel(props: AskSutramPanelProps): Raw {
@@ -42,6 +42,7 @@ export function AskSutramPanel(props: AskSutramPanelProps): Raw {
   const recSupported = sutramVoice.isRecognitionSupported();
   const ttsSupported = sutramVoice.isSynthesisSupported();
   const firstName = String(props.userName || 'there').split(' ')[0];
+  const hasMessages = props.messages.length > 0;
 
   return html`<section class="ask-sutram-shell ${props.minimized ? 'is-minimized' : ''}" data-sutram-panel data-workspace-key="${props.workspaceKey}">
     <!-- Header -->
@@ -49,8 +50,8 @@ export function AskSutramPanel(props: AskSutramPanelProps): Raw {
       <div class="ask-sutram-brand">
         <span class="badge badge-red">Ask Sutram</span>
         <div>
-          <h3>Ask Sutram — Your Intelligent Agency Assistant</h3>
-          <p>One Conversation. Complete Agency Intelligence. · ${recSupported && ttsSupported ? 'Voice & Text Ready' : 'Text Mode Active'}</p>
+          <h3>Ask Sutram</h3>
+          <p>Your agency intelligence, one conversation away. · ${recSupported && ttsSupported ? 'Voice & Text Ready' : 'Text Mode Active'}</p>
         </div>
       </div>
       <div class="ask-sutram-hcontrols">
@@ -63,7 +64,7 @@ export function AskSutramPanel(props: AskSutramPanelProps): Raw {
         <button class="btn btn-sm ${props.showSettings ? 'is-active' : ''}" type="button" data-act="sutram.toggleSettings" data-ws="${props.workspaceKey}" aria-expanded="${props.showSettings ? 'true' : 'false'}">
           Settings
         </button>
-        ${props.messages.length ? html`<button class="btn btn-sm" type="button" data-act="sutram.clearHistory" data-ws="${props.workspaceKey}">Clear</button>` : ''}
+        ${hasMessages ? html`<button class="btn btn-sm" type="button" data-act="sutram.clearHistory" data-ws="${props.workspaceKey}">New Conversation</button>` : ''}
         <button class="btn btn-sm" type="button" data-act="sutram.toggleMinimize" data-ws="${props.workspaceKey}" aria-label="${props.minimized ? 'Expand assistant' : 'Minimize assistant'}">
           ${props.minimized ? 'Expand' : 'Minimize'}
         </button>
@@ -118,11 +119,15 @@ export function AskSutramPanel(props: AskSutramPanelProps): Raw {
       </div>` : ''}
 
       <!-- Avatar & Contextual Greeting -->
-      <div class="ask-sutram-avatar-band">
-        ${AskSutramAvatar({ state, thinkingDetail: props.thinkingDetail, reducedMotion: settings.reducedMotion })}
+      <div class="ask-sutram-avatar-band ${hasMessages ? 'is-compact' : ''}">
+        ${AskSutramAvatar({ state, thinkingDetail: props.thinkingDetail, compact: hasMessages, reducedMotion: settings.reducedMotion })}
         <div class="ask-sutram-greeting">
-          <strong>${timeGreeting()}, ${firstName}. How can I help you today?</strong>
-          <p>${props.greetingSummary}</p>
+          <strong>${hasMessages ? `Ask Sutram · ${firstName}'s Workspace Context` : `Hello, ${firstName}. How can I assist you today?`}</strong>
+          <p>${hasMessages ? props.greetingSummary : 'Explore client performance, track deliverables, understand financials and uncover growth opportunities — all in one conversation.'}</p>
+          ${!hasMessages && props.greetingSummary ? html`<p class="small muted" style="margin-top:4px">${props.greetingSummary}</p>` : ''}
+          ${props.proactiveInsights?.length ? html`<div class="ask-sutram-insights" aria-label="Proactive workspace insights">
+            ${props.proactiveInsights.map((ins) => html`<button class="ask-sutram-insight-pill ${ins.tone ? 'tone-' + ins.tone : ''}" type="button" data-act="sutram.prompt" data-ws="${props.workspaceKey}" data-q="${ins.query}">${ins.label}</button>`)}
+          </div>` : ''}
         </div>
       </div>
 
@@ -143,17 +148,20 @@ export function AskSutramPanel(props: AskSutramPanelProps): Raw {
             ${msg.pdfAttachment ? html`<div class="page-actions" style="margin-top:8px">
               <button class="btn btn-sm btn-primary" type="button" data-act="sutram.downloadPdf" data-ws="${props.workspaceKey}" data-msg-id="${msg.id}">Download PDF (${msg.pdfAttachment.filename})</button>
             </div>` : ''}
+            ${msg.followUps?.length ? html`<div class="ask-sutram-followups">
+              ${msg.followUps.map((fq) => html`<button class="btn btn-sm" type="button" data-act="sutram.prompt" data-ws="${props.workspaceKey}" data-q="${fq}">${fq}</button>`)}
+            </div>` : ''}
             <div class="ask-sutram-msg-meta">
-              <span>${msg.timestamp}${msg.sourceNote ? ` · ${msg.sourceNote}` : ''}</span>
+              <span>${msg.timestamp}${msg.sourceNote ? ` · ${msg.sourceNote}` : ''}${typeof msg.latencyMs === 'number' ? ` · ${msg.latencyMs}ms` : ''}</span>
               ${msg.role === 'assistant' ? html`<span class="page-actions">
                 <button class="btn btn-sm" type="button" data-act="${isSpeaking ? 'sutram.stopSpeak' : 'sutram.replayMsg'}" data-ws="${props.workspaceKey}" data-msg-id="${msg.id}">
-                  ${isSpeaking ? 'Stop' : 'Replay'}
+                  ${isSpeaking ? 'Stop Voice' : 'Replay'}
                 </button>
                 <button class="btn btn-sm" type="button" data-act="sutram.copyMsg" data-ws="${props.workspaceKey}" data-msg-id="${msg.id}">Copy</button>
               </span>` : ''}
             </div>
           </div>`;
-        }) : html`<div class="muted small">Ask a question by typing below, clicking the microphone, or choosing a suggested prompt.</div>`}
+        }) : html`<div class="muted small">Ask a question by typing below, clicking the microphone, or selecting a workspace insight above.</div>`}
       </div>
 
       <!-- Input Area -->
@@ -165,11 +173,12 @@ export function AskSutramPanel(props: AskSutramPanelProps): Raw {
               <option value="en-US" ${settings.recognitionLang === 'en-US' ? 'selected' : ''}>EN-US</option>
               <option value="hi-IN" ${settings.recognitionLang === 'hi-IN' ? 'selected' : ''}>HI</option>
             </select>
-            <input name="question" type="text" required data-sutram-input placeholder="Ask about deliverables, approvals, MRR, or pending work (English / Hindi / Hinglish)..." value="${props.draftText}" />
+            <input name="question" type="text" required data-sutram-input placeholder="Ask about deliverables, approvals, MRR, contracts, or any Sutram module..." value="${props.draftText}" />
             <button class="btn ${state === 'listening' ? 'btn-primary' : ''}" type="button" data-act="${state === 'listening' ? 'sutram.stopMic' : 'sutram.startMic'}" data-ws="${props.workspaceKey}" aria-label="${state === 'listening' ? 'Stop listening' : 'Start voice input'}" title="${recSupported ? 'Voice input' : 'Voice input unavailable in this browser'}">
               ${state === 'listening' ? 'Stop Mic' : 'Mic'}
             </button>
-            ${state === 'speaking' ? html`<button class="btn" type="button" data-act="sutram.stopSpeak" data-ws="${props.workspaceKey}">Stop Voice</button>` : ''}
+            ${state === 'speaking' ? html`<button class="btn" type="button" data-act="sutram.stopSpeak" data-ws="${props.workspaceKey}">Stop Response</button>` : ''}
+            ${state === 'thinking' ? html`<button class="btn" type="button" data-act="sutram.cancelRequest" data-ws="${props.workspaceKey}">Stop Response</button>` : ''}
             ${settings.voiceConversationMode ? html`<button class="btn" type="button" data-act="sutram.endConversation" data-ws="${props.workspaceKey}">End Loop</button>` : ''}
             <button class="btn btn-primary" type="submit">Send</button>
           </div>

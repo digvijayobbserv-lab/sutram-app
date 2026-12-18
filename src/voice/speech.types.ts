@@ -51,6 +51,8 @@ export interface SutramChatMessage {
   cards?: SutramResponseCard[];
   navLinks?: SutramNavLink[];
   pdfAttachment?: { filename: string; mimeType: string; base64: string };
+  followUps?: string[];
+  latencyMs?: number;
   modelUsed?: string;
 }
 
