@@ -470,7 +470,8 @@ input:disabled, select:disabled, textarea:disabled { background: var(--gray-50);
 .hbar-track { height: 10px; background: #eef1f5; border-radius: 5px; overflow: hidden; }
 .hbar-track span { display: block; height: 100%; border-radius: 5px; }
 .hbar-val { text-align: right; font-weight: 600; }
-.axis { font-size: 11px; fill: var(--muted); }
+.axis { font-size: 11px; fill: #475569; font-weight: 500; }
+:root[data-theme="dark"] .axis { fill: #94a3b8; }
 
 /* ---------- Projects ---------- */
 .proj-chip { display: inline-flex; align-items: center; gap: 7px; font-weight: 500; }

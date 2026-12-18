@@ -259,18 +259,35 @@ export function portfolio(a:string,resource:any,tab:string,clientId='',part='Ove
  </tbody></table></div>`:empty('No documented opportunities');
  if(tab==='growth')return html`${filter}${card('Growth Intelligence',html`${growth()}`)}`;
  if(tab==='overview'){
-   const allWork=scoped.flatMap(p=>p.view?.work||[]).filter((t:Row)=>t.kind==='task');
+   const allWork=scoped.flatMap(p=>(p.view?.work||[]).map((t:Row)=>({...t,_projName:p.name}))).filter((t:Row)=>t.kind==='task');
    const allDeps=scoped.flatMap(p=>p.view?.work||[]).filter((t:Row)=>t.kind==='dependency');
    const approvedCnt=allWork.filter((t:Row)=>t.state==='approved').length;
    const qaCnt=allWork.filter((t:Row)=>t.state==='complete').length;
    const reworkCnt=allWork.filter((t:Row)=>t.state==='rework').length;
    const openCnt=allWork.filter((t:Row)=>t.state==='open').length;
-   const depts=Array.from(new Set(team.map(e=>e.department).filter(Boolean))).slice(0,6);
-   const deptSeries=depts.map(d=>{
-     const uids=new Set(team.filter(e=>e.department===d&&e.user_id).map(e=>e.user_id));
-     const dw=allWork.filter(t=>uids.has(t.owner));
-     return {dept:d==='Account Management'?'Acct Mgmt':d,open:dw.filter(t=>t.state!=='approved').length,done:dw.filter(t=>t.state==='approved').length};
-   });
+   const normDept=(raw?:string):string=>{
+     const s=String(raw||'').trim();
+     if(!s)return '';
+     if(/account|client\s*serv|client\s*succ/i.test(s))return 'Acct Mgmt';
+     if(/content|writer|editor/i.test(s)&&!/reddit/i.test(s))return 'Content';
+     if(/reddit/i.test(s))return 'Reddit';
+     if(/seo|geo|aeo/i.test(s))return 'SEO & GEO';
+     if(/quality|qa/i.test(s))return 'QA';
+     if(/operat|ops/i.test(s))return 'Operations';
+     if(/execut/i.test(s))return 'Execution';
+     return s;
+   };
+   const deptCounts=new Map<string,{dept:string;open:number;done:number}>();
+   const empDeptByUid=new Map(team.filter(e=>e.user_id&&e.department).map(e=>[e.user_id,normDept(e.department)]));
+   for(const t of allWork){
+     const d=t.details||{};
+     const rawCat=normDept(d.next_team)||empDeptByUid.get(t.owner)||normDept(d.department)||normDept(d.service)||normDept(t._projName)||(/reddit/i.test(String(t.title||''))?'Reddit':/seo|geo|visibility/i.test(String(t.title||''))?'SEO & GEO':/content|article|faq/i.test(String(t.title||''))?'Content':'Operations');
+     const bucket=rawCat||'Operations';
+     const cur=deptCounts.get(bucket)||{dept:bucket,open:0,done:0};
+     if(isTaskVerified(t))cur.done++;else cur.open++;
+     deptCounts.set(bucket,cur);
+   }
+   const deptSeries=Array.from(deptCounts.values()).filter(d=>d.open>0||d.done>0).sort((a,b)=>(b.open+b.done)-(a.open+a.done)).slice(0,5);
    const visiblePortfolioClients=selectedClient?[selectedClient]:clients;
    const attentionClients=visiblePortfolioClients.map(c=>{
      const cm=summarize(projects.filter(p=>p.client_id===c.id),from,to,today);

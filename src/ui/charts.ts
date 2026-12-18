@@ -28,22 +28,22 @@ export function legend(series: { name: string; color: string }[]): Raw {
 }
 
 export function barChart(o: { labels: string[]; series: Series[]; height?: number; stacked?: boolean; suffix?: string; ariaLabel: string }): Raw {
-  const W = 640;
-  const H = o.height || 240;
-  const pad = { l: 40, r: 10, t: 12, b: 34 };
   const n = o.labels.length || 1;
+  const W = n <= 5 ? 420 : 480;
+  const H = o.height || 220;
+  const pad = { l: 38, r: 24, t: 18, b: 36 };
   const totals = o.labels.map((_, i) => (o.stacked ? o.series.reduce((s, x) => s + (x.values[i] || 0), 0) : Math.max(0, ...o.series.map((x) => x.values[i] || 0))));
   const max = niceMax(Math.max(0, ...totals));
   const iw = W - pad.l - pad.r;
   const ih = H - pad.t - pad.b;
   const band = iw / n;
-  const gw = Math.min(band * 0.7, 64);
+  const gw = Math.min(band * 0.72, 54);
   const bw = o.stacked ? gw : gw / Math.max(1, o.series.length);
   const y = (v: number) => pad.t + ih - (v / max) * ih;
   let g = '';
   for (let k = 0; k <= 4; k++) {
     const v = (max / 4) * k;
-    g += `<line x1="${pad.l}" x2="${W - pad.r}" y1="${y(v)}" y2="${y(v)}" class="grid"/><text x="${pad.l - 6}" y="${y(v) + 4}" text-anchor="end" class="axis">${fmt(v)}</text>`;
+    g += `<line x1="${pad.l}" x2="${W - pad.r}" y1="${y(v)}" y2="${y(v)}" class="grid"/><text x="${pad.l - 6}" y="${y(v) + 4}" text-anchor="end" class="axis" font-size="11">${fmt(v)}</text>`;
   }
   o.labels.forEach((label, i) => {
     const x0 = pad.l + band * i + (band - gw) / 2;
@@ -57,11 +57,19 @@ export function barChart(o: { labels: string[]; series: Series[]; height?: numbe
         acc += v;
       } else {
         const top = y(v);
-        g += `<rect x="${x0 + si * bw + 1}" y="${top}" width="${Math.max(1, bw - 2)}" height="${Math.max(0, pad.t + ih - top)}" fill="${s.color}" rx="2"><title>${esc(label)} · ${esc(s.name)}: ${v}${o.suffix || ''}</title></rect>`;
+        const h = Math.max(0, pad.t + ih - top);
+        const bx = x0 + si * bw + 1;
+        const barW = Math.max(2, bw - 2);
+        if (h > 0) {
+          g += `<rect x="${bx}" y="${top}" width="${barW}" height="${h}" fill="${s.color}" rx="2"><title>${esc(label)} · ${esc(s.name)}: ${v}${o.suffix || ''}</title></rect>`;
+          if (v > 0 && n <= 6) {
+            g += `<text x="${bx + barW / 2}" y="${Math.max(11, top - 3)}" text-anchor="middle" class="axis" font-size="10">${fmt(v)}</text>`;
+          }
+        }
       }
     });
-    const short = label.length > 12 ? label.slice(0, 11) + '…' : label;
-    g += `<text x="${pad.l + band * i + band / 2}" y="${H - 12}" text-anchor="middle" class="axis">${esc(short)}</text>`;
+    const short = label.length > 11 ? label.slice(0, 10) + '…' : label;
+    g += `<text x="${pad.l + band * i + band / 2}" y="${H - 10}" text-anchor="middle" class="axis" font-size="11"><title>${esc(label)}</title>${esc(short)}</text>`;
   });
   return html`<figure class="chart"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${o.ariaLabel}" preserveAspectRatio="xMidYMid meet">${raw(g)}</svg>${o.series.length > 1 ? legend(o.series) : ''}</figure>`;
 }
