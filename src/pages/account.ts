@@ -26,7 +26,15 @@ import {
 } from '../core/integrationBus.ts';
 import {renderWorkspaceAskSutram,sutramActions,sutramSubmits} from '../components/askSutramHelper.ts';
 import {sutramVoice} from '../voice/sutramVoiceController.ts';
-import {adminSections as commonSections} from '../core/trial.ts';
+import { adminSections as commonSections } from '../core/trial.ts';
+import {
+  APPLICABLE_TAX_DISCLOSURE,
+  PRIMARY_PRICING_PLANS,
+  TRIAL_DURATION_DAYS,
+  formatInrAmount,
+  formatPlanLimitLabel,
+  getPlanConfig,
+} from '../core/pricingPlans.ts';
 const adminSections=[
   ['Command Centre','dashboard','','overview'],
   ['Clients','building','','clients'],
@@ -251,25 +259,40 @@ function loginPage(portal: Portal): Raw {
 interface RegistrationState { step:'account'|'verify'|'website'|'profile'|'services'|'review'; website:string; research:WebsiteResearch|null; researching:boolean; stage:number; researchError:string; email:string; admin:string; values:Record<string,string> }
 const registrationState=()=>viewState<RegistrationState>('acct-register',{step:'account',website:'',research:null,researching:false,stage:0,researchError:'',email:'',admin:'',values:{}});
 
+function readRegistrationParam(key: string): string {
+  const top = new URLSearchParams(location.search).get(key);
+  if (top) return top;
+  const hIdx = location.hash.indexOf('?');
+  return hIdx >= 0 ? (new URLSearchParams(location.hash.slice(hIdx)).get(key) || '') : '';
+}
+
 function registerPage(me?:AccountMe):Raw{
   const s=registrationState();
   if(me&&(!s.admin||s.email!==me.user.email||['account','verify'].includes(s.step))){
     s.admin=me.user.trialAdmin||'';s.email=me.user.email;s.step='website';
   }
-  const requested=new URLSearchParams(location.search).get('plan')||'Trial';
+  const requested=readRegistrationParam('plan')||'Trial';
+  const billing=readRegistrationParam('billing')==='annually'?'annually':'monthly';
   const plan=me?.user.selectedPlan||(!me&&['Starter','Growth','Scale','Enterprise'].includes(requested)?requested:'Trial');
+  const planCfg=getPlanConfig(plan);
+  const planSummary=planCfg&&planCfg.monthlyPriceInr!=null
+    ? `${planCfg.name} · ${billing==='annually'&&planCfg.annualPriceInr!=null?`${formatInrAmount(planCfg.annualPriceInr)}/year (20% off, billed annually)`:`${formatInrAmount(planCfg.monthlyPriceInr)}/month`} · ${planCfg.clientLimitLabel}`
+    : `${TRIAL_DURATION_DAYS}-day free trial`;
   const v=s.values,profile=s.research?.business;
   const step=['account','verify','website','profile','services','review'].indexOf(s.step);
   const change=html`<button class="link" type="button" data-act="acct.registerRestart">Change website</button>`;
   const content=()=>{
-    if(s.step==='account')return html`<h1>Create your account</h1><p>${plan==='Trial'?'Start your agency’s free trial.':plan+' · Checkout is unavailable. Registration saves your plan choice but grants no paid access.'}</p>
+    if(s.step==='account')return html`<h1>Create your account</h1>
+      <p>${plan==='Trial'?`Start your agency’s ${TRIAL_DURATION_DAYS}-day free trial.`:`${planSummary}. Checkout is unavailable — registration saves your plan selection without charging or granting paid access until payment verification.`}</p>
       <form data-submit="acct.newTrial">
+      ${select({label:'Plan Selection',name:'plan',value:plan,options:[['Trial',`14-Day Free Trial (1 active client)`],...PRIMARY_PRICING_PLANS.map(p=>[p.dbPlan||p.name,`${p.name} — ${billing==='annually'&&p.annualPriceInr?`${formatInrAmount(p.annualPriceInr)}/yr`:`${formatInrAmount(p.monthlyPriceInr||0)}/mo`} (${p.clientLimitLabel})`])]})}
       ${field({label:'Administrator name',name:'administratorName',required:true})}
       ${field({label:'Work email',name:'administratorEmail',type:'email',required:true})}
       ${field({label:'Password (10+ characters)',type:'password',minLength:10,name:'password',required:true})}
+      <small class="muted block" style="margin:6px 0 10px">${APPLICABLE_TAX_DISCLOSURE}</small>
       ${formError()}<button type="submit" class="btn btn-primary btn-block">Create account →</button></form>`;
     if(s.step==='verify')return html`<h1>Check your email</h1><p>Open the verification link sent to ${s.email}. Then sign in to continue.</p><a class="btn btn-primary" href="#/login">Sign in</a>`;
-    if(plan!=='Trial')return html`<h1>${plan} selected</h1><p>Your email is verified. Checkout is unavailable. No charges or paid access until payment is verified.</p>`;
+    if(plan!=='Trial')return html`<h1>${plan} selected</h1><p>Your email is verified (${planSummary}). Checkout is unavailable, so no charges are initiated and paid access requires payment verification.</p><p class="muted small">${APPLICABLE_TAX_DISCLOSURE}</p><div style="margin-top:12px"><a class="btn btn-primary" href="/contact/?interest=book-demo&plan=${encodeURIComponent(plan)}&billing=${billing}">Complete Setup with Sales</a></div>`;
     if(s.step==='review')return html`<h1>Domain review pending</h1><p>This website restricts automated access. Sutram must review the domain before activation.</p>`;
     if(s.step==='website')return s.researching?html`<div role="status"><div class="join-spin"></div><h1>${stages[s.stage]}</h1><p>${s.website}</p><div class="join-skel"><i></i><i></i><i></i></div></div>`:
       html`<h1>Find your agency</h1><p>We’ll suggest details from your public website. Review them before continuing.</p>
@@ -708,12 +731,12 @@ function agencyAdminPage(me: AccountMe, agency: AgencyAccess, tab: string, clien
           <div style="grid-column:1/-1"><button class="btn btn-primary btn-sm" type="submit">Save AI Preferences</button></div>
         </form>
       `:aiPrefs.error?alertBox('warning','AI Preferences unavailable.'):html`<p class="muted small">Loading AI preferences…</p>`)}
-      ${card('Subscription & Billing',record?.subscription?html`<div class="kpi-grid" style="margin-bottom:10px">
-        ${kpi('Plan',record.subscription.plan,{tone:'navy'})}
+      ${card('Subscription & Billing',record?.subscription?(()=>{const scfg=getPlanConfig(record.subscription.plan);return html`<div class="kpi-grid" style="margin-bottom:10px">
+        ${kpi('Plan',record.subscription.plan,{tone:'navy',sub:scfg?.recommended?'Recommended Tier':undefined})}
+        ${kpi('Active Client Limit',formatPlanLimitLabel(record.subscription.plan),{tone:'blue'})}
         ${kpi('Status',record.subscription.status,{tone:record.subscription.status==='active'?'green':'amber'})}
-        ${kpi('Period Start',record.subscription.current_period_start?new Date(record.subscription.current_period_start).toLocaleDateString():'Unavailable',{tone:'blue'})}
         ${kpi('Period End',record.subscription.current_period_end?new Date(record.subscription.current_period_end).toLocaleDateString():'Unavailable',{tone:'blue'})}
-      </div><p class="muted small">Online checkout is unavailable. Upgrades require verified payment.</p>`:settings.error?'Subscription unavailable':record?'No subscription found':'Loading…')}
+      </div><p class="muted small">Existing subscription terms and agreed pricing are preserved. ${APPLICABLE_TAX_DISCLOSURE} <a class="link" href="/pricing/" target="_blank" rel="noopener">View public plans</a>.</p>`;})():settings.error?'Subscription unavailable':record?'No subscription found':'Loading…')}
       ${card('Agency Schedule & Defaults',html`<div class="kpi-grid kpi-3">
         ${kpi('Working Days','Mon – Fri',{tone:'navy',sub:'Weekdays 1–5'})}
         ${kpi('Daily Capacity','480 min',{tone:'blue',sub:'8 hours per day'})}
@@ -2684,8 +2707,9 @@ actions({
   'acct.newTrial':async el=>{
     const form=el as HTMLFormElement,v=formValues(form),s=registrationState();
     const admin=requireText(v.administratorName,'Enter your name.','administratorName');
+    const chosenPlan=v.plan||readRegistrationParam('plan')||'Trial';
     await submitting(form,async()=>{
-      const result=await signUpForRegistration(v.administratorEmail,v.password,'',appUrl(),admin,new URLSearchParams(location.search).get('plan')||'Trial');
+      const result=await signUpForRegistration(v.administratorEmail,v.password,'',appUrl(),admin,chosenPlan);
       s.email=v.administratorEmail;s.admin=admin;
       if(result.existingAccount){continueState.message='Sign in with your existing email.';navigate('#/login');return;}
       s.step='verify';rerender();

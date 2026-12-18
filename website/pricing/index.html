@@ -34,14 +34,30 @@
         <div class="breadcrumb"><a href="/">Home</a> / <span>Pricing</span></div>
         <p class="eyebrow">Plans &amp; Pricing</p>
         <h1 class="hero-h1" style="max-width:15ch">Built to grow with your agency.</h1>
-        <p class="section-lead">Choose an operating system that evolves with your business, your clients and your ambitions. Begin with a 14-day self-service trial or configure a plan around your agency's structure.</p>
+        <p class="section-lead">Choose an operating system that evolves with your business, your clients and your ambitions. Begin with a 14-day free trial or configure a plan around your agency's scale.</p>
 
-        <div class="pricing-grid">
+        <div class="billing-bar">
+          <div class="billing-toggle" role="group" aria-label="Billing interval">
+            <button type="button" class="billing-btn is-active" data-billing-toggle="monthly" aria-pressed="true">Monthly</button>
+            <button type="button" class="billing-btn" data-billing-toggle="annually" aria-pressed="false">Annually <span class="save-pill">Save 20%</span></button>
+          </div>
+          <p class="billing-meta">14-day free trial included &middot; Prices exclude applicable taxes (GST)</p>
+        </div>
+
+        <div class="pricing-grid" data-pricing-grid>
           <div class="pricing-col">
             <div>
-              <span class="mono" style="font-size:12px;color:var(--red)">01 · FOUNDATION</span>
-              <h2 style="font-size:32px;margin:8px 0">Starter</h2>
-              <div style="margin:14px 0"><strong style="font-family:var(--font-display);font-size:28px;color:var(--black)">Up to ₹5,000</strong> <span class="mono" style="font-size:13px;color:var(--muted)">/ month</span><div class="mono" style="font-size:12.5px;color:var(--red);margin-top:4px">Up to 5 Clients</div></div>
+              <div class="pricing-top-row"><span class="mono" style="font-size:12px;color:var(--red)">01 · FOUNDATION</span></div>
+              <h2 class="pricing-name">Starter</h2>
+              <div class="pricing-price-wrap">
+                <div class="pricing-amount-row">
+                  <strong class="pricing-amount" data-plan-price data-monthly="₹14,999" data-annual="₹1,43,990">₹14,999</strong>
+                  <span class="mono pricing-cycle" data-plan-cycle>/ month</span>
+                  <span class="pricing-strike" data-plan-strike hidden>₹1,79,988</span>
+                </div>
+                <div class="pricing-subnote" data-plan-subnote data-monthly="Billed monthly · Excludes applicable taxes" data-annual="Billed annually (20% off) · Excludes applicable taxes">Billed monthly · Excludes applicable taxes</div>
+                <div class="pricing-limit">Up to 5 active clients</div>
+              </div>
               <p>Build a stronger operational foundation. For growing agencies looking to bring clients, commitments and execution into one connected workspace.</p>
             </div>
             <ul>
@@ -52,14 +68,25 @@
               <li>Client portal</li>
               <li>Standard reporting</li>
             </ul>
-            <div style="margin-top:auto"><a class="btn btn-outline" style="width:100%" href="/signup/">Start Free Trial</a></div>
+            <div style="margin-top:auto"><a class="btn btn-outline" style="width:100%" data-plan-cta data-href-monthly="/tool.html?plan=Starter&billing=monthly#/register" data-href-annual="/tool.html?plan=Starter&billing=annually#/register" href="/tool.html?plan=Starter&billing=monthly#/register">Start Free Trial</a></div>
           </div>
 
           <div class="pricing-col featured">
             <div>
-              <span class="mono" style="font-size:12px;color:var(--red)">02 · SCALE</span>
-              <h2 style="font-size:32px;margin:8px 0">Growth</h2>
-              <div style="margin:14px 0"><strong style="font-family:var(--font-display);font-size:28px;color:var(--black)">Up to ₹15,000</strong> <span class="mono" style="font-size:13px;color:var(--muted)">/ month</span><div class="mono" style="font-size:12.5px;color:var(--red);margin-top:4px">Up to 20 Clients</div></div>
+              <div class="pricing-top-row">
+                <span class="mono" style="font-size:12px;color:var(--red)">02 · SCALE</span>
+                <span class="recommended-pill">Recommended Plan</span>
+              </div>
+              <h2 class="pricing-name">Growth</h2>
+              <div class="pricing-price-wrap">
+                <div class="pricing-amount-row">
+                  <strong class="pricing-amount" data-plan-price data-monthly="₹44,999" data-annual="₹4,31,990">₹44,999</strong>
+                  <span class="mono pricing-cycle" data-plan-cycle>/ month</span>
+                  <span class="pricing-strike" data-plan-strike hidden>₹5,39,988</span>
+                </div>
+                <div class="pricing-subnote" data-plan-subnote data-monthly="Billed monthly · Excludes applicable taxes" data-annual="Billed annually (20% off) · Excludes applicable taxes">Billed monthly · Excludes applicable taxes</div>
+                <div class="pricing-limit">Up to 20 active clients</div>
+              </div>
               <p>Operate smarter. Deliver at scale. For established agencies looking to improve operational visibility, quality and efficiency across multiple clients and teams.</p>
             </div>
             <ul>
@@ -71,14 +98,22 @@
               <li>Finance and billing visibility</li>
               <li>Expanded intelligence capabilities</li>
             </ul>
-            <div style="margin-top:auto"><a class="btn btn-primary" style="width:100%" href="/signup/">Start Free Trial</a></div>
+            <div style="margin-top:auto"><a class="btn btn-primary" style="width:100%" data-plan-cta data-href-monthly="/tool.html?plan=Growth&billing=monthly#/register" data-href-annual="/tool.html?plan=Growth&billing=annually#/register" href="/tool.html?plan=Growth&billing=monthly#/register">Start Free Trial</a></div>
           </div>
 
           <div class="pricing-col">
             <div>
-              <span class="mono" style="font-size:12px;color:var(--red)">03 · CUSTOM</span>
-              <h2 style="font-size:32px;margin:8px 0">Enterprise</h2>
-              <div style="margin:14px 0"><strong style="font-family:var(--font-display);font-size:28px;color:var(--black)">Up to ₹40,000</strong> <span class="mono" style="font-size:13px;color:var(--muted)">/ month</span><div class="mono" style="font-size:12.5px;color:var(--red);margin-top:4px">Up to 50 Clients</div></div>
+              <div class="pricing-top-row"><span class="mono" style="font-size:12px;color:var(--red)">03 · ENTERPRISE</span></div>
+              <h2 class="pricing-name">Enterprise</h2>
+              <div class="pricing-price-wrap">
+                <div class="pricing-amount-row">
+                  <strong class="pricing-amount" data-plan-price data-monthly="₹89,999" data-annual="₹8,63,990">₹89,999</strong>
+                  <span class="mono pricing-cycle" data-plan-cycle>/ month</span>
+                  <span class="pricing-strike" data-plan-strike hidden>₹10,79,988</span>
+                </div>
+                <div class="pricing-subnote" data-plan-subnote data-monthly="Billed monthly · Excludes applicable taxes" data-annual="Billed annually (20% off) · Excludes applicable taxes">Billed monthly · Excludes applicable taxes</div>
+                <div class="pricing-limit">Up to 50 active clients</div>
+              </div>
               <p>An operating system built around your business. For agencies with complex operations, multiple departments and advanced organizational requirements.</p>
             </div>
             <ul>
@@ -90,9 +125,26 @@
               <li>Enterprise support options</li>
               <li>White-label capabilities where available</li>
             </ul>
-            <div style="margin-top:auto"><a class="btn btn-outline" style="width:100%" href="/contact/#enterprise">Talk to Sales</a></div>
+            <div style="margin-top:auto"><a class="btn btn-outline" style="width:100%" data-plan-cta data-href-monthly="/contact/?interest=book-demo&plan=Enterprise&billing=monthly" data-href-annual="/contact/?interest=book-demo&plan=Enterprise&billing=annually" href="/contact/?interest=book-demo&plan=Enterprise&billing=monthly">Book a Demo</a></div>
           </div>
         </div>
+
+        <aside class="enterprise-plus-band" aria-label="Enterprise Plus custom plan">
+          <div class="enterprise-plus-copy">
+            <span class="mono" style="font-size:11.5px;color:var(--red)">04 · ENTERPRISE PLUS</span>
+            <h3>Enterprise Plus</h3>
+            <p>For agencies managing more than 50 clients — custom volume pricing, multi-entity workspace governance, dedicated implementation &amp; SLA support.</p>
+          </div>
+          <div class="enterprise-plus-action">
+            <div class="enterprise-plus-price">
+              <strong>Custom pricing</strong>
+              <span>Tailored to portfolio scale · Excludes applicable taxes</span>
+            </div>
+            <a class="btn btn-outline" href="/contact/?interest=enterprise-plus">Talk to Sales</a>
+          </div>
+        </aside>
+
+        <p class="pricing-tax-note">All plans start with a 14-day free trial. Subscription prices are in INR (₹) and exclude applicable taxes (18% GST). Annual subscriptions are billed annually.</p>
       </div>
     </section>
 
@@ -118,7 +170,7 @@
           <table class="compare-table">
             <thead><tr><th>Capability</th><th>Starter</th><th>Growth</th><th>Enterprise</th></tr></thead>
             <tbody>
-              <tr><td>Client management</td><td>Up to 5 Clients</td><td>Up to 20 Clients</td><td>Up to 50 Clients</td></tr>
+              <tr><td>Active client limit</td><td>Up to 5 active clients</td><td>Up to 20 active clients</td><td>Up to 50 active clients</td></tr>
               <tr><td>Project management</td><td>Included</td><td>Included</td><td>Included</td></tr>
               <tr><td>Scope management</td><td>Core SOW</td><td>Full SOW &amp; Amendments</td><td>Custom Rules</td></tr>
               <tr><td>Monthly planning</td><td>Standard</td><td>Advanced Capacity</td><td>Multi-Department</td></tr>
@@ -149,7 +201,7 @@
           <details><summary>Can Sutram support multiple services?</summary><p>Sutram is designed around flexible service workflows, allowing agencies to manage different deliverable-based engagements within a connected environment.</p></details>
           <details><summary>Can my clients access Sutram?</summary><p>Sutram includes a dedicated client experience designed to provide visibility into project progress, deliverables, approvals and reporting.</p></details>
           <details><summary>How does Sutram use AI?</summary><p>Sutram's intelligence capabilities are designed around contract interpretation, execution planning, quality assurance, reporting and workflow improvement.</p></details>
-          <details><summary>Can I discuss a customized plan?</summary><p>Yes. Contact our team to discuss your agency's requirements and explore the most suitable configuration.</p></details>
+          <details><summary>Can I switch between monthly and annual billing or customize for 50+ clients?</summary><p>Yes. Annual plans receive a 20% discount (billed once per year). Agencies managing more than 50 active clients can connect with our sales team via Enterprise Plus for custom pricing.</p></details>
         </div>
       </div>
     </section>

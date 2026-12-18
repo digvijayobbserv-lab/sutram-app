@@ -196,9 +196,65 @@
     });
   });
 
+  // Pricing page Monthly / Annually billing toggle + Contact page query prefill
+  const billingBtns = Array.from(document.querySelectorAll('[data-billing-toggle]'));
+  if (billingBtns.length) {
+    const prices = Array.from(document.querySelectorAll('[data-plan-price]'));
+    const cycles = Array.from(document.querySelectorAll('[data-plan-cycle]'));
+    const subnotes = Array.from(document.querySelectorAll('[data-plan-subnote]'));
+    const strikes = Array.from(document.querySelectorAll('[data-plan-strike]'));
+    const ctas = Array.from(document.querySelectorAll('[data-plan-cta]'));
+
+    const applyBillingInterval = (interval) => {
+      const annual = interval === 'annually';
+      billingBtns.forEach((b) => {
+        const active = b.getAttribute('data-billing-toggle') === interval;
+        b.classList.toggle('is-active', active);
+        b.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+      prices.forEach((el) => {
+        el.textContent = el.getAttribute(annual ? 'data-annual' : 'data-monthly') || el.textContent;
+      });
+      cycles.forEach((el) => {
+        el.textContent = annual ? '/ year' : '/ month';
+      });
+      subnotes.forEach((el) => {
+        el.textContent = el.getAttribute(annual ? 'data-annual' : 'data-monthly') || el.textContent;
+      });
+      strikes.forEach((el) => {
+        el.hidden = !annual;
+      });
+      ctas.forEach((el) => {
+        const nextHref = el.getAttribute(annual ? 'data-href-annual' : 'data-href-monthly');
+        if (nextHref) el.setAttribute('href', nextHref);
+      });
+    };
+
+    billingBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        applyBillingInterval(btn.getAttribute('data-billing-toggle') || 'monthly');
+      });
+    });
+    applyBillingInterval('monthly');
+  }
+
   // Contact form handling (uses backend / Netlify if configured, honest status locally)
   const contactForm = document.getElementById('sutram-contact-form');
   if (contactForm) {
+    const qs = new URLSearchParams(window.location.search);
+    const interestParam = qs.get('interest') || '';
+    const planParam = qs.get('plan') || '';
+    const billingParam = qs.get('billing') || '';
+    const interestEl = document.getElementById('c-interest');
+    const msgEl = document.getElementById('c-msg');
+    if (interestEl && (interestParam === 'book-demo' || interestParam === 'enterprise-plus')) {
+      interestEl.value = interestParam === 'book-demo' ? 'Product Walkthrough' : 'Enterprise Solutions';
+    }
+    if (msgEl && !msgEl.value && (interestParam === 'book-demo' || interestParam === 'enterprise-plus')) {
+      msgEl.value = interestParam === 'enterprise-plus'
+        ? 'Interested in Enterprise Plus custom pricing for 50+ active clients.'
+        : `Requesting a walkthrough for the ${planParam || 'Enterprise'} plan (${billingParam || 'monthly'} billing).`;
+    }
     contactForm.addEventListener('submit', async (e) => {
       e.preventDefault();
       const status = document.getElementById('contact-form-status');

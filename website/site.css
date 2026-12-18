@@ -306,16 +306,45 @@ p:last-child { margin-bottom: 0; }
 .orbit-cell strong { display: block; font-family: var(--font-display); font-size: 18px; margin-top: 6px; }
 
 /* Pricing Hairline Columns & Comparison Table */
+.billing-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; margin-top: 28px; }
+.billing-toggle { display: inline-flex; padding: 4px; border: 1px solid var(--line); border-radius: 999px; background: var(--soft); gap: 4px; }
+.billing-btn { appearance: none; border: 0; background: transparent; color: var(--black); font-family: var(--font-display); font-size: 14px; font-weight: 600; padding: 9px 18px; border-radius: 999px; cursor: pointer; display: inline-flex; align-items: center; gap: 8px; transition: background 0.16s ease, color 0.16s ease; }
+.billing-btn.is-active { background: var(--black); color: var(--white); }
+.save-pill { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-family: var(--font-mono); font-size: 10.5px; font-weight: 700; letter-spacing: 0.04em; background: var(--red); color: var(--white); }
+.billing-meta { margin: 0; font-size: 13.5px; color: var(--muted); font-family: var(--font-mono); }
+
 .pricing-grid {
   display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
   border-top: 1px solid var(--line); border-bottom: 1px solid var(--line);
-  margin: 40px 0;
+  margin: 28px 0 28px;
 }
-.pricing-col { padding: 36px 28px; display: flex; flex-direction: column; gap: 20px; }
+.pricing-col { padding: 40px 30px; display: flex; flex-direction: column; gap: 22px; background: var(--white); }
 .pricing-col:not(:last-child) { border-right: 1px solid var(--line); }
-.pricing-col.featured { background: var(--soft); }
+.pricing-col.featured { background: linear-gradient(180deg, rgba(230, 0, 0, 0.035) 0%, var(--soft) 45%); border-top: 3px solid var(--red); margin-top: -3px; }
+.pricing-top-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 24px; }
+.recommended-pill { display: inline-flex; align-items: center; padding: 3px 10px; border-radius: 999px; font-family: var(--font-mono); font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; background: var(--red); color: var(--white); }
+.pricing-name { font-size: 32px; margin: 10px 0 6px; letter-spacing: -0.02em; }
+.pricing-price-wrap { margin: 16px 0 18px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+.pricing-amount-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; }
+.pricing-amount { font-family: var(--font-display); font-size: 38px; line-height: 1.05; font-weight: 800; letter-spacing: -0.03em; color: var(--black); }
+.pricing-cycle { font-size: 13.5px; color: var(--muted); }
+.pricing-strike { font-family: var(--font-mono); font-size: 13px; color: var(--muted); text-decoration: line-through; }
+.pricing-subnote { font-size: 12.5px; color: var(--muted); margin-top: 6px; }
+.pricing-limit { font-family: var(--font-mono); font-size: 12.5px; font-weight: 600; color: var(--red); margin-top: 8px; }
 .pricing-col ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; font-size: 15px; color: var(--black); }
 .pricing-col li::before { content: "— "; color: var(--red); }
+
+.enterprise-plus-band {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 20px;
+  padding: 28px 30px; border: 1px solid var(--line); border-radius: 8px; background: var(--soft); margin-bottom: 16px;
+}
+.enterprise-plus-copy { max-width: 560px; }
+.enterprise-plus-copy h3 { font-size: 24px; margin: 6px 0 6px; }
+.enterprise-plus-copy p { margin: 0; font-size: 14.5px; color: var(--muted); }
+.enterprise-plus-action { display: flex; flex-wrap: wrap; align-items: center; gap: 20px; }
+.enterprise-plus-price strong { display: block; font-family: var(--font-display); font-size: 22px; color: var(--black); }
+.enterprise-plus-price span { font-size: 12.5px; color: var(--muted); }
+.pricing-tax-note { font-family: var(--font-mono); font-size: 12px; color: var(--muted); margin: 0; }
 .compare-wrap { overflow-x: auto; margin-top: 32px; border-top: 1px solid var(--line); }
 .compare-table { width: 100%; border-collapse: collapse; font-size: 15px; }
 .compare-table th, .compare-table td { padding: 14px 16px; text-align: left; border-bottom: 1px solid var(--line); }
@@ -363,6 +392,8 @@ p:last-child { margin-bottom: 0; }
   .mobile-toggle { display: inline-flex; }
   .hero-grid, .split-editorial, .sticky-ai, .pricing-grid, .footer-top, .form-grid { grid-template-columns: 1fr; }
   .pricing-col:not(:last-child) { border-right: 0; border-bottom: 1px solid var(--line); }
+  .pricing-col.featured { margin-top: 0; }
+  .enterprise-plus-band { flex-direction: column; align-items: flex-start; }
   .lifecycle-stage { grid-template-columns: 1fr; gap: 10px; }
   .outcome-row { grid-template-columns: 1fr; gap: 8px; }
   .ai-sticky-panel { position: static; }

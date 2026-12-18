@@ -8,6 +8,7 @@ import {actions,rerender,toast,navigate} from '../app/core.ts';
 import {accountApi} from '../data/authClient.ts';
 import {operationalRepository} from '../data/operations.ts';
 import {generate,services,template} from '../core/pilot.ts';
+import { getPlanClientLimit } from '../core/pricingPlans.ts';
 
 async function call(a:string,cmd:string,d:any={},p:string|null=null) {
   return (await accountApi<{result:any}>('/pilot',{method:'POST',body:{a,p,cmd,d}})).result;
@@ -327,8 +328,9 @@ actions({
   'pilot.run':run,'pilot.save':run,
   'pilot.settings':async el=>{
     const a=el.dataset.agency!,v=Object.fromEntries(new FormData(el as HTMLFormElement));
+    const defaultCap=v.paid?Number(v.paid):getPlanClientLimit(String(v.plan||'Trial'));
     await call(a,'configure',{plan:v.plan,enabled:!!v.enabled,pilot:!!v.pilot,status:v.status,projects:v.projects||null,
-      paid:v.paid||null,until:v.until||null,modules:modules.filter(m=>v['module_'+m])});
+      paid:defaultCap!=null?String(defaultCap):null,until:v.until||null,modules:modules.filter(m=>v['module_'+m])});
     toast('Access saved.','success');
     reload(a);
   },

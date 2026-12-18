@@ -50,6 +50,7 @@ import {
                               
 } from './showdownIntel.js';
 import { generateDocument, getAgencyBranding } from '../src/core/documentEngine.js';
+import { getPublicPricingPayload } from '../src/core/pricingPlans.js';
 import {
   computeCanonicalFinance,
   computeCanonicalDelivery,
@@ -1313,6 +1314,10 @@ export function createAccountHandler(
       } catch (e) {
         return getError(500, e instanceof Error ? e.message : 'Approval link creation failed.');
       }
+    }
+
+    if (pathname === '/api/public/pricing' && req.method === 'GET') {
+      return response(200, { ok: true, ...getPublicPricingPayload() });
     }
 
     if (pathname === '/api/public/contact' && req.method === 'POST') {
