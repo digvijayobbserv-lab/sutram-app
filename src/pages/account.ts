@@ -14,8 +14,9 @@ import {EXEC_NAV_GROUPS,executionWorkspacePage} from './executionWorkspace.ts';
 import {FINANCE_NAV_GROUPS,financeWorkspacePage,exportFinanceTable} from './financeWorkspace.ts';
 import {CONTENT_NAV_GROUPS,contentWorkspacePage} from './contentWorkspace.ts';
 import {OPS_NAV_GROUPS,operationsWorkspacePage,exportOperationsReport} from './operationsWorkspace.ts';
-import {foundersReportPage} from './foundersReport.ts';
+import {foundersReportPage,buildFounderClientCsv} from './foundersReport.ts';
 import {downloadFounderPdf} from '../core/founderPdf.ts';
+import type {FounderReportFormat} from '../core/founderReportEngine.ts';
 import {DOCUMENT_TEMPLATES,generateDocument,triggerDocumentDownload,getAgencyBranding,setAgencyBranding,listGeneratedDocuments,type DocFormat} from '../core/documentEngine.ts';
 import {WORKSPACE_ROLES,resolveWorkspaceRoleSpec,type WorkspaceRoleKey} from '../core/roleRegistry.ts';
 import {getOrganizationBillingProfile,setOrganizationBillingProfile,buildProfessionalInvoicePdf,type OrgType,type GstRegStatus} from '../core/invoiceEngine.ts';
@@ -1897,50 +1898,111 @@ actions({
     const form=el.closest('form') as HTMLFormElement;
     const d=new FormData(form);
     const s=viewState(`agency:${form.dataset.agency}:founders:bi:ui`,{}) as Record<string,any>;
-    s.period=String(d.get('period')||'current_month');
-    s.asOfDate=String(d.get('asOfDate')||new Date().toISOString().slice(0,10));
+    s.period=String(d.get('period')||'this_month');
+    if(d.has('customFrom'))s.customFrom=String(d.get('customFrom')||'');
+    if(d.has('customTo'))s.customTo=String(d.get('customTo')||'');
     s.clientFilter=String(d.get('clientFilter')||'');
     s.acctClass=String(d.get('acctClass')||'all');
+    s.previewPage=1;
     rerender();
   },
   'founder.section':el=>{
     (viewState(`agency:${el.dataset.agency}:founders:bi:ui`,{}) as Record<string,any>).section=el.dataset.sec||'overview';
     rerender();
   },
-  'founder.toggleDrawer':el=>{
+  'founder.preview':el=>{
     const s=viewState(`agency:${el.dataset.agency}:founders:bi:ui`,{}) as Record<string,any>;
-    s.drawerOpen=!s.drawerOpen;
+    s.previewFormat=(el.dataset.fmt==='4'?'4':'8') as FounderReportFormat;
+    s.previewPage=1;
+    rerender();
+  },
+  'founder.previewPage':el=>{
+    const s=viewState(`agency:${el.dataset.agency}:founders:bi:ui`,{}) as Record<string,any>;
+    s.previewPage=Math.max(1,Number(el.dataset.page||1));
+    rerender();
+  },
+  'founder.closePreview':el=>{
+    (viewState(`agency:${el.dataset.agency}:founders:bi:ui`,{}) as Record<string,any>).previewFormat=null;
+    rerender();
+  },
+  'founder.refreshInsights':async el=>{
+    const aid=el.dataset.agency||'';
+    const s=viewState(`agency:${aid}:founders:bi:ui`,{}) as Record<string,any>;
+    const payload=(viewState(`agency:${aid}:founders:bi:payload`,{}) as Record<string,any>).data;
+    if(!payload)return;
+    s.generatingMsg='Refreshing AI executive commentary against verified records...';
+    rerender();
+    try{
+      const res=await accountApi<{insights:any}>('/founder-insights',{method:'POST',body:{agencyId:aid,snapshotHash:payload.snapshotHash,snapshot:{agency:payload.agencyName,period:payload.periodLabel,financials:payload.financials,healthSummary:payload.healthSummary,clients:payload.clients.slice(0,12)},fallbackInsights:payload.aiInsights}});
+      if(res?.insights){s.aiInsights=res.insights;s.aiSnapshotHash=payload.snapshotHash;}
+      s.msg=res?.insights?.source==='ai'?'Updated AI executive commentary using verified records.':'Computed deterministic executive commentary (AI key fallback).';
+    }catch{s.msg='Using verified deterministic ledger insights.';}
+    s.generatingMsg='';
+    rerender();
+  },
+  'founder.generateReport':async el=>{
+    const aid=el.dataset.agency||'';
+    const fmt=(el.dataset.fmt==='4'?'4':'8') as FounderReportFormat;
+    const s=viewState(`agency:${aid}:founders:bi:ui`,{}) as Record<string,any>;
+    const payload=(viewState(`agency:${aid}:founders:bi:payload`,{}) as Record<string,any>).data;
+    if(!payload)return;
+    s.generatingMsg=`Generating ${fmt}-page ${fmt==='4'?'Executive Brief':'Leadership Intelligence'} PDF...`;
+    s.previewFormat=fmt;
+    s.previewPage=1;
+    rerender();
+    try{
+      if(s.aiSnapshotHash!==payload.snapshotHash){
+        const res=await accountApi<{insights:any}>('/founder-insights',{method:'POST',body:{agencyId:aid,snapshotHash:payload.snapshotHash,snapshot:{agency:payload.agencyName,period:payload.periodLabel,financials:payload.financials,healthSummary:payload.healthSummary,clients:payload.clients.slice(0,12)},fallbackInsights:payload.aiInsights}});
+        if(res?.insights){s.aiInsights=res.insights;s.aiSnapshotHash=payload.snapshotHash;payload.aiInsights=res.insights;payload.insights=res.insights.executiveSummaryBullets||payload.insights;}
+      }
+    }catch{ /* Never block PDF download if AI insight request fails */ }
+    const snapData=JSON.parse(JSON.stringify(payload));
+    s.history=Array.isArray(s.history)?s.history:[];
+    s.history.unshift({id:`rep-${Date.now()}`,version:s.history.length+1,title:payload.title,period:payload.periodLabel,asOfDate:payload.asOfDate,generatedBy:payload.generatedBy,createdAt:new Date().toISOString(),format:fmt,data:snapData});
+    s.generatingMsg='';
+    s.msg=`Generated ${fmt}-page PDF report (${payload.periodLabel}) and saved snapshot v${s.history[0].version}.`;
+    downloadFounderPdf(snapData,fmt);
     rerender();
   },
   'founder.downloadPdf':el=>{
     const aid=el.dataset.agency||'';
-    const fmt=(el.dataset.fmt==='5'?'5':'7') as '5'|'7';
+    const fmt=(el.dataset.fmt==='4'?'4':'8') as FounderReportFormat;
     const payload=(viewState(`agency:${aid}:founders:bi:payload`,{}) as Record<string,any>).data;
     if(payload)downloadFounderPdf(payload,fmt);
-  },
-  'founder.saveSnapshot':el=>{
-    const form=el.closest('form') as HTMLFormElement;
-    const d=new FormData(form);
-    const aid=form.dataset.agency||'';
-    const s=viewState(`agency:${aid}:founders:bi:ui`,{}) as Record<string,any>;
-    const payload=(viewState(`agency:${aid}:founders:bi:payload`,{}) as Record<string,any>).data;
-    s.reportTitle=String(d.get('reportTitle')||s.reportTitle);
-    s.reportFormat=(d.get('reportFormat')==='5'?'5':'7');
-    s.notes=String(d.get('notes')||'');
-    if(payload){
-      const snapData=JSON.parse(JSON.stringify({...payload,title:s.reportTitle,notes:s.notes}));
-      s.history=Array.isArray(s.history)?s.history:[];
-      s.history.unshift({id:`rep-${Date.now()}`,version:s.history.length+1,title:s.reportTitle,period:s.period,asOfDate:s.asOfDate,generatedBy:payload.generatedBy,createdAt:new Date().toISOString(),format:s.reportFormat,data:snapData});
-      s.drawerOpen=false;
-      s.msg=`Saved Founder's Report v${s.history[0].version} and generated ${s.reportFormat}-page PDF.`;
-      downloadFounderPdf(snapData,s.reportFormat);
-    }
-    rerender();
   },
   'founder.downloadSaved':el=>{
     const s=viewState(`agency:${el.dataset.agency}:founders:bi:ui`,{}) as Record<string,any>;
     const snap=(s.history||[]).find((x:any)=>x.id===el.dataset.id);
     if(snap)downloadFounderPdf(snap.data,snap.format);
+  },
+  'founder.exportCsv':el=>{
+    const aid=el.dataset.agency||'';
+    const payload=(viewState(`agency:${aid}:founders:bi:payload`,{}) as Record<string,any>).data;
+    if(!payload)return;
+    const csv=buildFounderClientCsv(payload);
+    const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));
+    const link=document.createElement('a');link.href=url;link.download=`Sutram_Client_Register_${payload.periodFrom}_to_${payload.periodTo}.csv`;link.click();
+    setTimeout(()=>URL.revokeObjectURL(url),1200);
+  },
+  'founder.convertAction':async el=>{
+    const aid=el.dataset.agency||'';
+    const actionId=el.dataset.id||'';
+    const s=viewState(`agency:${aid}:founders:bi:ui`,{}) as Record<string,any>;
+    const payload=(viewState(`agency:${aid}:founders:bi:payload`,{}) as Record<string,any>).data;
+    const act=payload?.actions?.find((a:any)=>a.id===actionId);
+    if(!act)return;
+    s.generatingMsg=`Creating tracked task for ${act.target}...`;
+    rerender();
+    try{
+      await accountApi('/founder-convert-action',{method:'POST',body:{agencyId:aid,clientId:act.clientId||'',title:`[${act.priority}] ${act.target}: ${act.action}`,issue:act.issue,action:act.action,priority:act.priority,impact:act.impact}});
+      s.convertedIds=Array.isArray(s.convertedIds)?[...s.convertedIds,actionId]:[actionId];
+      invalidateClientBundle(aid);
+      s.msg=`Converted leadership recommendation into operational task for ${act.target}.`;
+    }catch(e){
+      s.msg=e instanceof Error?e.message:'Could not convert action into task.';
+    }
+    s.generatingMsg='';
+    rerender();
   },
   'ops.saveSettings':el=>{
     const form=el.closest('form') as HTMLFormElement;

@@ -9,7 +9,7 @@ import { normalizeServices } from './businessProfile.ts';
 import { operations } from './operations.ts';
 import { computeNextTransition, resolveStage } from '../src/core/workflowEngine.ts';
 import type { WorkflowAction } from '../src/core/workflowEngine.ts';
-import { evaluateQcGate, generateBriefFirstDraft, resolveRevisionWithAi } from './aiRouter.ts';
+import { routeAiTask, evaluateQcGate, generateBriefFirstDraft, resolveRevisionWithAi } from './aiRouter.ts';
 import type { AiTelemetryRecord } from './aiRouter.ts';
 import {
   verifyEvidenceUrl,
@@ -625,16 +625,22 @@ export function createAccountHandler(
   }
 
   const BUNDLE_CACHE_TTL_MS = 10_000;
+  const INSIGHTS_CACHE_TTL_MS = 60_000;
   const workspaceBundleCache = new Map<string, { at: number; payload: Record<string, unknown> }>();
+  const founderInsightsCache = new Map<string, { at: number; insights: Record<string, unknown> }>();
 
   function invalidateWorkspaceBundleCache(agencyId?: string): void {
     if (!agencyId) {
       workspaceBundleCache.clear();
+      founderInsightsCache.clear();
       return;
     }
     const prefix = `${agencyId}:`;
     for (const k of workspaceBundleCache.keys()) {
       if (k.startsWith(prefix)) workspaceBundleCache.delete(k);
+    }
+    for (const k of founderInsightsCache.keys()) {
+      if (k.startsWith(prefix)) founderInsightsCache.delete(k);
     }
   }
 
@@ -651,6 +657,150 @@ export function createAccountHandler(
       });
     }
     if (!configured()) return getError(503, 'Supabase account services are not configured on this server.');
+
+    if (pathname === '/api/accounts/founder-insights' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 48000);
+        if (body instanceof Response) return body;
+        const { agencyId, snapshotHash = '', snapshot = {}, fallbackInsights = {} } = body as Record<string, any>;
+        if (!UUID.test(String(agencyId || ''))) return getError(400, 'Choose a valid agency.');
+        const [owner, mRole] = await Promise.all([
+          isPlatformOwner(user.id),
+          agencyRole(user.id, String(agencyId)),
+        ]);
+        const allowedFounderRole = owner || (mRole && ['super_admin', 'cod', 'finance_lead', 'project_manager'].includes(mRole));
+        if (!allowedFounderRole) {
+          return getError(403, 'Founder Intelligence is restricted to Agency Admin, Founders, and authorized leadership roles.');
+        }
+
+        const cKey = `${agencyId}:${String(snapshotHash || 'default')}`;
+        const cached = founderInsightsCache.get(cKey);
+        if (cached && Date.now() - cached.at < INSIGHTS_CACHE_TTL_MS) {
+          return response(200, { ok: true, insights: cached.insights, cached: true });
+        }
+
+        const fb = (fallbackInsights && typeof fallbackInsights === 'object') ? fallbackInsights : {};
+        try {
+          const schema = {
+            type: 'object',
+            properties: {
+              revenueGapInsight: { type: 'string' },
+              retainerMovementInsight: { type: 'string' },
+              clientHealthInsight: { type: 'string' },
+              retentionRiskInsight: { type: 'string' },
+              growthReadinessInsight: { type: 'string' },
+              executiveSummaryBullets: { type: 'array', items: { type: 'string' } },
+            },
+            required: ['revenueGapInsight', 'retainerMovementInsight', 'clientHealthInsight', 'retentionRiskInsight', 'growthReadinessInsight', 'executiveSummaryBullets'],
+          };
+          const { data: aiData } = await routeAiTask<Record<string, any>>({
+            taskType: 'founder_bi_insights',
+            system: 'You are an executive CFO & Agency COO analyst. Interpret the verified agency snapshot strictly using ONLY the supplied figures. Do NOT alter calculations, do NOT fabricate growth or churn history, keep each insight crisp (1-2 executive sentences), highlight intervention priorities and supporting client names.',
+            prompt: JSON.stringify(snapshot).slice(0, 12000),
+            schema,
+            agencyId: String(agencyId),
+            userId: user.id,
+            env,
+            onTelemetry: recordAiTelemetry,
+          });
+          const result = {
+            source: 'ai',
+            revenueGapInsight: String(aiData.revenueGapInsight || fb.revenueGapInsight || ''),
+            retainerMovementInsight: String(aiData.retainerMovementInsight || fb.retainerMovementInsight || ''),
+            clientHealthInsight: String(aiData.clientHealthInsight || fb.clientHealthInsight || ''),
+            retentionRiskInsight: String(aiData.retentionRiskInsight || fb.retentionRiskInsight || ''),
+            growthReadinessInsight: String(aiData.growthReadinessInsight || fb.growthReadinessInsight || ''),
+            executiveSummaryBullets: Array.isArray(aiData.executiveSummaryBullets) && aiData.executiveSummaryBullets.length
+              ? aiData.executiveSummaryBullets.slice(0, 3).map(String)
+              : (Array.isArray(fb.executiveSummaryBullets) ? fb.executiveSummaryBullets : []),
+          };
+          founderInsightsCache.set(cKey, { at: Date.now(), insights: result });
+          return response(200, { ok: true, insights: result, cached: false });
+        } catch {
+          const safeFb = { source: 'deterministic', ...fb };
+          return response(200, { ok: true, insights: safeFb, cached: false });
+        }
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'Could not compute Founder insights.');
+      }
+    }
+
+    if (pathname === '/api/accounts/founder-convert-action' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 16384);
+        if (body instanceof Response) return body;
+        const { agencyId, clientId = '', title, issue = '', action = '', priority = 'P2', impact = '', dueOn = '' } = body as Record<string, any>;
+        if (!UUID.test(String(agencyId || '')) || !String(title || '').trim()) {
+          return getError(400, 'Agency ID and action title are required.');
+        }
+        const [owner, mRole] = await Promise.all([
+          isPlatformOwner(user.id),
+          agencyRole(user.id, String(agencyId)),
+        ]);
+        const allowedFounderRole = owner || (mRole && ['super_admin', 'cod', 'finance_lead', 'project_manager'].includes(mRole));
+        if (!allowedFounderRole) {
+          return getError(403, 'Authorized leadership access is required to convert Founder recommendations into tasks.');
+        }
+        const projQuery = UUID.test(String(clientId || ''))
+          ? `op_projects?agency_id=eq.${agencyId}&client_id=eq.${clientId}&status=eq.active&select=id,name&limit=1`
+          : `op_projects?agency_id=eq.${agencyId}&status=eq.active&select=id,name&limit=1`;
+        const projs = await userRows(projQuery, user.token).catch(() => []);
+        const targetProject = projs[0];
+        if (!targetProject?.id) return getError(404, 'No active project found to attach task.');
+
+        const safeDue = /^\d{4}-\d{2}-\d{2}$/.test(String(dueOn || ''))
+          ? String(dueOn)
+          : new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10);
+
+        const ins = await supabase('/rest/v1/op_work', {
+          method: 'POST',
+          headers: { Prefer: 'return=representation' },
+          body: JSON.stringify({
+            agency_id: agencyId,
+            project_id: targetProject.id,
+            kind: 'task',
+            title: String(title).slice(0, 260),
+            due_on: safeDue,
+            state: 'open',
+            created_by: user.id,
+            details: {
+              source: 'founder_intelligence_action',
+              priority: ['P1', 'P2', 'P3'].includes(String(priority)) ? priority : 'P2',
+              issue: String(issue || ''),
+              recommended_action: String(action || ''),
+              impact: String(impact || ''),
+              workflow_stage: 'Assigned — Not Started',
+            },
+          }),
+        }, user.token);
+        if (!ins.ok) {
+          const err = await ins.json().catch(() => ({}));
+          return getError(409, err.message || 'Could not convert recommendation into task.');
+        }
+        const created = await ins.json();
+        await supabase('/rest/v1/op_audit', {
+          method: 'POST',
+          headers: { Prefer: 'return=minimal' },
+          body: JSON.stringify({
+            agency_id: agencyId,
+            project_id: targetProject.id,
+            actor: user.id,
+            entity: 'op_work',
+            record_id: Array.isArray(created) ? created[0]?.id : null,
+            action: 'founder_convert_action',
+            snapshot: { title, priority },
+          }),
+        }, user.token).catch(() => {});
+        invalidateWorkspaceBundleCache(String(agencyId));
+        return response(200, { ok: true, task: Array.isArray(created) ? created[0] : created });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'Action conversion failed.');
+      }
+    }
 
     if (pathname === '/api/accounts/workspace-bundle' && req.method === 'GET') {
       const startedAt = Date.now();

@@ -109,42 +109,60 @@ test('role routing maps Operations and Content roles to dedicated workspaces', (
   assert.equal(agencyPath('finance_lead'), 'finance');
 });
 
-import { buildFounderPdfBytes, classifyClientHealth, classifyDeliveryHealth, type FounderPdfData } from '../src/core/founderPdf.ts';
+import { buildFounderPdfBytes, classifyClientHealth, classifyDeliveryHealth } from '../src/core/founderPdf.ts';
+import { buildFounderReportSnapshot, type FounderPdfData } from '../src/core/founderReportEngine.ts';
 
-test('founderPdf generates valid 5-page and 7-page landscape 16:9 executive PDFs', () => {
-  const sample: FounderPdfData = {
-    title: "Opositive — Founder's Business Intelligence Report",
-    agencyName: 'Opositive',
-    periodLabel: 'CURRENT MONTH',
-    asOfDate: '2026-12-15',
-    generatedBy: 'Digvijay Singh',
-    financials: {
-      openingMrr: 115000000, currentMrr: 115000000, netNewMrr: 0, growthPct: 0,
-      expectedBilling: 115000000, invoiced: 90000000, collected: 70000000,
-      outstanding: 20000000, overdue: 10000000, unbilled: 25000000, growthPipeline: 40000000,
-    },
-    healthSummary: { totalClients: 5, onTrack: 3, needsAttention: 1, offTrack: 0, atRisk: 1, insufficient: 0, atRiskMrr: 25000000 },
-    insights: ['Current recurring revenue stands at INR 11,50,000 across 5 active clients.'],
+test('founderPdf generates valid 4-page Executive Brief and 8-page Leadership Intelligence 16:9 landscape PDFs', () => {
+  const sample: FounderPdfData = buildFounderReportSnapshot({
+    agencyId: 'ag-1',
+    agencyName: 'Apex Growth Partners',
+    timeZone: 'Asia/Kolkata',
+    userName: 'Digvijay Singh',
+    preset: 'this_month',
+    today: '2026-12-18',
     clients: [
-      { name: 'UrbanNest Living', service: 'SEO + GEO', am: 'Kabir Mehta', retainer: 25000000, expectedBilling: 25000000, invoiced: 0, collected: 0, outstanding: 0, overdue: 0, unbilled: 25000000, deliveryPct: 40, deliveryLabel: 'Off Track', healthScore: 44, healthLabel: 'At Risk', reason: 'Unbilled + delayed deliverables', nextAction: 'Immediate recovery' },
-      { name: 'Avenza Motors', service: 'Reddit Marketing', am: 'Ananya Verma', retainer: 25000000, expectedBilling: 25000000, invoiced: 25000000, collected: 25000000, outstanding: 0, overdue: 0, unbilled: 0, deliveryPct: 90, deliveryLabel: 'On Track', healthScore: 88, healthLabel: 'On Track', reason: 'Progressing well', nextAction: 'Maintain cadence' },
+      { id: 'c1', name: 'UrbanNest Living', status: 'Active' },
+      { id: 'c2', name: 'Avenza Motors', status: 'Active' },
     ],
-    actions: [
-      { priority: 'P1', target: 'UrbanNest Living', issue: 'Unbilled + delayed', impact: 'INR 2,50,000 MRR', action: 'Issue invoice & recover delivery', owner: 'Kabir Mehta', dept: 'Account Mgmt', due: '2026-12-15' },
+    projects: [
+      { id: 'p1', client_id: 'c1', name: 'SEO + GEO', status: 'active' },
+      { id: 'p2', client_id: 'c2', name: 'Reddit Marketing', status: 'active' },
     ],
-  };
+    contracts: [
+      { id: 'ct1', project_id: 'p1', effective_on: '2026-11-01', terms: { service: 'SEO + GEO', retainer_minor: 25_000_000 } },
+      { id: 'ct2', project_id: 'p2', effective_on: '2026-11-01', terms: { service: 'Reddit', retainer_minor: 25_000_000 } },
+    ],
+    schedules: [
+      { id: 's1', project_id: 'p1', base_minor: 25_000_000 },
+      { id: 's2', project_id: 'p2', base_minor: 25_000_000 },
+    ],
+    invoices: [
+      { id: 'i2', project_id: 'p2', state: 'historical', external_no: 'INV-02', invoice_on: '2026-12-02', due_on: '2026-12-15', base_minor: 25_000_000, gst_minor: 4_500_000, gross_minor: 29_500_000 },
+    ],
+    payments: [
+      { id: 'pay2', invoice_id: 'i2', paid_on: '2026-12-06', cash_minor: 26_550_000, tds_minor: 2_950_000, verified_at: '2026-12-06T10:00:00Z' },
+    ],
+    tasks: [
+      { id: 't1', project_id: 'p1', kind: 'task', title: 'Technical Audit', state: 'open', due_on: '2026-12-10' },
+      { id: 't2', project_id: 'p2', kind: 'task', title: 'AMA Thread', state: 'approved', due_on: '2026-12-10' },
+    ],
+    employees: [{ id: 'e1', user_id: 'u1', name: 'Kabir Mehta', designation: 'Account Manager', department: 'Client Success' }],
+  });
 
-  const pdf7 = new TextDecoder().decode(buildFounderPdfBytes(sample, '7'));
-  assert.ok(pdf7.startsWith('%PDF-1.4'));
-  assert.ok(pdf7.includes('/MediaBox [0 0 960 540]'));
-  assert.ok(pdf7.includes('/Count 7'));
-  assert.ok(pdf7.includes('Page 7 of 7'));
-  assert.ok(pdf7.includes('UrbanNest Living'));
+  const pdf8 = new TextDecoder().decode(buildFounderPdfBytes(sample, '8'));
+  assert.ok(pdf8.startsWith('%PDF-1.4'));
+  assert.ok(pdf8.includes('/MediaBox [0 0 960 540]'));
+  assert.ok(pdf8.includes('/Count 8'));
+  assert.ok(pdf8.includes('Page 8 of 8'));
+  assert.ok(pdf8.includes('UrbanNest Living'));
+  assert.ok(pdf8.includes('Apex Growth Partners'));
+  assert.ok(!pdf8.includes('Opositive'));
 
-  const pdf5 = new TextDecoder().decode(buildFounderPdfBytes(sample, '5'));
-  assert.ok(pdf5.startsWith('%PDF-1.4'));
-  assert.ok(pdf5.includes('/Count 5'));
-  assert.ok(pdf5.includes('Page 5 of 5'));
+  const pdf4 = new TextDecoder().decode(buildFounderPdfBytes(sample, '4'));
+  assert.ok(pdf4.startsWith('%PDF-1.4'));
+  assert.ok(pdf4.includes('/Count 4'));
+  assert.ok(pdf4.includes('Page 4 of 4'));
+  assert.ok(pdf4.includes('EXECUTIVE BRIEF'));
 });
 
 test('client health and delivery health remain separate and handle missing data', () => {
