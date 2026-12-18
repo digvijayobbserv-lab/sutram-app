@@ -28,6 +28,7 @@ import {
   ClientOverviewDirectory,
   type ClientOverviewCardData,
 } from '../components/ClientOverviewCards.ts';
+import { renderGrowthIntelligencePage } from '../components/GrowthIntelligenceView.ts';
 import { computePeriodDelta } from '../core/dateRange.ts';
 
 type Row=Record<string,any>;
@@ -297,7 +298,7 @@ export function portfolio(a:string,resource:any,tab:string,clientId='',part='Ove
  const growth=()=>m.pipeline.length?html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Target Service</th><th>Stage</th><th>Evidence & Source</th></tr></thead><tbody>
  ${m.pipeline.map(g=>html`<tr><td class="strong">${g.target_service}</td><td>${badge(g.state,g.state==='won'?'green':g.state==='lost'?'red':'blue')}</td><td class="small">${g.finding} <span class="muted">(${g.source})</span></td></tr>`)}
  </tbody></table></div>`:empty('No documented opportunities');
- if(tab==='growth')return html`${filter}${card('Growth Intelligence',html`${growth()}`)}`;
+ if(tab==='growth')return renderGrowthIntelligencePage({agencyId:a,role:'agency_admin',scopedClientId:clientId||''});
  if(tab==='overview'){
    const allWork=scoped.flatMap(p=>(p.view?.work||[]).map((t:Row)=>({...t,_projName:p.name}))).filter((t:Row)=>t.kind==='task');
    const allDeps=scoped.flatMap(p=>p.view?.work||[]).filter((t:Row)=>t.kind==='dependency');

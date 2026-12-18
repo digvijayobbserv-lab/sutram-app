@@ -15,11 +15,26 @@ import {
   verifyEvidenceUrl,
   verifyClientLinksBatch,
   checkScopeCreep,
-  detectWhitespaceOpportunities,
   buildExpansionDeck,
   computeChurnRadar,
   generateChurnRecoveryPlan,
 } from './phase2Intel.ts';
+import {
+  computeEvidenceDigest,
+  mergeServiceCatalogue,
+  redactGrowthAnalysisForClient,
+  slugCatalogueId,
+  OPPORTUNITY_STAGES,
+  type ClientAnalysisInput,
+  type ClientWhitespaceAnalysis,
+  type OfferingBrand,
+  type OpportunityStage,
+  type ServiceCatalogueEntry,
+  type StoredGrowthReportMeta,
+  type TrackedGrowthOpportunity,
+} from '../src/core/growthEngine.ts';
+import { buildGrowthPdfBytes, buildGrowthPdfFilename } from '../src/core/growthPdf.ts';
+import { runClientWhitespaceAiScan } from './growthIntel.ts';
 import {
   getIntegrationStatus,
   sendTeamsWebhook,
@@ -1397,45 +1412,849 @@ export function createAccountHandler(
       }
     }
 
+    if (pathname === '/api/growth/workspace' && req.method === 'GET') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const agencyId = String(url.searchParams.get('agencyId') || '');
+        const reqClientId = String(url.searchParams.get('clientId') || '');
+        const reqRole = String(url.searchParams.get('role') || 'agency_admin');
+        if (!UUID.test(agencyId)) return getError(400, 'Choose a valid agency.');
+        const isAgencyMember = await approved(user, agencyId) || await isPlatformOwner(user.id);
+        let isClientMember = false;
+        if (!isAgencyMember) {
+          if (!UUID.test(reqClientId)) return getError(403, 'Workspace access denied.');
+          const cu = await rows(`client_memberships?agency_id=eq.${agencyId}&client_id=eq.${reqClientId}&user_id=eq.${user.id}&status=eq.active&select=id`);
+          if (!cu.length) return getError(403, 'Client workspace access denied.');
+          isClientMember = true;
+        }
+        const effectiveRole = isClientMember ? 'client' : reqRole;
+        const isRestrictedRole = effectiveRole === 'client' || effectiveRole === 'execution' || effectiveRole === 'content';
+        const canSeeCommercials = ['agency_admin', 'account_manager', 'finance', 'operations'].includes(effectiveRole);
+
+        const [agRows, clientRows, projRes, conRes, schRes, workRes, empRows, fileRes] = await Promise.all([
+          rows(`agencies?id=eq.${agencyId}&select=name`).catch(() => []),
+          rows(`clients?agency_id=eq.${agencyId}&status=eq.Active&select=id,name,industry,website`).catch(() => []),
+          supabase(`/rest/v1/op_projects?agency_id=eq.${agencyId}&select=id,client_id,name,status`, { method: 'GET' }, user.token),
+          supabase(`/rest/v1/op_contracts?agency_id=eq.${agencyId}&select=id,project_id,effective_on,terms`, { method: 'GET' }, user.token),
+          canSeeCommercials
+            ? supabase(`/rest/v1/op_schedules?agency_id=eq.${agencyId}&select=id,project_id,base_minor`, { method: 'GET' }, user.token)
+            : Promise.resolve(null),
+          supabase(`/rest/v1/op_work?agency_id=eq.${agencyId}&kind=in.(task,dependency,report,sow)&select=id,project_id,kind,title,state,due_on,details,created_at&order=created_at.desc&limit=1000`, { method: 'GET' }, user.token),
+          !isClientMember
+            ? rows(`employee_directory?agency_id=eq.${agencyId}&select=user_id,full_name,designation,department&active=eq.true`).catch(() => [])
+            : Promise.resolve([]),
+          supabase(`/rest/v1/op_files?agency_id=eq.${agencyId}&select=id,project_id,category,object_key,created_at&limit=60`, { method: 'GET' }, user.token),
+        ]);
+
+        const projects = projRes.ok ? await projRes.json() : [];
+        const contracts = conRes.ok ? await conRes.json() : [];
+        const schedules = schRes && schRes.ok ? await schRes.json() : [];
+        const workRows = workRes.ok ? await workRes.json() : [];
+        const fileRows = fileRes.ok ? await fileRes.json() : [];
+
+        const scopedClients = (UUID.test(reqClientId) ? clientRows.filter((c: any) => c.id === reqClientId) : clientRows);
+
+        // Load merged service catalogue (O+, Zedofy, SCRUB)
+        const catRow = (Array.isArray(workRows) ? workRows : []).find(
+          (w: any) => w.kind === 'sow' && w.details?.catalog_kind === 'growth_service_catalogue',
+        );
+        const customCatalog: ServiceCatalogueEntry[] = Array.isArray(catRow?.details?.entries) ? catRow.details.entries : [];
+        const serviceCatalogue = mergeServiceCatalogue(customCatalog);
+
+        // Load latest cached scan per client
+        const scanRows = (Array.isArray(workRows) ? workRows : []).filter(
+          (w: any) => w.kind === 'report' && w.details?.report_kind === 'growth_whitespace_scan' && w.details?.analysis,
+        );
+        const latestAnalysisByClient = new Map<string, ClientWhitespaceAnalysis>();
+        for (const r of scanRows) {
+          const cid = String(r.details?.client_id || '');
+          if (!cid || latestAnalysisByClient.has(cid)) continue;
+          const aObj = r.details.analysis as ClientWhitespaceAnalysis;
+          latestAnalysisByClient.set(cid, isRestrictedRole ? redactGrowthAnalysisForClient(aObj) : aObj);
+        }
+
+        // Load tracked opportunities from op_work
+        const trackedMap = new Map<string, TrackedGrowthOpportunity>();
+        const oppRows = (Array.isArray(workRows) ? workRows : []).filter(
+          (w: any) => w.kind === 'sow' && w.details?.growth_pipeline_kind === 'opportunity' && w.details?.opportunity,
+        );
+        for (const w of oppRows) {
+          const opp = w.details.opportunity as TrackedGrowthOpportunity;
+          if (!opp?.id || trackedMap.has(opp.id)) continue;
+          if (UUID.test(reqClientId) && opp.clientId !== reqClientId) continue;
+          trackedMap.set(
+            opp.id,
+            canSeeCommercials
+              ? opp
+              : {
+                  ...opp,
+                  approvedMonthlyPotentialInr: null,
+                  internalNotes: undefined,
+                  commercialDiscussionLog: undefined,
+                },
+          );
+        }
+
+        // Load generated 5-page Growth Reports (client role only sees clientApproved === true & audience === 'client')
+        const reportRows = (Array.isArray(workRows) ? workRows : []).filter(
+          (w: any) => w.kind === 'report' && w.details?.report_kind === 'growth_intelligence_pdf' && w.details?.meta,
+        );
+        const reports: StoredGrowthReportMeta[] = [];
+        for (const w of reportRows) {
+          const meta = w.details.meta as StoredGrowthReportMeta;
+          if (!meta) continue;
+          if (UUID.test(reqClientId) && meta.clientId !== reqClientId) continue;
+          if (effectiveRole === 'client' && (meta.audience !== 'client' || !meta.clientApproved)) continue;
+          reports.push({ ...meta, id: w.id });
+        }
+
+        // Client summaries
+        const clientsOut = scopedClients.map((c: any) => {
+          const cProjs = (Array.isArray(projects) ? projects : []).filter((p: any) => p.client_id === c.id && p.status === 'active');
+          const pids = new Set(cProjs.map((p: any) => p.id));
+          const cContracts = (Array.isArray(contracts) ? contracts : []).filter((ct: any) => pids.has(ct.project_id));
+          const cSched = (Array.isArray(schedules) ? schedules : []).filter((sc: any) => pids.has(sc.project_id));
+          const rawRetainer = cContracts.reduce((s: number, ct: any) => s + Number(ct.terms?.monthly_retainer_inr || 0), 0)
+            || Math.round(cSched.reduce((s: number, sc: any) => s + Number(sc.base_minor || 0), 0) / 100);
+          const scan = latestAnalysisByClient.get(c.id) || null;
+          const cOpps = Array.from(trackedMap.values()).filter((o) => o.clientId === c.id);
+          return {
+            id: c.id,
+            name: c.name,
+            industry: c.industry || 'Digital',
+            website: c.website || '',
+            currentServices: cProjs.map((p: any) => String(p.name || '')).filter(Boolean),
+            confirmedRetainerInr: canSeeCommercials ? rawRetainer : null,
+            lastAnalysisDate: scan?.analyzedAt || null,
+            identifiedCount: cOpps.length || scan?.opportunities?.length || 0,
+            highestPriority: scan?.opportunities?.[0]?.priority || cOpps[0]?.priority || 'Needs Assessment',
+            hasProject: cProjs.length > 0,
+            primaryProjectId: cProjs[0]?.id || '',
+            documentsCount: (Array.isArray(fileRows) ? fileRows : []).filter((f: any) => pids.has(f.project_id)).length,
+          };
+        });
+
+        return response(200, {
+          ok: true,
+          agencyName: agRows[0]?.name || 'Agency',
+          role: effectiveRole,
+          canSeeCommercials,
+          canManageCatalogue: effectiveRole === 'agency_admin',
+          serviceCatalogue,
+          clients: clientsOut,
+          analyses: Array.from(latestAnalysisByClient.values()),
+          opportunities: Array.from(trackedMap.values()),
+          reports,
+          owners: (Array.isArray(empRows) ? empRows : []).filter((e: any) =>
+            ['Account Manager', 'Client Servicing', 'Operations', 'Management', 'SEO', 'Content'].some((d) =>
+              String(e.department || e.designation || '').toLowerCase().includes(d.toLowerCase()),
+            ) || true,
+          ),
+        });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'Growth workspace load failed.');
+      }
+    }
+
+    if (pathname === '/api/growth/catalogue' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 32768);
+        if (body instanceof Response) return body;
+        const { agencyId, action = 'save', role = 'agency_admin', entry } = body as Record<string, any>;
+        if (!UUID.test(String(agencyId || ''))) return getError(400, 'Choose a valid agency.');
+        if (!await approved(user, String(agencyId)) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
+        if (String(role) !== 'agency_admin') return getError(403, 'Only Agency Admin can modify the group service catalogue.');
+
+        const projRes = await supabase(`/rest/v1/op_projects?agency_id=eq.${agencyId}&select=id&limit=1`, { method: 'GET' }, user.token);
+        const projs = projRes.ok ? await projRes.json() : [];
+        const anchorProjectId = Array.isArray(projs) && projs[0]?.id ? projs[0].id : null;
+        if (!anchorProjectId) return getError(400, 'At least one agency project is required before saving catalogue configuration.');
+
+        const workRes = await supabase(
+          `/rest/v1/op_work?agency_id=eq.${agencyId}&kind=eq.sow&select=id,details&limit=500`,
+          { method: 'GET' },
+          user.token,
+        );
+        const workRows = workRes.ok ? await workRes.json() : [];
+        const catRow = (Array.isArray(workRows) ? workRows : []).find(
+          (w: any) => w.details?.catalog_kind === 'growth_service_catalogue',
+        );
+        const existingCustom: ServiceCatalogueEntry[] = Array.isArray(catRow?.details?.entries) ? catRow.details.entries : [];
+        const merged = mergeServiceCatalogue(existingCustom);
+
+        const brand = (['O+', 'Zedofy', 'SCRUB'].includes(String(entry?.parentBrand))
+          ? String(entry.parentBrand)
+          : 'Zedofy') as OfferingBrand;
+        const offeringName = String(entry?.offeringName || '').trim();
+        if (!offeringName) return getError(400, 'Offering name is required.');
+        const entryId = String(entry?.id || slugCatalogueId(brand, offeringName));
+        const existingIdx = existingCustom.findIndex((x) => x.id === entryId);
+        const defaultRef = merged.find((x) => x.id === entryId);
+
+        let nextEntry: ServiceCatalogueEntry;
+        if (action === 'toggle') {
+          const cur = existingCustom[existingIdx] || defaultRef;
+          if (!cur) return getError(404, 'Catalogue service not found.');
+          nextEntry = { ...cur, active: entry?.active !== undefined ? Boolean(entry.active) : !cur.active };
+        } else {
+          nextEntry = {
+            id: entryId,
+            offeringName: offeringName.slice(0, 120),
+            parentBrand: brand,
+            category: String(entry?.category || (brand === 'Zedofy' ? 'Growth Solutions' : brand === 'SCRUB' ? 'Reputation & Brand Trust' : 'Organic Search')).slice(0, 80),
+            description: String(entry?.description || '').slice(0, 500),
+            applicableIndustries: Array.isArray(entry?.applicableIndustries)
+              ? entry.applicableIndustries.map(String)
+              : String(entry?.applicableIndustries || 'All').split(',').map((x) => x.trim()).filter(Boolean),
+            businessChallenges: Array.isArray(entry?.businessChallenges)
+              ? entry.businessChallenges.map(String)
+              : String(entry?.businessChallenges || '').split(',').map((x) => x.trim()).filter(Boolean),
+            expectedOutcomes: Array.isArray(entry?.expectedOutcomes)
+              ? entry.expectedOutcomes.map(String)
+              : String(entry?.expectedOutcomes || '').split(',').map((x) => x.trim()).filter(Boolean),
+            requiredInputs: Array.isArray(entry?.requiredInputs)
+              ? entry.requiredInputs.map(String)
+              : String(entry?.requiredInputs || '').split(',').map((x) => x.trim()).filter(Boolean),
+            identificationSignals: Array.isArray(entry?.identificationSignals)
+              ? entry.identificationSignals.map(String)
+              : String(entry?.identificationSignals || '').split(',').map((x) => x.trim()).filter(Boolean),
+            deliverables: Array.isArray(entry?.deliverables)
+              ? entry.deliverables.map(String)
+              : String(entry?.deliverables || '').split(',').map((x) => x.trim()).filter(Boolean),
+            approvedMonthlyPriceInr:
+              entry?.approvedMonthlyPriceInr === '' || entry?.approvedMonthlyPriceInr === null || entry?.approvedMonthlyPriceInr === undefined
+                ? null
+                : Math.max(0, Number(entry.approvedMonthlyPriceInr)),
+            active: entry?.active !== false,
+            isDefault: Boolean(defaultRef?.isDefault),
+          };
+        }
+
+        const nextCustom = [...existingCustom];
+        if (existingIdx >= 0) nextCustom[existingIdx] = nextEntry;
+        else nextCustom.push(nextEntry);
+
+        const nextDetails = { catalog_kind: 'growth_service_catalogue', entries: nextCustom, updated_at: new Date().toISOString(), updated_by: user.id };
+        if (catRow?.id) {
+          await supabase(`/rest/v1/op_work?id=eq.${catRow.id}&agency_id=eq.${agencyId}`, {
+            method: 'PATCH',
+            headers: { Prefer: 'return=minimal' },
+            body: JSON.stringify({ details: nextDetails }),
+          }, user.token);
+        } else {
+          await supabase(`/rest/v1/op_work`, {
+            method: 'POST',
+            headers: { Prefer: 'return=minimal' },
+            body: JSON.stringify({
+              agency_id: agencyId,
+              project_id: anchorProjectId,
+              kind: 'sow',
+              title: 'Sutram Group Service Catalogue (O+ / Zedofy / SCRUB)',
+              state: 'approved',
+              created_by: user.id,
+              details: nextDetails,
+            }),
+          }, user.token);
+        }
+
+        return response(200, { ok: true, entry: nextEntry, serviceCatalogue: mergeServiceCatalogue(nextCustom) });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'Service catalogue update failed.');
+      }
+    }
+
     if (pathname === '/api/growth/detect-whitespace' && req.method === 'POST') {
       try {
         const user = await requireUser(req);
         if (user instanceof Response) return user;
         const body = await readBody(req, 16000);
         if (body instanceof Response) return body;
-        const { agencyId, clientId } = body as Record<string, any>;
+        const { agencyId, clientId, forceRegenerate = false, businessObjectives = '' } = body as Record<string, any>;
         if (!UUID.test(String(agencyId || ''))) return getError(400, 'Choose a valid agency.');
         if (!await approved(user, String(agencyId)) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
-        const clientList = await rows(`clients?agency_id=eq.${agencyId}&status=eq.Active&select=id,name,industry`);
-        const [projRes, workRes] = await Promise.all([
+
+        const [clientList, projRes, conRes, schRes, workRes, fileRes] = await Promise.all([
+          rows(`clients?agency_id=eq.${agencyId}&status=eq.Active&select=id,name,industry,website`),
           supabase(`/rest/v1/op_projects?agency_id=eq.${agencyId}&status=eq.active&select=id,client_id,name`, { method: 'GET' }, user.token),
-          supabase(`/rest/v1/op_work?agency_id=eq.${agencyId}&kind=eq.task&state=eq.approved&select=project_id&limit=500`, { method: 'GET' }, user.token),
+          supabase(`/rest/v1/op_contracts?agency_id=eq.${agencyId}&select=id,project_id,effective_on,terms`, { method: 'GET' }, user.token),
+          supabase(`/rest/v1/op_schedules?agency_id=eq.${agencyId}&select=id,project_id,base_minor`, { method: 'GET' }, user.token),
+          supabase(`/rest/v1/op_work?agency_id=eq.${agencyId}&kind=in.(task,dependency,report,sow)&select=id,project_id,kind,title,state,due_on,details,created_at&order=created_at.desc&limit=1000`, { method: 'GET' }, user.token),
+          supabase(`/rest/v1/op_files?agency_id=eq.${agencyId}&select=id,project_id,category,object_key,created_at&limit=60`, { method: 'GET' }, user.token),
         ]);
         const projects = projRes.ok ? await projRes.json() : [];
-        const approvedWork = workRes.ok ? await workRes.json() : [];
+        const contracts = conRes.ok ? await conRes.json() : [];
+        const schedules = schRes.ok ? await schRes.json() : [];
+        const workRows = workRes.ok ? await workRes.json() : [];
+        const files = fileRes.ok ? await fileRes.json() : [];
+        const today = new Date().toISOString().slice(0, 10);
+
+        const catRow = (Array.isArray(workRows) ? workRows : []).find(
+          (w: any) => w.kind === 'sow' && w.details?.catalog_kind === 'growth_service_catalogue',
+        );
+        const catalogue = mergeServiceCatalogue(Array.isArray(catRow?.details?.entries) ? catRow.details.entries : []);
+
+        const existingScans = new Map<string, ClientWhitespaceAnalysis>();
+        for (const w of Array.isArray(workRows) ? workRows : []) {
+          if (w.kind === 'report' && w.details?.report_kind === 'growth_whitespace_scan' && w.details?.analysis) {
+            const cid = String(w.details.client_id || '');
+            if (cid && !existingScans.has(cid)) existingScans.set(cid, w.details.analysis as ClientWhitespaceAnalysis);
+          }
+        }
+
+        const existingOppIds = new Set<string>(
+          (Array.isArray(workRows) ? workRows : [])
+            .filter((w: any) => w.kind === 'sow' && w.details?.growth_pipeline_kind === 'opportunity' && w.details?.opportunity?.id)
+            .map((w: any) => String(w.details.opportunity.id)),
+        );
+
         const targetClients = (UUID.test(String(clientId || '')) ? clientList.filter((c: any) => c.id === clientId) : clientList).slice(0, 6);
-        const inputs = targetClients.map((c: any) => {
+        const analyses: ClientWhitespaceAnalysis[] = [];
+        const flatOpportunities: any[] = [];
+
+        for (const c of targetClients) {
           const cProjs = (Array.isArray(projects) ? projects : []).filter((p: any) => p.client_id === c.id);
           const pids = new Set(cProjs.map((p: any) => p.id));
-          const verified = (Array.isArray(approvedWork) ? approvedWork : []).filter((w: any) => pids.has(w.project_id)).length;
-          return {
+          const cWork = (Array.isArray(workRows) ? workRows : []).filter((w: any) => pids.has(w.project_id));
+          const cTasks = cWork.filter((w: any) => w.kind === 'task');
+          const cDeps = cWork.filter((w: any) => w.kind === 'dependency');
+          const cContracts = (Array.isArray(contracts) ? contracts : []).filter((ct: any) => pids.has(ct.project_id));
+          const cSched = (Array.isArray(schedules) ? schedules : []).filter((sc: any) => pids.has(sc.project_id));
+          const cFiles = (Array.isArray(files) ? files : []).filter((f: any) => pids.has(f.project_id));
+
+          const verifiedCount = cTasks.filter((t: any) => t.state === 'approved' || t.details?.workflow_stage === 'Verified Completion').length;
+          const overdueCount = cTasks.filter((t: any) => t.state !== 'approved' && t.due_on && t.due_on < today).length;
+          const revisionCount = cTasks.filter((t: any) => t.state === 'rework').length;
+          const blockedDeps = cDeps.filter((d: any) => d.state !== 'approved' && d.state !== 'complete').length;
+          const ratio = cTasks.length ? verifiedCount / cTasks.length : 1;
+          const healthLabel = overdueCount >= 5 || ratio < 0.4 ? 'At Risk' : overdueCount > 0 || ratio < 0.75 ? 'Needs Attention' : 'On Track';
+          const retainerInr = cContracts.reduce((s: number, ct: any) => s + Number(ct.terms?.monthly_retainer_inr || 0), 0)
+            || Math.round(cSched.reduce((s: number, sc: any) => s + Number(sc.base_minor || 0), 0) / 100);
+
+          const momNotes = cWork
+            .filter((w: any) => w.kind === 'report' && w.details?.meeting_summary)
+            .map((w: any) => String(w.details.meeting_summary));
+          const fbNotes = cTasks
+            .map((t: any) => t.details?.client_approval?.comment || t.details?.feedback || '')
+            .filter(Boolean);
+          const ga4GscRows = cWork.filter((w: any) => w.kind === 'report' && (w.details?.ga4 || w.details?.gsc || w.details?.integration === 'google_analytics'));
+
+          const input: ClientAnalysisInput = {
+            agencyId: String(agencyId),
             clientId: c.id,
             clientName: c.name,
             industry: c.industry || 'Digital',
-            activeServices: cProjs.map((p: any) => String(p.name || '')),
-            verifiedDeliverables: verified,
+            website: c.website || '',
+            activeServices: cProjs.map((p: any) => String(p.name || '')).filter(Boolean),
+            confirmedRetainerInr: retainerInr,
+            deliverableCount: cTasks.length,
+            verifiedCount,
+            overdueCount,
+            revisionCount,
+            blockedDependenciesCount: blockedDeps,
+            clientHealthStatus: healthLabel,
+            contractSummary: cContracts.map((ct: any) => ct.terms?.scope_summary || ct.terms?.title || '').filter(Boolean).join('; '),
+            meetingNotes: momNotes,
+            feedbackNotes: fbNotes,
+            reportTitles: cWork.filter((w: any) => w.kind === 'report' && !w.details?.report_kind).map((w: any) => String(w.title || '')),
+            documentNames: cFiles.map((f: any) => String(f.object_key || '').split('/').pop() || f.category),
+            ga4Connected: ga4GscRows.some((r: any) => Boolean(r.details?.ga4)),
+            gscConnected: ga4GscRows.some((r: any) => Boolean(r.details?.gsc)),
+            businessObjectives: String(businessObjectives || ''),
+            analysisPeriod: today.slice(0, 7),
+            catalogue,
           };
-        });
-        const opportunities = await detectWhitespaceOpportunities({
-          agencyId: String(agencyId),
-          userId: user.id,
-          clients: inputs,
-          env,
-          onTelemetry: recordAiTelemetry,
-        });
-        return response(200, { opportunities });
+
+          const digest = computeEvidenceDigest(input);
+          const cached = existingScans.get(c.id);
+          let analysis: ClientWhitespaceAnalysis;
+
+          if (!forceRegenerate && cached && cached.evidenceDigest === digest) {
+            analysis = { ...cached, cached: true };
+          } else {
+            analysis = await runClientWhitespaceAiScan({
+              input,
+              userId: user.id,
+              env,
+              onTelemetry: recordAiTelemetry,
+            });
+            const anchorProjId = cProjs[0]?.id;
+            if (anchorProjId) {
+              await supabase(`/rest/v1/op_work`, {
+                method: 'POST',
+                headers: { Prefer: 'return=minimal' },
+                body: JSON.stringify({
+                  agency_id: agencyId,
+                  project_id: anchorProjId,
+                  kind: 'report',
+                  title: `Growth White Space Scan · ${c.name}`,
+                  period_start: `${today.slice(0, 7)}-01`,
+                  state: 'complete',
+                  created_by: user.id,
+                  details: {
+                    report_kind: 'growth_whitespace_scan',
+                    client_id: c.id,
+                    evidence_digest: digest,
+                    analysis,
+                  },
+                }),
+              }, user.token);
+            }
+          }
+
+          // Ensure qualified opportunities are tracked in pipeline cleanly without overwriting edited stages
+          const anchorProjId = cProjs[0]?.id;
+          for (const opp of analysis.opportunities) {
+            flatOpportunities.push({
+              ...opp,
+              targetService: opp.recommendedService,
+              rationale: opp.identifiedGap,
+              evidenceSummary: opp.supportingEvidence,
+              recommendedOffer: opp.recommendedNextAction,
+            });
+            if (anchorProjId && !existingOppIds.has(opp.id)) {
+              const tracked: TrackedGrowthOpportunity = {
+                id: opp.id,
+                agencyId: String(agencyId),
+                clientId: c.id,
+                clientName: c.name,
+                analysisId: analysis.analysisId,
+                opportunityName: opp.opportunityName,
+                recommendedService: opp.recommendedService,
+                parentBrand: opp.parentBrand,
+                priority: opp.priority,
+                weightedScore: opp.score.weightedTotal,
+                stage: opp.priority === 'Needs Assessment' ? 'Under Assessment' : 'Qualified',
+                identifiedGap: opp.identifiedGap,
+                supportingEvidence: opp.supportingEvidence,
+                expectedBusinessImpact: opp.expectedBusinessImpact,
+                recommendedNextAction: opp.recommendedNextAction,
+                approvedMonthlyPotentialInr: opp.approvedMonthlyPotentialInr,
+                updatedAt: new Date().toISOString(),
+              };
+              await supabase(`/rest/v1/op_work`, {
+                method: 'POST',
+                headers: { Prefer: 'return=minimal' },
+                body: JSON.stringify({
+                  agency_id: agencyId,
+                  project_id: anchorProjId,
+                  kind: 'sow',
+                  title: opp.opportunityName,
+                  state: 'open',
+                  created_by: user.id,
+                  details: { growth_pipeline_kind: 'opportunity', opportunity: tracked },
+                }),
+              }, user.token);
+              existingOppIds.add(opp.id);
+            }
+          }
+          analyses.push(analysis);
+        }
+
+        return response(200, { ok: true, analysis: analyses[0] || null, analyses, opportunities: flatOpportunities });
       } catch (e) {
         return getError(500, e instanceof Error ? e.message : 'White-space scan failed.');
+      }
+    }
+
+    if (pathname === '/api/growth/report' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 32768);
+        if (body instanceof Response) return body;
+        const {
+          agencyId,
+          clientId,
+          role = 'agency_admin',
+          audience = 'internal',
+          action = 'generate',
+          reportId = '',
+          forceRegenerate = false,
+          commercialStage = 'Qualified',
+        } = body as Record<string, any>;
+        if (!UUID.test(String(agencyId || ''))) return getError(400, 'Choose a valid agency.');
+
+        const isAgencyMember = await approved(user, String(agencyId)) || await isPlatformOwner(user.id);
+        let isClientMember = false;
+        if (!isAgencyMember) {
+          if (!UUID.test(String(clientId || ''))) return getError(403, 'Workspace access denied.');
+          const cu = await rows(`client_memberships?agency_id=eq.${agencyId}&client_id=eq.${clientId}&user_id=eq.${user.id}&status=eq.active&select=id`);
+          if (!cu.length) return getError(403, 'Client workspace access denied.');
+          isClientMember = true;
+        }
+        const effectiveRole = isClientMember ? 'client' : String(role || 'agency_admin');
+        const effectiveAudience: 'internal' | 'client' = effectiveRole === 'client' ? 'client' : audience === 'client' ? 'client' : 'internal';
+
+        if (action === 'share_client' && !['agency_admin', 'account_manager'].includes(effectiveRole)) {
+          return getError(403, 'Account Manager or Agency Admin approval is required to share client growth reports.');
+        }
+
+        const workRes = await supabase(
+          `/rest/v1/op_work?agency_id=eq.${agencyId}&kind=eq.report&select=id,project_id,title,state,details,created_at&order=created_at.desc&limit=300`,
+          { method: 'GET' },
+          user.token,
+        );
+        const allReports = workRes.ok ? await workRes.json() : [];
+
+        // Share existing client report or generate client-approved report
+        if (action === 'share_client' && reportId) {
+          const targetRow = (Array.isArray(allReports) ? allReports : []).find((r: any) => r.id === reportId);
+          if (!targetRow || !targetRow.details?.meta) return getError(404, 'Growth report not found.');
+          if (targetRow.details.meta.audience !== 'client') {
+            return getError(400, 'Generate the Client Growth Opportunity Report (redacted) before sharing to the Client Workspace.');
+          }
+          const updatedDetails = {
+            ...targetRow.details,
+            meta: {
+              ...targetRow.details.meta,
+              clientApproved: true,
+              clientApprovedBy: user.email,
+              clientApprovedAt: new Date().toISOString(),
+            },
+          };
+          await supabase(`/rest/v1/op_work?id=eq.${reportId}&agency_id=eq.${agencyId}`, {
+            method: 'PATCH',
+            headers: { Prefer: 'return=minimal' },
+            body: JSON.stringify({ state: 'published', details: updatedDetails }),
+          }, user.token);
+          return response(200, { ok: true, shared: true, meta: updatedDetails.meta });
+        }
+
+        // Download existing report directly by ID
+        if (reportId) {
+          const row = (Array.isArray(allReports) ? allReports : []).find((r: any) => r.id === reportId);
+          if (!row?.details?.meta) return getError(404, 'Saved Growth Report not found.');
+          if (effectiveRole === 'client' && (row.details.meta.audience !== 'client' || !row.details.meta.clientApproved || row.details.meta.clientId !== clientId)) {
+            return getError(403, 'Client permission restricted to approved client growth reports.');
+          }
+          return response(200, {
+            ok: true,
+            reused: true,
+            meta: { ...row.details.meta, id: row.id },
+            filename: row.details.meta.filename,
+            mimeType: 'application/pdf',
+            base64: row.details.pdfBase64,
+          });
+        }
+
+        if (!UUID.test(String(clientId || ''))) return getError(400, 'Select a valid client.');
+
+        // Client role cannot trigger arbitrary fresh unapproved report synthesis
+        if (effectiveRole === 'client') {
+          const approvedClientRow = (Array.isArray(allReports) ? allReports : []).find(
+            (r: any) => r.details?.report_kind === 'growth_intelligence_pdf' && r.details?.meta?.clientId === clientId && r.details?.meta?.audience === 'client' && r.details?.meta?.clientApproved,
+          );
+          if (!approvedClientRow) return getError(403, 'No approved Client Growth Opportunity Report is shared for this client yet.');
+          return response(200, {
+            ok: true,
+            reused: true,
+            meta: { ...approvedClientRow.details.meta, id: approvedClientRow.id },
+            filename: approvedClientRow.details.meta.filename,
+            mimeType: 'application/pdf',
+            base64: approvedClientRow.details.pdfBase64,
+          });
+        }
+
+        // Find latest scan for client
+        const scanRow = (Array.isArray(allReports) ? allReports : []).find(
+          (r: any) => r.details?.report_kind === 'growth_whitespace_scan' && r.details?.client_id === clientId && r.details?.analysis,
+        );
+        if (!scanRow?.details?.analysis) {
+          return getError(404, 'Run "Scan White Space Opportunity" for this client first.');
+        }
+        const analysis = scanRow.details.analysis as ClientWhitespaceAnalysis;
+
+        // Reuse existing PDF if unchanged (avoiding redundant re-generation)
+        const existingPdfRow = !forceRegenerate
+          ? (Array.isArray(allReports) ? allReports : []).find(
+              (r: any) =>
+                r.details?.report_kind === 'growth_intelligence_pdf' &&
+                r.details?.meta?.clientId === clientId &&
+                r.details?.meta?.analysisId === analysis.analysisId &&
+                r.details?.meta?.audience === effectiveAudience &&
+                Boolean(r.details?.pdfBase64),
+            )
+          : null;
+
+        if (existingPdfRow) {
+          return response(200, {
+            ok: true,
+            reused: true,
+            meta: { ...existingPdfRow.details.meta, id: existingPdfRow.id },
+            filename: existingPdfRow.details.meta.filename,
+            mimeType: 'application/pdf',
+            base64: existingPdfRow.details.pdfBase64,
+          });
+        }
+
+        const priorCount = (Array.isArray(allReports) ? allReports : []).filter(
+          (r: any) => r.details?.report_kind === 'growth_intelligence_pdf' && r.details?.meta?.clientId === clientId,
+        ).length;
+        const ag = (await rows(`agencies?id=eq.${agencyId}&select=name`))[0];
+        const agencyName = ag?.name || 'Agency';
+        const today = new Date().toISOString().slice(0, 10);
+        const version = priorCount + 1;
+        const filename = buildGrowthPdfFilename(analysis.clientName, today);
+
+        const pdfBytes = buildGrowthPdfBytes({
+          analysis,
+          audience: effectiveAudience,
+          agencyName,
+          commercialStage: String(commercialStage || 'Qualified'),
+          reportVersion: version,
+          generatedDate: today,
+          generatedBy: user.email,
+        });
+        const base64 = Buffer.from(pdfBytes).toString('base64');
+
+        const meta: StoredGrowthReportMeta = {
+          id: '',
+          reportKind: 'growth_intelligence_pdf',
+          agencyId: String(agencyId),
+          clientId: String(clientId),
+          clientName: analysis.clientName,
+          analysisId: analysis.analysisId,
+          audience: effectiveAudience,
+          version,
+          filename,
+          generatedAt: new Date().toISOString(),
+          generatedBy: user.email,
+          clientApproved: false,
+        };
+
+        const ins = await supabase(`/rest/v1/op_work`, {
+          method: 'POST',
+          headers: { Prefer: 'return=representation' },
+          body: JSON.stringify({
+            agency_id: agencyId,
+            project_id: scanRow.project_id,
+            kind: 'report',
+            title: `${analysis.clientName} · Growth Intelligence Report (v${version} · ${effectiveAudience === 'client' ? 'Client Edition' : 'Internal'})`,
+            period_start: `${today.slice(0, 7)}-01`,
+            state: 'complete',
+            created_by: user.id,
+            details: { report_kind: 'growth_intelligence_pdf', client_id: clientId, meta, pdfBase64: base64 },
+          }),
+        }, user.token);
+        const saved = ins.ok ? await ins.json() : [];
+        const savedId = Array.isArray(saved) && saved[0]?.id ? saved[0].id : `rep_${Date.now().toString(36)}`;
+        meta.id = savedId;
+
+        return response(200, { ok: true, reused: false, meta, filename, mimeType: 'application/pdf', base64 });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'Growth report generation failed.');
+      }
+    }
+
+    if (pathname === '/api/growth/opportunity' && req.method === 'POST') {
+      try {
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        const body = await readBody(req, 32768);
+        if (body instanceof Response) return body;
+        const {
+          agencyId,
+          opportunityId,
+          action = 'update_stage',
+          role = 'agency_admin',
+          stage,
+          ownerUserId,
+          ownerName,
+          deadline,
+          followUpAction,
+          internalNotes,
+          discussionNote,
+          linkedProjectId,
+          createTask = true,
+          approvedMonthlyInr,
+          confirmConversion = false,
+        } = body as Record<string, any>;
+        if (!UUID.test(String(agencyId || '')) || !opportunityId) {
+          return getError(400, 'Valid agencyId and opportunityId are required.');
+        }
+        if (!await approved(user, String(agencyId)) && !await isPlatformOwner(user.id)) return getError(403, 'Access denied.');
+        if (['client', 'execution', 'content'].includes(String(role))) return getError(403, 'Role not authorized for pipeline management.');
+
+        const workRes = await supabase(
+          `/rest/v1/op_work?agency_id=eq.${agencyId}&kind=eq.sow&select=id,project_id,details&limit=500`,
+          { method: 'GET' },
+          user.token,
+        );
+        const rowsList = workRes.ok ? await workRes.json() : [];
+        const targetRow = (Array.isArray(rowsList) ? rowsList : []).find(
+          (w: any) => w.details?.growth_pipeline_kind === 'opportunity' && w.details?.opportunity?.id === opportunityId,
+        );
+        if (!targetRow) return getError(404, 'Tracked opportunity not found.');
+        const opp: TrackedGrowthOpportunity = { ...targetRow.details.opportunity };
+
+        if (stage && OPPORTUNITY_STAGES.includes(stage as OpportunityStage)) {
+          opp.stage = stage as OpportunityStage;
+        }
+        if (ownerUserId !== undefined) opp.ownerUserId = String(ownerUserId || '');
+        if (ownerName !== undefined) opp.ownerName = String(ownerName || '');
+        if (deadline !== undefined) opp.deadline = String(deadline || '');
+        if (followUpAction !== undefined) opp.followUpAction = String(followUpAction || '');
+        if (internalNotes !== undefined) opp.internalNotes = String(internalNotes || '');
+        if (linkedProjectId !== undefined) opp.linkedProjectId = String(linkedProjectId || '');
+        if (discussionNote && String(discussionNote).trim()) {
+          opp.commercialDiscussionLog = [
+            ...(opp.commercialDiscussionLog || []),
+            { at: new Date().toISOString(), by: user.email, note: String(discussionNote).trim().slice(0, 400) },
+          ];
+        }
+
+        const today = new Date().toISOString().slice(0, 10);
+        let createdTaskId: string | undefined;
+
+        if (action === 'create_action' && followUpAction && createTask) {
+          const insTask = await supabase(`/rest/v1/op_work`, {
+            method: 'POST',
+            headers: { Prefer: 'return=representation' },
+            body: JSON.stringify({
+              agency_id: agencyId,
+              project_id: opp.linkedProjectId || targetRow.project_id,
+              kind: 'task',
+              title: `[Growth Follow-up] ${opp.clientName}: ${String(followUpAction).slice(0, 180)}`,
+              period_start: `${today.slice(0, 7)}-01`,
+              due_on: opp.deadline || new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
+              state: 'open',
+              ...(UUID.test(String(opp.ownerUserId || '')) ? { assignee: opp.ownerUserId } : {}),
+              created_by: user.id,
+              details: {
+                service: opp.recommendedService,
+                deliverable_type: 'Account Growth Follow-Up',
+                workflow_stage: 'Assigned — Not Started',
+                stage: 'assigned',
+                source: 'growth_intelligence',
+                opportunity_id: opp.id,
+              },
+            }),
+          }, user.token);
+          if (insTask.ok) {
+            const tJson = await insTask.json();
+            createdTaskId = Array.isArray(tJson) ? tJson[0]?.id : undefined;
+            opp.linkedTaskId = createdTaskId;
+          }
+        }
+
+        // Explicit Commercial Conversion -> Creates Service Project + Approved Retainer Contract/Schedule + Operations Kickoff Task
+        let convertedProject: any = null;
+        if (action === 'convert') {
+          if (!confirmConversion) {
+            return getError(400, 'Explicit commercial approval confirmation is required before converting an opportunity.');
+          }
+          const finalRetainerInr = Math.max(0, Number(approvedMonthlyInr ?? opp.approvedMonthlyPotentialInr ?? 0));
+          const projIns = await supabase(`/rest/v1/op_projects`, {
+            method: 'POST',
+            headers: { Prefer: 'return=representation' },
+            body: JSON.stringify({
+              agency_id: agencyId,
+              client_id: opp.clientId,
+              name: `${opp.parentBrand} ${opp.recommendedService}`,
+              status: 'active',
+              created_by: user.id,
+            }),
+          }, user.token);
+          if (!projIns.ok) return getError(409, 'Could not provision converted service engagement project.');
+          const pData = await projIns.json();
+          convertedProject = Array.isArray(pData) ? pData[0] : pData;
+
+          if (convertedProject?.id) {
+            const contractIns = await supabase(`/rest/v1/op_contracts`, {
+              method: 'POST',
+              headers: { Prefer: 'return=representation' },
+              body: JSON.stringify({
+                agency_id: agencyId,
+                project_id: convertedProject.id,
+                effective_on: today,
+                terms: {
+                  title: `${opp.parentBrand} ${opp.recommendedService} Expansion SOW`,
+                  service: opp.recommendedService,
+                  parent_brand: opp.parentBrand,
+                  monthly_retainer_inr: finalRetainerInr,
+                  converted_from_opportunity: opp.id,
+                  approved_by: user.email,
+                  approved_at: new Date().toISOString(),
+                },
+              }),
+            }, user.token);
+            const cData = contractIns.ok ? await contractIns.json() : [];
+            const contractId = Array.isArray(cData) ? cData[0]?.id : undefined;
+
+            if (contractId && finalRetainerInr > 0) {
+              await supabase(`/rest/v1/op_schedules`, {
+                method: 'POST',
+                headers: { Prefer: 'return=minimal' },
+                body: JSON.stringify({
+                  agency_id: agencyId,
+                  project_id: convertedProject.id,
+                  contract_id: contractId,
+                  service_on: `${today.slice(0, 7)}-01`,
+                  bill_on: today,
+                  phase: 'monthly',
+                  installment: 1,
+                  base_minor: Math.round(finalRetainerInr * 100),
+                  gst_bps: 1800,
+                  tds_bps: 1000,
+                  credit_days: 15,
+                  currency: 'INR',
+                }),
+              }, user.token);
+            }
+
+            await supabase(`/rest/v1/op_work`, {
+              method: 'POST',
+              headers: { Prefer: 'return=minimal' },
+              body: JSON.stringify({
+                agency_id: agencyId,
+                project_id: convertedProject.id,
+                kind: 'task',
+                title: `Operations Onboarding & Team Allocation: ${opp.clientName} (${opp.recommendedService})`,
+                period_start: `${today.slice(0, 7)}-01`,
+                due_on: new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10),
+                state: 'open',
+                created_by: user.id,
+                details: {
+                  service: opp.recommendedService,
+                  deliverable_type: 'Operations Onboarding',
+                  workflow_stage: 'Awaiting Operations Allocation',
+                  stage: 'awaiting_allocation',
+                  source: 'growth_conversion',
+                  opportunity_id: opp.id,
+                },
+              }),
+            }, user.token);
+
+            await sendTeamsNotification({
+              webhookUrl: env.TEAMS_WEBHOOK_URL,
+              title: `Growth Opportunity Converted: ${opp.clientName}`,
+              text: `Approved expansion **${opp.parentBrand} ${opp.recommendedService}** (₹${finalRetainerInr.toLocaleString('en-IN')}/mo) handed off to Operations & Finance.`,
+            });
+
+            opp.convertedProjectId = convertedProject.id;
+            opp.convertedAt = new Date().toISOString();
+            opp.approvedMonthlyPotentialInr = finalRetainerInr;
+          }
+          opp.stage = 'Converted';
+        }
+
+        opp.updatedAt = new Date().toISOString();
+        await supabase(`/rest/v1/op_work?id=eq.${targetRow.id}&agency_id=eq.${agencyId}`, {
+          method: 'PATCH',
+          headers: { Prefer: 'return=minimal' },
+          body: JSON.stringify({
+            state: opp.stage === 'Converted' ? 'approved' : opp.stage === 'Closed' ? 'complete' : 'open',
+            details: { ...targetRow.details, opportunity: opp },
+          }),
+        }, user.token);
+        invalidateWorkspaceBundleCache(String(agencyId));
+
+        return response(200, { ok: true, opportunity: opp, createdTaskId, convertedProject });
+      } catch (e) {
+        return getError(500, e instanceof Error ? e.message : 'Opportunity update failed.');
       }
     }
 

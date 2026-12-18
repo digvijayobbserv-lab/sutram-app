@@ -10,7 +10,7 @@ import { renderWorkspaceAskSutram } from '../components/askSutramHelper.ts';
 import { DashboardHeader, dashboardSkeleton, formatStandardDate, formatStandardInr, getResolvedWorkspaceRange } from '../components/DashboardHeader.ts';
 import { ClientOverviewDirectory, type ClientOverviewCardData } from '../components/ClientOverviewCards.ts';
 import { computeCanonicalDelivery, computeCanonicalFinance, resolvePurchasedServices } from '../core/canonicalMetrics.ts';
-import { growthStages } from '../core/showGrowth.ts';
+import { renderGrowthIntelligencePage } from '../components/GrowthIntelligenceView.ts';
 import type { Collection, OperationRow } from '../core/operations.ts';
 import { resolveStage, stageLabel, stageTone } from '../core/workflowEngine.ts';
 
@@ -654,30 +654,12 @@ export function accountWorkspacePage(opts: {
     };
   }
 
-  // 12. GROWTH OPPORTUNITIES
+  // 12. GROWTH INTELLIGENCE
   if (tab === 'growth') {
-    const scanned = ((state as Record<string, any>).whitespaceOpps as any[] | undefined) || [];
     return {
-      title: `${agencyName} · Growth Opportunities`,
+      title: `${agencyName} · Growth Intelligence`,
       page: html`<div class="page">
-        <div class="page-head"><div><h1 style="margin:0">Growth Opportunities</h1><p class="muted">Detect white-space service gaps, generate fixed cross-sell playbooks, and build 16:9 Expansion Decks.</p></div>
-          <div class="page-actions">
-            <button class="btn btn-primary btn-sm" type="button" data-act="growth.scanWhitespace" data-agency="${agencyId}" data-client="${state.clientId || ''}">Scan White-Space Opportunities</button>
-          </div>
-        </div>
-        ${clientBar}
-        ${clients.length ? card('Pro Cross-Sell Playbook Generator', html`<div class="page-actions">${clients.map((c) => html`<button class="btn btn-sm" type="button" data-act="growth.crossSellPitch" data-agency="${agencyId}" data-client="${c.id}">Cross-Sell Pitch: ${c.name}</button>`)}</div>`) : ''}
-        ${scanned.length ? card(`Detected White-Space Opportunities (${scanned.length})`, html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Client</th><th>Missing Service</th><th>Evidence &amp; Rationale</th><th>Actions</th></tr></thead><tbody>
-          ${scanned.map((o: any, idx: number) => html`<tr><td class="strong">${o.clientName}</td><td>${badge(o.targetService, 'blue')}</td><td class="small">${o.rationale}</td>
-            <td><div class="page-actions" style="flex-wrap:wrap;gap:4px">
-              <button class="btn btn-sm" type="button" data-act="growth.crossSellPitch" data-agency="${agencyId}" data-client="${o.clientId || ''}">Cross-Sell Pitch</button>
-              <button class="btn btn-sm" type="button" data-act="growth.convertToTask" data-agency="${agencyId}" data-client="${o.clientId || ''}" data-title="Expansion Kickoff: ${o.targetService} for ${o.clientName}" data-service="${o.targetService}">Convert → Task</button>
-              <button class="btn btn-sm btn-primary" type="button" data-act="growth.generateDeck" data-agency="${agencyId}" data-idx="${idx}" data-scope="am">16:9 Deck</button>
-            </div></td></tr>`)}
-        </tbody></table></div>`) : ''}
-        ${card('Opportunity Portfolio', allGrowth.length ? html`<div class="table-wrap"><table class="data-table"><thead><tr><th>Client</th><th>Service</th><th>Evidence</th><th style="text-align:right">Est. Monthly Value</th><th>Stage</th></tr></thead><tbody>
-          ${allGrowth.map((g) => html`<tr><td class="strong">${g.clientName}</td><td>${g.target_service}</td><td class="small">${g.finding}</td><td style="text-align:right">${fmtMoney(g.currency, g.monthly_increment_minor)}</td><td>${badge(growthStages[Math.max(0, ['identified', 'review', 'ready', 'pitched', 'negotiation', 'won', 'lost', 'hold'].indexOf(g.state))] || g.state, g.state === 'won' ? 'green' : 'blue')}</td></tr>`)}
-        </tbody></table></div>` : empty('No growth opportunities identified yet', 'Click "Scan White-Space Opportunities" above to surface evidence-backed cross-sell gaps.'))}
+        ${renderGrowthIntelligencePage({ agencyId, role: 'account_manager', scopedClientId: state.clientId || '' })}
       </div>`,
     };
   }

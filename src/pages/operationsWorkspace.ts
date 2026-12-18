@@ -7,6 +7,7 @@ import { fetchWorkspaceBundle, type WorkspaceBundle } from '../data/workspaceBun
 import { viewState, rerender } from '../app/core.ts';
 import { askWorkspace } from '../core/operationalAnswers.ts';
 import { renderWorkspaceAskSutram } from '../components/askSutramHelper.ts';
+import { renderGrowthIntelligencePage } from '../components/GrowthIntelligenceView.ts';
 import { DashboardHeader, dashboardSkeleton, formatStandardDate, getResolvedWorkspaceRange } from '../components/DashboardHeader.ts';
 import type { Collection, OperationRow } from '../core/operations.ts';
 
@@ -33,6 +34,7 @@ export const OPS_NAV_GROUPS = [
   ]},
   { heading: 'AI INTELLIGENCE', items: [
     { id: 'reports', label: 'Reports & Insights', icon: 'chart' },
+    { id: 'growth', label: 'Growth Intelligence', icon: 'trending' },
     { id: 'ask', label: 'Ask Sutram', icon: 'sparkles' },
   ]},
 ] as const;
@@ -1038,7 +1040,15 @@ export function operationsWorkspacePage(opts: {
     return { title: `${agencyName} · Reports & Insights`, page };
   }
 
-  // ---------------- PAGE 13: ASK SUTRAM ----------------
+  // ---------------- PAGE 13: GROWTH INTELLIGENCE (OPERATIONS FEASIBILITY & ONBOARDING) ----------------
+  if (tab === 'growth') {
+    const page = html`<div class="page">
+      ${renderGrowthIntelligencePage({ agencyId, role: 'operations', scopedClientId: state.clientId || '' })}
+    </div>`;
+    return { title: `${agencyName} · Growth Intelligence`, page };
+  }
+
+  // ---------------- PAGE 14: ASK SUTRAM ----------------
   if (tab === 'ask') {
     const prompts = [
       'Which clients are behind their monthly delivery targets?',

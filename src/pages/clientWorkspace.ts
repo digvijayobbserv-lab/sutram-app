@@ -66,7 +66,12 @@ async function loadClientWorkspace(agencyId: string, clientId: string, userId: s
     const tasks = allTasks.filter((w) => pids.has(w.project_id) && (w.kind === 'task' || !w.kind));
     const dependencies = allTasks.filter((w) => pids.has(w.project_id) && w.kind === 'dependency');
     const reports = ((bundle.reports?.length ? bundle.reports : allTasks) as OperationRow[]).filter(
-      (r) => pids.has(r.project_id) && r.state === 'published',
+      (r) =>
+        pids.has(r.project_id) &&
+        r.state === 'published' &&
+        r.details?.report_kind !== 'growth_whitespace_scan' &&
+        (r.details?.report_kind !== 'growth_intelligence_pdf' ||
+          (r.details?.meta?.audience === 'client' && r.details?.meta?.clientApproved)),
     );
     const contracts = (bundle.contracts || []).filter((c: any) => pids.has(c.project_id));
     const invoices = (bundle.invoices || []).filter((i: any) => pids.has(i.project_id) && i.state !== 'draft');
@@ -113,7 +118,14 @@ async function loadClientWorkspace(agencyId: string, clientId: string, userId: s
   const tasks = allTasks.filter((t) => pids.has(t.project_id));
   const dependencies = allDeps.filter((d) => pids.has(d.project_id));
   const contracts = allContracts.filter((c) => pids.has(c.project_id));
-  const reports = allReports.filter((r) => pids.has(r.project_id) && r.state === 'published');
+  const reports = allReports.filter(
+    (r) =>
+      pids.has(r.project_id) &&
+      r.state === 'published' &&
+      r.details?.report_kind !== 'growth_whitespace_scan' &&
+      (r.details?.report_kind !== 'growth_intelligence_pdf' ||
+        (r.details?.meta?.audience === 'client' && r.details?.meta?.clientApproved)),
+  );
   const invoices = allInvoices.filter((i) => pids.has(i.project_id) && i.state !== 'draft');
   const balances = allBalances.filter((b) => pids.has(b.project_id) && invoices.some((i) => i.id === b.id));
   return { projects, tasks, dependencies, contracts, views, reports, invoices, balances, userId, bundle };
@@ -304,8 +316,11 @@ export function clientWorkspacePage(opts: {
             html`<button class="btn ${sub === id ? 'btn-primary' : ''}" data-act="portal.subTab" data-agency="${agencyId}" data-client="${clientId}" data-sub="${id}">${lbl}</button>`)}
         </nav>
         ${sub === 'library' ? card('Report Library', reports.length ? html`<div class="table-wrap"><table class="data-table">
-          <thead><tr><th>Report Name</th><th>Reporting Period</th><th>Status</th></tr></thead>
-          <tbody>${reports.map((r) => html`<tr><td class="strong">${r.title}</td><td>${fmtDate(r.period_start)}</td><td>${badge('Published', 'green')}</td></tr>`)}</tbody>
+          <thead><tr><th>Report Name</th><th>Reporting Period</th><th>Status</th><th>Download</th></tr></thead>
+          <tbody>${reports.map((r) => html`<tr><td class="strong">${r.title}</td><td>${fmtDate(r.period_start)}</td><td>${badge('Published', 'green')}</td>
+            <td>${r.details?.report_kind === 'growth_intelligence_pdf'
+              ? html`<button class="btn btn-sm btn-primary" type="button" data-act="gi.downloadClientReport" data-agency="${agencyId}" data-client="${clientId}" data-report-id="${r.id}">Download PDF</button>`
+              : '—'}</td></tr>`)}</tbody>
         </table></div>` : empty('No published reports', 'Your performance reports will appear here once shared by your agency.'))
         : sub === 'service' ? card('Service Performance', services.length ? html`<div class="table-wrap"><table class="data-table">
           <thead><tr><th>Subscribed Service</th><th style="text-align:right">Expected to Date</th><th style="text-align:right">Verified Delivery</th><th>Delivery Health</th></tr></thead>
@@ -431,9 +446,17 @@ export function clientWorkspacePage(opts: {
   // 7. DOCUMENTS
   if (tab === 'documents') {
     const docs = [
-      ...reports.map((r) => ({ name: r.title, category: 'Performance Reports', date: r.period_start, projectId: '', fileId: '' })),
-      ...allDelivery.filter((d) => d.proof).map((d) => ({ name: d.title + ' (Proof of Work)', category: 'Deliverables & Evidence', date: d.verified, projectId: d.projectId, fileId: d.proof })),
-      ...invoices.filter((i) => i.file_id).map((i) => ({ name: i.external_no || i.phase, category: 'Agreements & Scope', date: i.invoice_on, projectId: i.project_id, fileId: i.file_id })),
+      ...reports.map((r) => ({
+        id: r.id,
+        isGrowthPdf: r.details?.report_kind === 'growth_intelligence_pdf',
+        name: r.title,
+        category: r.details?.report_kind === 'growth_intelligence_pdf' ? 'Growth Opportunity Reports' : 'Performance Reports',
+        date: r.period_start,
+        projectId: '',
+        fileId: '',
+      })),
+      ...allDelivery.filter((d) => d.proof).map((d) => ({ id: '', isGrowthPdf: false, name: d.title + ' (Proof of Work)', category: 'Deliverables & Evidence', date: d.verified, projectId: d.projectId, fileId: d.proof })),
+      ...invoices.filter((i) => i.file_id).map((i) => ({ id: '', isGrowthPdf: false, name: i.external_no || i.phase, category: 'Agreements & Scope', date: i.invoice_on, projectId: i.project_id, fileId: i.file_id })),
     ];
     return {
       title: `${clientName} · Documents`,
@@ -441,8 +464,10 @@ export function clientWorkspacePage(opts: {
         <div class="page-head"><div><h1 style="margin:0">Documents</h1><p class="muted">Everything shared during your engagement, organized in one secure workspace.</p></div></div>
         ${card('Shared Document Repository', docs.length ? html`<div class="table-wrap"><table class="data-table">
           <thead><tr><th>Document Name</th><th>Category</th><th>Updated On</th><th>Action</th></tr></thead>
-          <tbody>${docs.map((doc) => html`<tr><td class="strong">${doc.name}</td><td>${badge(doc.category, 'gray')}</td><td>${fmtDate(doc.date)}</td>
-            <td>${doc.fileId ? actionForm(doc.projectId, doc.category === 'Agreements & Scope' ? 'invoice' : 'evidence', 'Download', '', doc.fileId) : '—'}</td></tr>`)}</tbody>
+          <tbody>${docs.map((doc) => html`<tr><td class="strong">${doc.name}</td><td>${badge(doc.category, doc.isGrowthPdf ? 'blue' : 'gray')}</td><td>${fmtDate(doc.date)}</td>
+            <td>${doc.isGrowthPdf
+              ? html`<button class="btn btn-sm btn-primary" type="button" data-act="gi.downloadClientReport" data-agency="${agencyId}" data-client="${clientId}" data-report-id="${doc.id}">Download PDF</button>`
+              : doc.fileId ? actionForm(doc.projectId, doc.category === 'Agreements & Scope' ? 'invoice' : 'evidence', 'Download', '', doc.fileId) : '—'}</td></tr>`)}</tbody>
         </table></div>` : empty('No shared documents yet', 'Approved reports, evidence and agreements will appear here.'))}
         ${card('Engagement Reference Pack (Downloadable PDFs)', html`
           <p class="muted small" style="margin-bottom:10px">Download structured engagement documents for review or offline archiving.</p>

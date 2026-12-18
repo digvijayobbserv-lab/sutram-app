@@ -27,6 +27,8 @@ import {
 } from '../core/integrationBus.ts';
 import { renderWorkspaceAskSutram, sutramActions, sutramSubmits } from '../components/askSutramHelper.ts';
 import { dashHeaderActions, getResolvedWorkspaceRange } from '../components/DashboardHeader.ts';
+import { renderGrowthIntelligencePage } from '../components/GrowthIntelligenceView.ts';
+import { growthActions, growthSubmits } from '../components/growthActions.ts';
 import { clientDirActions } from '../components/ClientOverviewCards.ts';
 import { invalidateClientBundle, cancelWorkspaceBundleRequests } from '../data/workspaceBundle.ts';
 import {sutramVoice} from '../voice/sutramVoiceController.ts';
@@ -678,7 +680,10 @@ function agencyAdminPage(me: AccountMe, agency: AgencyAccess, tab: string, clien
   if(enabled&&tab==='reports'){
     return foundersReportPage({agencyId:a,agencyName:agency.agencyName,userName:me.profile?.name||me.user.email,resource});
   }
-  if(enabled&&['overview','clients','growth','calendar','workflows','qa-centre'].includes(tab)){
+  if(enabled&&tab==='growth'){
+    return html`<div class="page">${renderGrowthIntelligencePage({agencyId:a,role:'agency_admin',scopedClientId:clientId})}</div>`;
+  }
+  if(enabled&&['overview','clients','calendar','workflows','qa-centre'].includes(tab)){
     return html`<div class="page">${pageHeader(section![0],agency.agencyName,html`<a class="btn" href="${base}/reports">Founder's Report</a><a class="btn" href="${base}/employees">Team</a><a class="btn btn-primary" href="${base}/clients">Clients</a>`)}
       ${tab==='clients'&&!clientId?html`${panel(a,tab,resource,invalidate)}${clientIntake(a)}`:''}
       ${portfolio(a,resource,tab,clientId,part)}</div>`;
@@ -2734,6 +2739,7 @@ actions({
     });
   },
   ...sutramActions,
+  ...growthActions,
   ...dashHeaderActions,
   ...clientDirActions,
   'acct.signout': async () => {
@@ -3006,4 +3012,5 @@ actions({
     });
   },
   ...sutramSubmits,
+  ...growthSubmits,
 });
