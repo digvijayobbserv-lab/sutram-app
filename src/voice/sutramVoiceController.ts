@@ -5,7 +5,7 @@ import {
   type VoiceOptionInfo,
   type VoiceSettings,
 } from './speech.types.ts';
-import { chunkSpeechText, detectResponseLanguage } from './speechTextSanitizer.ts';
+import { chunkSpeechText, detectResponseLanguage, summarizeForSpeech } from './speechTextSanitizer.ts';
 import { selectBestVoice, toVoiceOptions } from './voiceSelection.ts';
 
 const SETTINGS_KEY = 'sutram.voice.settings.v1';
@@ -271,10 +271,12 @@ class SutramVoiceController {
       return;
     }
 
-    const chunks = chunkSpeechText(rawText);
+    const spokenSummary = options?.force ? rawText : summarizeForSpeech(rawText);
+    const chunks = chunkSpeechText(spokenSummary, 200);
     if (!chunks.length) return;
 
-    // Cancel any existing speech & invalidate stale utterance callbacks
+    // Prevent microphone recognition from capturing assistant speech and cancel prior utterances
+    this.stopListening(true);
     this.stopSpeaking();
     const token = ++this.speechToken;
     this.speakingMessageId = options?.messageId || null;
@@ -306,10 +308,10 @@ class SutramVoiceController {
       const utt = new SpeechSynthesisUtterance(chunks[index++]);
       utt.lang = chosenVoice?.lang || detectedLang;
       if (chosenVoice) utt.voice = chosenVoice;
-      const baseRate = this.settings.rate || 0.95;
-      const basePitch = this.settings.pitch || 1.02;
-      utt.rate = Math.max(0.7, Math.min(1.4, detectedLang === 'hi-IN' ? Math.min(baseRate, 0.93) : baseRate));
-      utt.pitch = Math.max(0.7, Math.min(1.4, detectedLang === 'hi-IN' ? 1.03 : basePitch));
+      const baseRate = this.settings.rate ?? 1.0;
+      const basePitch = this.settings.pitch ?? 0.98;
+      utt.rate = Math.max(0.7, Math.min(1.4, detectedLang === 'hi-IN' ? Math.min(baseRate, 0.96) : baseRate));
+      utt.pitch = Math.max(0.7, Math.min(1.4, detectedLang === 'hi-IN' ? Math.max(0.98, basePitch) : basePitch));
       utt.volume = Math.max(0, Math.min(1, this.settings.volume ?? 1.0));
 
       utt.onstart = () => {
@@ -318,7 +320,13 @@ class SutramVoiceController {
       };
       utt.onend = () => {
         if (token !== this.speechToken) return;
-        speakNext();
+        if (index < chunks.length) {
+          setTimeout(() => {
+            if (token === this.speechToken) speakNext();
+          }, 120);
+        } else {
+          speakNext();
+        }
       };
       utt.onerror = () => {
         if (token !== this.speechToken) return;

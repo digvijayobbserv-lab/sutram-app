@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream';
 import { handleAccounts } from './_compiled/server/accounts.js';
 import { handleRegistrationResearch } from './_compiled/server/registrationResearch.js';
 import { handleOnboardAnalyze } from './_compiled/server/onboardAnalyze.js';
@@ -35,6 +36,10 @@ function toWebRequest(req, bodyBuf) {
 async function sendWebResponse(res, webRes) {
   res.statusCode = webRes.status;
   webRes.headers.forEach((v, k) => res.setHeader(k, v));
+  if (webRes.headers.get('content-type')?.includes('text/event-stream') && webRes.body) {
+    Readable.fromWeb(webRes.body).pipe(res);
+    return;
+  }
   const buf = Buffer.from(await webRes.arrayBuffer());
   res.end(buf);
 }

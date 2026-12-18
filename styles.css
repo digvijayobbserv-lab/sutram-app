@@ -1116,15 +1116,27 @@ input:disabled, select:disabled, textarea:disabled { background: var(--gray-50);
 .ask-sutram-input-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .ask-sutram-input-row input[type="text"] { flex: 1; min-width: 200px; }
 .ask-sutram-settings { padding: 12px 16px; border-bottom: 1px solid var(--border); background: var(--bg, #F7F7F8); }
+.ask-sutram-history { padding: 12px 16px; border-bottom: 1px solid var(--border); background: var(--bg, #F7F7F8); }
+.ask-sutram-history-list { display: flex; flex-direction: column; gap: 6px; max-height: 180px; overflow-y: auto; }
+.ask-sutram-history-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface, #fff); }
+.ask-sutram-history-item.is-active { border-color: #E60000; }
+.ask-sutram-history-title { flex: 1; text-align: left; background: none; border: none; color: inherit; font-size: 0.82rem; font-weight: 600; cursor: pointer; padding: 0; }
+.ask-sutram-history-ops { display: inline-flex; gap: 4px; }
+.ask-sutram-history-rename { display: flex; gap: 6px; align-items: center; padding: 4px 0; }
+.ask-sutram-doc-badge { font-size: 0.72rem; font-weight: 600; opacity: 0.85; margin-bottom: 4px; }
+.ask-sutram-doc-chip { display: inline-flex; align-items: center; gap: 10px; padding: 5px 10px; margin-bottom: 8px; border-radius: 8px; background: var(--bg, #F7F7F8); border: 1px solid var(--border); font-size: 0.8rem; }
 .ask-sutram-notice { padding: 8px 16px; font-size: 0.8rem; border-bottom: 1px solid var(--border); background: #fffbeb; color: #92400e; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 
 :root[data-theme="dark"] .ask-sutram-shell,
 :root[data-theme="dark"] .ask-sutram-input-bar,
 :root[data-theme="dark"] .ask-sutram-rcard,
 :root[data-theme="dark"] .sutram-av-status,
+:root[data-theme="dark"] .ask-sutram-history-item,
 :root[data-theme="dark"] .ask-sutram-insight-pill { background: #111827; border-color: #273244; color: #f1f5f9; }
 :root[data-theme="dark"] .ask-sutram-avatar-band,
 :root[data-theme="dark"] .ask-sutram-msg.is-assistant,
+:root[data-theme="dark"] .ask-sutram-history,
+:root[data-theme="dark"] .ask-sutram-doc-chip,
 :root[data-theme="dark"] .ask-sutram-settings { background: #0d1320; border-color: #273244; color: #f1f5f9; }
 :root[data-theme="dark"] .ask-sutram-greeting strong { color: #f8fafc; }
 :root[data-theme="dark"] .ask-sutram-notice { background: #292011; color: #fde68a; border-color: #453519; }

@@ -186,6 +186,29 @@ export function chunkSpeechText(text: string, maxLen = 220): string[] {
   return chunks;
 }
 
+/**
+ * Produces a concise spoken summary for long analytical answers so TTS sounds crisp,
+ * warm, and natural rather than reading large multi-paragraph lists verbatim.
+ */
+export function summarizeForSpeech(rawText: string, maxSpokenChars = 420): string {
+  const clean = sanitizeForSpeech(rawText);
+  if (!clean || clean.length <= maxSpokenChars) return clean;
+  const sentences = clean.split(/(?<=[.!?।])\s+/).filter((s) => s.trim().length > 0);
+  const picked: string[] = [];
+  let len = 0;
+  for (const s of sentences) {
+    if (picked.length > 0 && len + s.length > maxSpokenChars) break;
+    picked.push(s.trim());
+    len += s.length + 1;
+    if (picked.length >= 3) break;
+  }
+  const summary = picked.join(' ');
+  const isHindi = detectResponseLanguage(clean, 'en-IN') === 'hi-IN';
+  return isHindi
+    ? `${summary} पूरा विवरण आपकी स्क्रीन पर उपलब्ध है।`
+    : `${summary} Complete details are shown on your screen.`;
+}
+
 export function detectResponseLanguage(text: string, fallback: 'en-IN' | 'en-US' | 'hi-IN' = 'en-IN'): 'en-IN' | 'en-US' | 'hi-IN' {
   const str = String(text || '');
   const devanagariMatches = str.match(/[\u0900-\u097F]/g) || [];

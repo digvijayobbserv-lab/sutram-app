@@ -4,6 +4,7 @@ import { icon } from '../ui/icons.ts';
 import { badge } from '../ui/components.ts';
 import { AskSutramAvatar } from './AskSutramAvatar.ts';
 import { sutramVoice } from '../voice/sutramVoiceController.ts';
+import type { SutramAttachmentDraft, SutramChatSession } from './askSutramHelper.ts';
 import type {
   ConversationState,
   SutramChatMessage,
@@ -26,11 +27,23 @@ export interface AskSutramPanelProps {
   suggestedPrompts: string[];
   proactiveInsights?: ProactiveInsight[];
   messages: SutramChatMessage[];
+  chats?: SutramChatSession[];
+  activeChatId?: string;
+  showHistory?: boolean;
+  renamingChatId?: string | null;
+  pendingDoc?: SutramAttachmentDraft | null;
   draftText: string;
   showSettings: boolean;
   minimized: boolean;
   notice: string | null;
   thinkingDetail?: string;
+}
+
+function formatModeBadge(mode?: string): string {
+  if (mode === 'general') return 'General AI';
+  if (mode === 'hybrid') return 'Hybrid AI';
+  if (mode === 'business') return 'Sutram BI';
+  return '';
 }
 
 export function AskSutramPanel(props: AskSutramPanelProps): Raw {
@@ -43,6 +56,7 @@ export function AskSutramPanel(props: AskSutramPanelProps): Raw {
   const ttsSupported = sutramVoice.isSynthesisSupported();
   const firstName = String(props.userName || 'there').split(' ')[0];
   const hasMessages = props.messages.length > 0;
+  const chatList = props.chats || [];
 
   return html`<section class="ask-sutram-shell ${props.minimized ? 'is-minimized' : ''}" data-sutram-panel data-workspace-key="${props.workspaceKey}">
     <!-- Header -->
@@ -64,7 +78,10 @@ export function AskSutramPanel(props: AskSutramPanelProps): Raw {
         <button class="btn btn-sm ${props.showSettings ? 'is-active' : ''}" type="button" data-act="sutram.toggleSettings" data-ws="${props.workspaceKey}" aria-expanded="${props.showSettings ? 'true' : 'false'}">
           Settings
         </button>
-        ${hasMessages ? html`<button class="btn btn-sm" type="button" data-act="sutram.clearHistory" data-ws="${props.workspaceKey}">New Conversation</button>` : ''}
+        <button class="btn btn-sm ${props.showHistory ? 'is-active' : ''}" type="button" data-act="sutram.toggleHistory" data-ws="${props.workspaceKey}" aria-expanded="${props.showHistory ? 'true' : 'false'}">
+          History${chatList.length > 1 ? ` (${chatList.length})` : ''}
+        </button>
+        <button class="btn btn-sm" type="button" data-act="sutram.newChat" data-ws="${props.workspaceKey}">New Chat</button>
         <button class="btn btn-sm" type="button" data-act="sutram.toggleMinimize" data-ws="${props.workspaceKey}" aria-label="${props.minimized ? 'Expand assistant' : 'Minimize assistant'}">
           ${props.minimized ? 'Expand' : 'Minimize'}
         </button>
@@ -77,42 +94,74 @@ export function AskSutramPanel(props: AskSutramPanelProps): Raw {
         <button class="btn btn-sm" type="button" data-act="sutram.dismissNotice" data-ws="${props.workspaceKey}">Dismiss</button>
       </div>` : ''}
 
+      <!-- Conversation History Drawer -->
+      ${props.showHistory ? html`<div class="ask-sutram-history">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+          <strong class="small">Saved Conversations (${chatList.length})</strong>
+          <button class="btn btn-sm" type="button" data-act="sutram.newChat" data-ws="${props.workspaceKey}">+ New Chat</button>
+        </div>
+        <div class="ask-sutram-history-list">
+          ${chatList.map((c) => {
+            const isActive = c.id === props.activeChatId;
+            if (props.renamingChatId === c.id) {
+              return html`<form class="ask-sutram-history-rename" data-submit="sutram.renameChatSubmit" data-ws="${props.workspaceKey}" data-chat-id="${c.id}">
+                <input name="title" type="text" value="${c.title}" required maxlength="60" />
+                <button class="btn btn-sm btn-primary" type="submit">Save</button>
+                <button class="btn btn-sm" type="button" data-act="sutram.cancelRenameChat" data-ws="${props.workspaceKey}">Cancel</button>
+              </form>`;
+            }
+            return html`<div class="ask-sutram-history-item ${isActive ? 'is-active' : ''}">
+              <button class="ask-sutram-history-title" type="button" data-act="sutram.selectChat" data-ws="${props.workspaceKey}" data-chat-id="${c.id}">
+                ${c.title} <span class="muted">(${c.messages.length})</span>
+              </button>
+              <span class="ask-sutram-history-ops">
+                <button class="btn btn-sm" type="button" data-act="sutram.startRenameChat" data-ws="${props.workspaceKey}" data-chat-id="${c.id}" title="Rename">Rename</button>
+                <button class="btn btn-sm" type="button" data-act="sutram.deleteChat" data-ws="${props.workspaceKey}" data-chat-id="${c.id}" title="Delete">Delete</button>
+              </span>
+            </div>`;
+          })}
+        </div>
+      </div>` : ''}
+
       <!-- Voice Settings Drawer -->
       ${props.showSettings ? html`<div class="ask-sutram-settings">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-          <strong class="small">Voice &amp; Assistant Preferences</strong>
+          <strong class="small">Voice &amp; Assistant Preferences (Voice A · Warm &amp; Professional)</strong>
           <div class="page-actions">
-            <button class="btn btn-sm" type="button" data-act="sutram.testVoice" data-ws="${props.workspaceKey}">Test Voice</button>
+            <button class="btn btn-sm" type="button" data-act="sutram.testVoice" data-ws="${props.workspaceKey}">Preview Voice</button>
             <button class="btn btn-sm" type="button" data-act="sutram.resetVoice" data-ws="${props.workspaceKey}">Reset</button>
           </div>
         </div>
         <div class="grid-3">
           <label class="small">Recognition Language
-            <select data-act="sutram.setLang" data-ws="${props.workspaceKey}">
+            <select data-change="sutram.setLang" data-ws="${props.workspaceKey}">
               <option value="en-IN" ${settings.recognitionLang === 'en-IN' ? 'selected' : ''}>English — India (en-IN)</option>
               <option value="en-US" ${settings.recognitionLang === 'en-US' ? 'selected' : ''}>English — US (en-US)</option>
               <option value="hi-IN" ${settings.recognitionLang === 'hi-IN' ? 'selected' : ''}>Hindi (hi-IN)</option>
             </select>
           </label>
           <label class="small">Assistant Voice
-            <select data-act="sutram.setVoice" data-ws="${props.workspaceKey}">
+            <select data-change="sutram.setVoice" data-ws="${props.workspaceKey}">
               <option value="">Auto (Preferred Female Voice)</option>
               ${voices.map((v) => html`<option value="${v.voiceURI}" ${settings.preferredVoiceURI === v.voiceURI ? 'selected' : ''}>${v.name} (${v.lang})${v.likelyFemale ? ' · Female' : ''}</option>`)}
             </select>
           </label>
-          <label class="small">Speech Speed (${settings.rate.toFixed(2)}x)
-            <input type="range" min="0.75" max="1.3" step="0.05" value="${settings.rate}" data-act="sutram.setRate" data-ws="${props.workspaceKey}" />
+          <label class="small">Speech Speed (${settings.rate.toFixed(2)}x) · Pitch (${settings.pitch.toFixed(2)})
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+              <input type="range" min="0.75" max="1.3" step="0.05" value="${settings.rate}" data-change="sutram.setRate" data-ws="${props.workspaceKey}" aria-label="Speech Speed" />
+              <input type="range" min="0.80" max="1.2" step="0.02" value="${settings.pitch}" data-change="sutram.setPitch" data-ws="${props.workspaceKey}" aria-label="Speech Pitch" />
+            </div>
           </label>
         </div>
         <div class="page-actions" style="margin-top:10px">
           <label class="small" style="display:inline-flex;align-items:center;gap:6px">
-            <input type="checkbox" ${settings.voiceOutputEnabled ? 'checked' : ''} data-act="sutram.toggleVoiceOutput" data-ws="${props.workspaceKey}" /> Enable Voice Output
+            <input type="checkbox" ${settings.voiceOutputEnabled ? 'checked' : ''} data-change="sutram.toggleVoiceOutput" data-ws="${props.workspaceKey}" /> Enable Voice Output
           </label>
           <label class="small" style="display:inline-flex;align-items:center;gap:6px">
-            <input type="checkbox" ${settings.autoSendVoice ? 'checked' : ''} data-act="sutram.toggleAutoSend" data-ws="${props.workspaceKey}" /> Auto-send Voice Queries
+            <input type="checkbox" ${settings.autoSendVoice ? 'checked' : ''} data-change="sutram.toggleAutoSend" data-ws="${props.workspaceKey}" /> Auto-send Voice Queries
           </label>
           <label class="small" style="display:inline-flex;align-items:center;gap:6px">
-            <input type="checkbox" ${settings.reducedMotion ? 'checked' : ''} data-act="sutram.toggleReducedMotion" data-ws="${props.workspaceKey}" /> Reduced Avatar Motion
+            <input type="checkbox" ${settings.reducedMotion ? 'checked' : ''} data-change="sutram.toggleReducedMotion" data-ws="${props.workspaceKey}" /> Reduced Avatar Motion
           </label>
         </div>
         <p class="muted small" style="margin:8px 0 0">Note: Native browser speech recognition may use browser-vendor speech services. Text mode always remains available.</p>
@@ -135,8 +184,10 @@ export function AskSutramPanel(props: AskSutramPanelProps): Raw {
       <div class="ask-sutram-messages" data-sutram-messages>
         ${props.messages.length ? props.messages.map((msg) => {
           const isSpeaking = speakingId === msg.id;
+          const modeLabel = msg.role === 'assistant' ? formatModeBadge(msg.intelligenceMode) : '';
           return html`<div class="ask-sutram-msg ${msg.role === 'user' ? 'is-user' : 'is-assistant'} ${isSpeaking ? 'is-speaking' : ''}">
-            <div style="white-space:pre-line">${msg.text}</div>
+            ${msg.attachmentName ? html`<div class="ask-sutram-doc-badge">Document: ${msg.attachmentName}</div>` : ''}
+            <div style="white-space:pre-line">${msg.isStreaming && !msg.text ? 'Analyzing and formulating response...' : msg.text}</div>
             ${msg.highlights?.length ? html`<ul class="small" style="margin:8px 0 0 18px">${msg.highlights.map((h) => html`<li>${h}</li>`)}</ul>` : ''}
             ${msg.cards?.length ? html`<div class="ask-sutram-cards">${msg.cards.map((c) => html`<div class="ask-sutram-rcard">
               <h5>${c.title}</h5>
@@ -152,28 +203,34 @@ export function AskSutramPanel(props: AskSutramPanelProps): Raw {
               ${msg.followUps.map((fq) => html`<button class="btn btn-sm" type="button" data-act="sutram.prompt" data-ws="${props.workspaceKey}" data-q="${fq}">${fq}</button>`)}
             </div>` : ''}
             <div class="ask-sutram-msg-meta">
-              <span>${msg.timestamp}${msg.sourceNote ? ` · ${msg.sourceNote}` : ''}${typeof msg.latencyMs === 'number' ? ` · ${msg.latencyMs}ms` : ''}</span>
-              ${msg.role === 'assistant' ? html`<span class="page-actions">
+              <span>${msg.timestamp}${modeLabel ? ` · ${modeLabel}` : ''}${msg.sourceNote ? ` · ${msg.sourceNote}` : ''}${typeof msg.latencyMs === 'number' ? ` · ${msg.latencyMs}ms` : ''}</span>
+              ${msg.role === 'assistant' && !msg.isStreaming ? html`<span class="page-actions">
                 <button class="btn btn-sm" type="button" data-act="${isSpeaking ? 'sutram.stopSpeak' : 'sutram.replayMsg'}" data-ws="${props.workspaceKey}" data-msg-id="${msg.id}">
                   ${isSpeaking ? 'Stop Voice' : 'Replay'}
                 </button>
+                <button class="btn btn-sm" type="button" data-act="sutram.regenerateMsg" data-ws="${props.workspaceKey}" data-msg-id="${msg.id}">Regenerate</button>
                 <button class="btn btn-sm" type="button" data-act="sutram.copyMsg" data-ws="${props.workspaceKey}" data-msg-id="${msg.id}">Copy</button>
               </span>` : ''}
             </div>
           </div>`;
-        }) : html`<div class="muted small">Ask a question by typing below, clicking the microphone, or selecting a workspace insight above.</div>`}
+        }) : html`<div class="muted small">Ask any general question, attach a PDF/text document, or query live Sutram workspace records below.</div>`}
       </div>
 
       <!-- Input Area -->
       <div class="ask-sutram-input-bar">
+        ${props.pendingDoc ? html`<div class="ask-sutram-doc-chip">
+          <span>Attached: <strong>${props.pendingDoc.name}</strong></span>
+          <button class="btn btn-sm" type="button" data-act="sutram.clearDoc" data-ws="${props.workspaceKey}">Remove</button>
+        </div>` : ''}
         <form data-submit="sutram.send" data-ws="${props.workspaceKey}" data-role="${props.role}" data-agency="${props.agencyId}" data-client="${props.clientId || ''}">
           <div class="ask-sutram-input-row">
-            <select aria-label="Recognition language" data-act="sutram.setLang" data-ws="${props.workspaceKey}" style="width:auto">
+            <select aria-label="Recognition language" data-change="sutram.setLang" data-ws="${props.workspaceKey}" style="width:auto">
               <option value="en-IN" ${settings.recognitionLang === 'en-IN' ? 'selected' : ''}>EN-IN</option>
               <option value="en-US" ${settings.recognitionLang === 'en-US' ? 'selected' : ''}>EN-US</option>
               <option value="hi-IN" ${settings.recognitionLang === 'hi-IN' ? 'selected' : ''}>HI</option>
             </select>
-            <input name="question" type="text" required data-sutram-input placeholder="Ask about deliverables, approvals, MRR, contracts, or any Sutram module..." value="${props.draftText}" />
+            <button class="btn" type="button" data-act="sutram.pickDoc" data-ws="${props.workspaceKey}" title="Upload PDF or text document for analysis">+ Doc</button>
+            <input name="question" type="text" required data-sutram-input placeholder="Ask anything — business strategy, general questions, uploaded docs, or live Sutram data..." value="${props.draftText}" />
             <button class="btn ${state === 'listening' ? 'btn-primary' : ''}" type="button" data-act="${state === 'listening' ? 'sutram.stopMic' : 'sutram.startMic'}" data-ws="${props.workspaceKey}" aria-label="${state === 'listening' ? 'Stop listening' : 'Start voice input'}" title="${recSupported ? 'Voice input' : 'Voice input unavailable in this browser'}">
               ${state === 'listening' ? 'Stop Mic' : 'Mic'}
             </button>

@@ -53,8 +53,8 @@ export function selectBestVoice(
   const exactLang = targetLang.toLowerCase();
 
   if (preferredVoiceURI) {
-    const picked = voices.find((v) => v.voiceURI === preferredVoiceURI);
-    if (picked && picked.lang.toLowerCase().startsWith(langPrefix)) {
+    const picked = voices.find((v) => v.voiceURI === preferredVoiceURI || v.name === preferredVoiceURI);
+    if (picked && (picked.lang || '').toLowerCase().startsWith(langPrefix)) {
       return picked;
     }
   }

@@ -41,19 +41,25 @@ export interface SutramNavLink {
   href: string;
 }
 
+export type IntelligenceMode = 'general' | 'business' | 'hybrid';
+
 export interface SutramChatMessage {
   id: string;
   role: 'user' | 'assistant';
   text: string;
   timestamp: string;
   sourceNote?: string;
+  intelligenceMode?: IntelligenceMode;
   highlights?: string[];
   cards?: SutramResponseCard[];
   navLinks?: SutramNavLink[];
   pdfAttachment?: { filename: string; mimeType: string; base64: string };
+  attachmentName?: string;
   followUps?: string[];
   latencyMs?: number;
   modelUsed?: string;
+  isStreaming?: boolean;
+  questionText?: string;
 }
 
 export interface VoiceOptionInfo {
@@ -70,8 +76,8 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   autoSendVoice: true,
   recognitionLang: 'en-IN',
   preferredVoiceURI: '',
-  rate: 0.95,
-  pitch: 1.0,
+  rate: 1.0,
+  pitch: 0.98,
   volume: 1.0,
   reducedMotion: false,
   muted: false,

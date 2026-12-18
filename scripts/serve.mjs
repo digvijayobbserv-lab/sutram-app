@@ -142,6 +142,10 @@ async function handleApi(req, res, url) {
     } catch { return send(400, { error: 'Could not read the account request.' }); }
     const accountResponse = await mod.handleAccounts(request);
     res.writeHead(accountResponse.status, Object.fromEntries(accountResponse.headers.entries()));
+    if (accountResponse.headers.get('content-type')?.includes('text/event-stream') && accountResponse.body) {
+      Readable.fromWeb(accountResponse.body).pipe(res);
+      return;
+    }
     res.end(Buffer.from(await accountResponse.arrayBuffer()));
     return;
   }

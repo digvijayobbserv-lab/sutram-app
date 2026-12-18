@@ -62,6 +62,7 @@ import {
   computeCollectionsAndForecast,
   generateCollectionNudge,
   runAskSutram,
+  classifyAskSutramIntent,
 } from './phase3Intel.js';
 
                                                      
@@ -1972,9 +1973,20 @@ export function createAccountHandler(
       try {
         const user = await requireUser(req);
         if (user instanceof Response) return user;
-        const body = await readBody(req, 32768);
+        const body = await readBody(req, 2621440);
         if (body instanceof Response) return body;
-        const { agencyId, clientId = '', role = 'agency_admin', question, context = {}, history = [] } = body                       ;
+        const {
+          agencyId,
+          clientId = '',
+          role = 'agency_admin',
+          question,
+          context = {},
+          history = [],
+          userName = '',
+          timeZone = 'Asia/Kolkata',
+          document: rawDoc = null,
+          stream = false,
+        } = body                       ;
         if (!UUID.test(String(agencyId || ''))) return getError(400, 'Choose a valid agency.');
         const isAgencyMember = await approved(user, String(agencyId)) || await isPlatformOwner(user.id);
         if (!isAgencyMember) {
@@ -1987,6 +1999,14 @@ export function createAccountHandler(
         const effectiveRole = isAgencyMember ? String(role || 'agency_admin') : 'client';
         const canViewFinance = !['execution', 'content', 'client'].includes(effectiveRole);
         const qStr = String(question || '');
+        const docInput = rawDoc && typeof rawDoc === 'object' && (rawDoc.text || rawDoc.pdfBase64)
+          ? {
+            name: String(rawDoc.name || 'document').slice(0, 120),
+            mimeType: rawDoc.mimeType ? String(rawDoc.mimeType).slice(0, 80) : undefined,
+            text: rawDoc.text ? String(rawDoc.text).slice(0, 40000) : undefined,
+            pdfBase64: rawDoc.pdfBase64 ? String(rawDoc.pdfBase64).slice(0, 2200000) : undefined,
+          }
+          : null;
         const enrichedContext                          = (context && typeof context === 'object') ? { ...context } : {};
         if (!canViewFinance) {
           delete enrichedContext.financial_totals_inr_before_tax;
@@ -1994,6 +2014,21 @@ export function createAccountHandler(
           delete enrichedContext.pending_invoices;
           delete enrichedContext.agency_bank_details;
         }
+
+        let resolvedUserName = String(userName || '').trim();
+        if (!resolvedUserName) {
+          const prof = await rows(`account_profiles?user_id=eq.${user.id}&select=name`).catch(() => []);
+          resolvedUserName = String(prof[0]?.name || user.applicant || user.email?.split('@')[0] || '').trim();
+        }
+
+        const prelimMode = classifyAskSutramIntent({
+          question: qStr,
+          hasDocument: Boolean(docInput),
+          history: Array.isArray(history) ? history : [],
+        });
+        const skipHeavyDbQueries =
+          prelimMode === 'general' &&
+          !/\b(pdf|report|invoice|contract|agency\s+overview)\b/i.test(qStr);
 
         // Fetch lean live Supabase context (contracts, schedules, invoices, payments, deliverables, files, employees, dependencies, audit) for grounded answers & PDFs
         let liveClients        = [];
@@ -2010,7 +2045,8 @@ export function createAccountHandler(
         let enrichedWork                                                                                                                                                   = [];
         let agencyName = 'Opositive';
         const asOfTimestamp = new Date().toISOString();
-        try {
+        if (!skipHeavyDbQueries) {
+          try {
           const [agRows, cRows, projsRes, conRes, schRes, invRes, balRes, payRes, workRes, fileRes, empRawRows, audRes] = await Promise.all([
             rows(`agencies?id=eq.${agencyId}&select=name`).catch(() => []),
             rows(`clients?agency_id=eq.${agencyId}&status=eq.Active&select=id,name,legal_name,industry,website`).catch(() => []),
@@ -2298,20 +2334,24 @@ export function createAccountHandler(
         } catch (ctxErr) {
           console.error('[ask/sutram context error]', ctxErr instanceof Error ? ctxErr.message : ctxErr);
         }
+        }
 
         const result = await runAskSutram({
           agencyId: String(agencyId),
           userId: user.id,
+          userName: resolvedUserName,
+          timeZone: String(timeZone || 'Asia/Kolkata'),
           role: effectiveRole,
           clientId: UUID.test(String(clientId || '')) ? String(clientId) : undefined,
           question: qStr,
           context: enrichedContext,
           history: Array.isArray(history) ? history : [],
+          document: docInput,
           env,
           onTelemetry: recordAiTelemetry,
         });
 
-        const pdfAttachment = canViewFinance
+        const pdfAttachment = (canViewFinance && result.intelligenceMode !== 'general')
           ? buildAskSutramPdfAttachment({
             agencyId: String(agencyId),
             agencyName,
@@ -2327,7 +2367,52 @@ export function createAccountHandler(
           })
           : undefined;
 
-        return response(200, { ok: true, result: { ...result, ...(pdfAttachment ? { pdfAttachment } : {}) } });
+        const fullResult = { ...result, ...(pdfAttachment ? { pdfAttachment } : {}) };
+
+        if (stream === true) {
+          const enc = new TextEncoder();
+          const answerText = String(fullResult.answer || '');
+          const chunks = answerText.match(/.{1,36}(?:\s|$)|.{1,36}/g) || [answerText];
+          let cancelled = false;
+          const sseStream = new ReadableStream({
+            async start(controller) {
+              try {
+                controller.enqueue(
+                  enc.encode(
+                    `event: meta\ndata: ${JSON.stringify({
+                      intelligenceMode: fullResult.intelligenceMode || 'business',
+                      sourceNote: fullResult.sourceNote,
+                      modelUsed: fullResult.modelUsed,
+                    })}\n\n`,
+                  ),
+                );
+                for (const part of chunks) {
+                  if (cancelled) break;
+                  controller.enqueue(enc.encode(`event: delta\ndata: ${JSON.stringify({ delta: part })}\n\n`));
+                  await new Promise((r) => setTimeout(r, 12));
+                }
+                if (!cancelled) {
+                  controller.enqueue(enc.encode(`event: done\ndata: ${JSON.stringify({ ok: true, result: fullResult })}\n\n`));
+                }
+              } finally {
+                try { controller.close(); } catch {}
+              }
+            },
+            cancel() {
+              cancelled = true;
+            },
+          });
+          return new Response(sseStream, {
+            status: 200,
+            headers: {
+              'Content-Type': 'text/event-stream; charset=utf-8',
+              'Cache-Control': 'no-cache, no-transform',
+              Connection: 'keep-alive',
+            },
+          });
+        }
+
+        return response(200, { ok: true, result: fullResult });
       } catch (e) {
         return getError(500, e instanceof Error ? e.message : 'Ask Sutram failed.');
       }
