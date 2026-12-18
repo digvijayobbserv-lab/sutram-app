@@ -153,14 +153,14 @@ test('Workspace bundle enforces RBAC isolation, financial hiding, and fast cold 
       { id: 't-1', agency_id: agencyId, project_id: pAranya, kind: 'task', title: 'Organic Reddit AMA Thread', due_on: '2026-12-12', state: 'approved', details: { stage: 'verified_complete' } },
       { id: 't-2', agency_id: agencyId, project_id: pVardaan1, kind: 'task', title: 'FinTech Community Seed', due_on: '2026-12-14', state: 'complete', details: { workflow_stage: 'Awaiting Client Approval', stage: 'awaiting_client_approval' } },
     ],
-    employees: [
-      { id: 'emp-1', agency_id: agencyId, user_id: execId, full_name: 'Aarav Mehta', role: 'reddit_exec', department: 'Reddit', active: true },
+    employee_directory: [
+      { id: 'emp-1', agency_id: agencyId, user_id: execId, name: 'Aarav Mehta', designation: 'Reddit Executive', department: 'Reddit' },
     ],
   };
 
   let dataQueryCount = 0;
   let authQueryCount = 0;
-  const dataTables = new Set(['clients', 'op_projects', 'op_contracts', 'op_schedules', 'op_invoices', 'op_payments', 'op_work', 'employees']);
+  const dataTables = new Set(['clients', 'op_projects', 'op_contracts', 'op_schedules', 'op_invoices', 'op_payments', 'op_work', 'op_balances', 'employee_directory']);
   const fetcher: typeof fetch = async (input) => {
     const u = new URL(String(input));
     if (u.pathname.endsWith('/auth/v1/user')) {

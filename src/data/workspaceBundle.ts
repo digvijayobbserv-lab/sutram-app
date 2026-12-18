@@ -270,14 +270,46 @@ export async function fetchWorkspaceBundle(
         ...(clientId ? { clientId } : {}),
         ...(options.forceFresh ? { fresh: '1' } : {}),
       });
-      const raw = await accountApi<Omit<WorkspaceBundle, 'views'>>(`/workspace-bundle?${qs.toString()}`, {
+      const raw = await accountApi<WorkspaceBundle>(`/workspace-bundle?${qs.toString()}`, {
         signal: AbortSignal.any
           ? AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)])
           : controller.signal,
       });
+      const synth = synthesizeProjectViews(raw);
+      const serverViewMap = new Map(
+        Array.isArray(raw.views)
+          ? raw.views.map((v: any) => [String(v?.project?.id || ''), v?.view])
+          : [],
+      );
+      const views = synth.length
+        ? synth.map((item) => {
+            const sv = serverViewMap.get(String(item.project.id));
+            if (!sv) return item;
+            const mergedPurchased = Array.from(new Set([...(item.view.purchased || []), ...(Array.isArray(sv.purchased) ? sv.purchased : [])]));
+            return {
+              project: item.project,
+              view: {
+                ...item.view,
+                today: sv.today || item.view.today,
+                currency: sv.currency || item.view.currency,
+                finance: sv.finance ?? item.view.finance,
+                growth: sv.growth ?? item.view.growth,
+                role: sv.role || item.view.role,
+                fee: item.view.fee != null && Number(item.view.fee) > 0 ? item.view.fee : (sv.fee != null && Number(sv.fee) > 0 ? Number(sv.fee) : null),
+                expected: item.view.expected || Number(sv.expected || 0),
+                delivery: Array.isArray(sv.delivery) && sv.delivery.length ? sv.delivery : item.view.delivery,
+                pipeline: Array.isArray(sv.pipeline) && sv.pipeline.length ? sv.pipeline : item.view.pipeline,
+                purchased: mergedPurchased,
+                staff: Array.isArray(sv.staff) && sv.staff.length ? sv.staff : item.view.staff,
+                work: item.view.work?.length ? item.view.work : (Array.isArray(sv.work) ? sv.work : []),
+                invoices: item.view.invoices?.length ? item.view.invoices : (Array.isArray(sv.invoices) ? sv.invoices : []),
+              },
+            };
+          })
+        : (Array.isArray(raw.views) ? raw.views : []);
       const bundle: WorkspaceBundle = {
         ...raw,
-        views: synthesizeProjectViews(raw),
+        views,
       };
       clientBundleCache.set(key, { at: Date.now(), bundle });
       return bundle;

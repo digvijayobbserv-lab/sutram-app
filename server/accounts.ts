@@ -222,6 +222,13 @@ export function createAccountHandler(
     return data;
   }
 
+  async function userRows(path: string, userToken: string): Promise<any[]> {
+    const res = await supabase(`/rest/v1/${path}`, { method: 'GET' }, userToken);
+    const data = await jsonFrom(res);
+    if (!res.ok || !Array.isArray(data)) throw new DbError(res.status, data?.code || '', data?.message || '');
+    return data;
+  }
+
   async function write(path: string, method: string, body: unknown, prefer = 'return=representation'): Promise<any[]> {
     const res = await supabase(`/rest/v1/${path}`, {
       method,
@@ -723,19 +730,28 @@ export function createAccountHandler(
           invoicesList,
           paymentsList,
           workList,
-          employeesList,
+          balancesList,
+          employeesRaw,
         ] = await Promise.all([
           rows(`clients?agency_id=eq.${aidEnc}${clientFilter}&select=id,agency_id,name,legal_name,website,industry,country,status,created_at&order=name.asc`).catch(() => []),
-          rows(`op_projects?agency_id=eq.${aidEnc}${projClientFilter}&select=id,agency_id,client_id,name,status,slot,created_at&order=name.asc`).catch(() => []),
-          rows(`op_contracts?agency_id=eq.${aidEnc}&select=*`).catch(() => []),
-          allowFinance ? rows(`op_schedules?agency_id=eq.${aidEnc}&select=*`).catch(() => []) : Promise.resolve([]),
-          allowFinance ? rows(`op_invoices?agency_id=eq.${aidEnc}&select=*&order=due_on.asc`).catch(() => []) : Promise.resolve([]),
-          allowFinance ? rows(`op_payments?agency_id=eq.${aidEnc}&select=*&order=paid_on.desc`).catch(() => []) : Promise.resolve([]),
-          rows(`op_work?agency_id=eq.${aidEnc}&select=*&order=due_on.asc`).catch(() => []),
+          userRows(`op_projects?agency_id=eq.${aidEnc}${projClientFilter}&select=id,agency_id,client_id,name,status,slot,created_at&order=name.asc`, user.token).catch(() => []),
+          userRows(`op_contracts?agency_id=eq.${aidEnc}&select=*`, user.token).catch(() => []),
+          allowFinance ? userRows(`op_schedules?agency_id=eq.${aidEnc}&select=*`, user.token).catch(() => []) : Promise.resolve([]),
+          allowFinance ? userRows(`op_invoices?agency_id=eq.${aidEnc}&select=*&order=due_on.asc`, user.token).catch(() => []) : Promise.resolve([]),
+          allowFinance ? userRows(`op_payments?agency_id=eq.${aidEnc}&select=*&order=paid_on.desc`, user.token).catch(() => []) : Promise.resolve([]),
+          userRows(`op_work?agency_id=eq.${aidEnc}&select=*&order=due_on.asc&limit=1000`, user.token).catch(() => []),
+          allowFinance ? userRows(`op_balances?agency_id=eq.${aidEnc}&select=*&order=id.asc`, user.token).catch(() => []) : Promise.resolve([]),
           effectiveRole !== 'client'
-            ? rows(`employees?agency_id=eq.${aidEnc}&active=eq.true&select=id,user_id,full_name,role,department,active&order=full_name.asc`).catch(() => [])
+            ? rows(`employee_directory?agency_id=eq.${aidEnc}&select=id,user_id,name,department,designation,work_email,employee_code&order=name.asc`).catch(() => [])
             : Promise.resolve([]),
         ]);
+
+        const employeesList = employeesRaw.map((e: any) => ({
+          ...e,
+          full_name: e.full_name || e.name || '',
+          role: e.role || e.designation || e.department || '',
+          active: e.active !== false,
+        }));
 
         const authClientSet = authorizedClientIds.length ? new Set(authorizedClientIds) : null;
         const scopedClients = authClientSet
@@ -746,6 +762,28 @@ export function createAccountHandler(
           : projectsList;
 
         const projIds = new Set(scopedProjects.map((p: any) => String(p.id)));
+        const activeProjects = scopedProjects.filter((p: any) => p.status === 'active');
+        const rpcViews = await Promise.all(
+          activeProjects.map(async (p: any) => {
+            try {
+              const vRes = await supabase('/rest/v1/rpc/workspace_command', {
+                method: 'POST',
+                body: JSON.stringify({
+                  a: agencyId,
+                  p: p.id,
+                  cmd: 'view',
+                  d: effectiveRole === 'client' ? { client: p.client_id } : {},
+                }),
+              }, user.token);
+              if (!vRes.ok) return null;
+              const view = await jsonFrom(vRes);
+              return view && typeof view === 'object' ? { project: p, view } : null;
+            } catch {
+              return null;
+            }
+          }),
+        );
+        const views = rpcViews.filter((x): x is { project: any; view: any } => Boolean(x));
         const scopedContracts = authorizedClientIds.length
           ? contractsList.filter((c: any) => projIds.has(String(c.project_id)))
           : contractsList;
@@ -777,7 +815,7 @@ export function createAccountHandler(
           paidByInvoice.set(invId, cur);
         }
 
-        const balances = scopedInvoices
+        const computedBalances = scopedInvoices
           .filter((i: any) => i.state !== 'draft')
           .map((i: any) => {
             const paid = paidByInvoice.get(String(i.id)) || { received: 0, withheld: 0 };
@@ -797,6 +835,10 @@ export function createAccountHandler(
               outstanding_minor: outstanding,
             };
           });
+        const scopedBalancesList = balancesList.filter((b: any) => projIds.has(String(b.project_id)));
+        const balances = scopedBalancesList.length
+          ? scopedBalancesList.map((b: any) => ({ ...b, invoice_id: b.invoice_id || b.id }))
+          : computedBalances;
 
         const reports = scopedWork.filter((w: any) => w.kind === 'report');
         const evidence = scopedWork.filter((w: any) => w.kind === 'evidence' || w.details?.evidence_url);
@@ -855,6 +897,7 @@ export function createAccountHandler(
           qaDecisions,
           reports,
           employees: employeesList,
+          views,
           integrationSyncs,
         };
 
@@ -2944,19 +2987,19 @@ export function createAccountHandler(
 
     if (pathname === '/api/accounts/task-assignment' && req.method === 'POST') {
       try {
-        const user=await requireUser(req);
-        if(user instanceof Response) return user;
-        if(!enrolledMode&&!taskAssignment(user.id)) return getError(403,'Task assignment unavailable.');
-        const body=await readBody(req,2048);
-        if(body instanceof Response) return body;
-        const {a,p,task,member,previous}=body;
-        if(![a,p,task,member,...(previous===null?[]:[previous])].every(v=>typeof v==='string'&&UUID.test(v))
-          ||member===previous) return getError(400,'Check the task and employee references.');
-        if(env.SUTRAM_TASK_ASSIGNMENT!=='enabled'||!await approved(user,String(a)))return getError(403,'Assignment unavailable.');
-        const assigned = await rpcAsUser(user,'assign_reviewed_task',{a,p,task,member,previous});
+        const user = await requireUser(req);
+        if (user instanceof Response) return user;
+        if (!enrolledMode && !taskAssignment(user.id)) return getError(403, 'Task assignment unavailable.');
+        const body = await readBody(req, 2048);
+        if (body instanceof Response) return body;
+        const { a, p, task, member, previous } = body;
+        if (![a, p, task, member, ...(previous === null ? [] : [previous])].every(v => typeof v === 'string' && UUID.test(v))
+          || member === previous) return getError(400, 'Check the task and employee references.');
+        if (env.SUTRAM_TASK_ASSIGNMENT !== 'enabled' || !await approved(user, String(a))) return getError(403, 'Assignment unavailable.');
+        const assigned = await rpcAsUser(user, 'assign_reviewed_task', { a, p, task, member, previous });
         invalidateWorkspaceBundleCache(String(a));
         return assigned;
-      } catch { return getError(503,'Task assignment unavailable.'); }
+      } catch { return getError(503, 'Task assignment unavailable.'); }
     }
 
     if (pathname === '/api/accounts/pilot' && req.method === 'POST') {
